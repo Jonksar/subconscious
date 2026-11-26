@@ -97,17 +97,20 @@ func (a app) lockState() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	for {
-		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX)
-		if err != syscall.EINTR {
-			break
-		}
-	}
-	if err != nil {
+	if err := lockExclusive(dir); err != nil {
 		dir.Close()
 		return nil, err
 	}
 	return dir, nil
+}
+
+func lockExclusive(file *os.File) error {
+	for {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
+		if err != syscall.EINTR {
+			return err
+		}
+	}
 }
 
 func (a app) disabled() bool {
@@ -174,15 +177,38 @@ func (a app) liveLocks() map[string]bool {
 }
 
 type ledgerRow struct {
-	At      float64         `json:"at"`
-	Event   string          `json:"event"`
-	Job     string          `json:"job"`
-	Session string          `json:"session"`
-	Via     string          `json:"via"`
-	Useful  bool            `json:"useful"`
-	RawExit json.RawMessage `json:"exit"`
-	Seconds json.Number     `json:"seconds"`
-	Note    string          `json:"note"`
+	At           float64         `json:"at"`
+	Event        string          `json:"event"`
+	Job          string          `json:"job"`
+	Session      string          `json:"session"`
+	Via          string          `json:"via"`
+	Useful       bool            `json:"useful"`
+	RawExit      json.RawMessage `json:"exit"`
+	Seconds      json.Number     `json:"seconds"`
+	Note         string          `json:"note"`
+	Prompt       string          `json:"prompt"`
+	Transcript   string          `json:"transcript"`
+	Verdict      string          `json:"verdict"`
+	InputTokens  *int64          `json:"input_tokens"`
+	CachedTokens int64           `json:"cached_input_tokens"`
+}
+
+func (a app) readLedger() ([]ledgerRow, error) {
+	data, err := os.ReadFile(filepath.Join(a.state, "ledger.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rows []ledgerRow
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		var row ledgerRow
+		if json.Unmarshal(line, &row) == nil && row.Event != "" {
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
 }
 
 func (a app) startedToday() int {

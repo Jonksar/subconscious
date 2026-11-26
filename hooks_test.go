@@ -127,6 +127,7 @@ func TestHookPromptEligibility(t *testing.T) {
 		{name: "scheduled", prompt: "<scheduled-task name=\"x\">" + hookPrompt + "</scheduled-task>"},
 		{name: "side session", prompt: "<side-sessions-event>" + hookPrompt + "</side-sessions-event>"},
 		{name: "automated", prompt: "issue-watch report 2026-11-26T14:41:12+00:00:\n- worker for org/repo#1 finished: merged the pull request"},
+		{name: "issue-watch worker", prompt: "You are an issue-watch worker. Investigate the failed export and report the status."},
 		{name: "link", prompt: "https://example.com/a/very/long/link/that/has/no/words/around/it/at/all"},
 		{name: "gate worktree", prompt: hookPrompt, cwd: filepath.Join(home, ".no-mistakes", "worktrees", "repo", "run-1")},
 	}
@@ -135,6 +136,7 @@ func TestHookPromptEligibility(t *testing.T) {
 			h := newHookHarness(t)
 			event := hookTestEvent("s1")
 			event["prompt"], event["cwd"] = tc.prompt, tc.cwd
+			event["transcript_path"] = "/sessions/s1.jsonl"
 			hookRun(t, h.a, []string{"hook", "prompt"}, event)
 			if tc.want == "" {
 				if len(h.calls) != 0 {
@@ -157,7 +159,7 @@ func TestHookPromptEligibility(t *testing.T) {
 				t.Fatalf("job = %s", data)
 			}
 			started := hookEvents(t, h.a.state, "started")
-			if len(started) != 1 || started[0]["session"] != "s1" {
+			if len(started) != 1 || started[0]["session"] != "s1" || started[0]["transcript"] != "/sessions/s1.jsonl" {
 				t.Fatalf("started = %v", started)
 			}
 		})

@@ -14,10 +14,13 @@ type app struct {
 	spawn func(string) (int, error)
 }
 
-const usage = "usage: subconscious {hook,worker,research,log,off,on} ..."
+const usage = "usage: subconscious {hook,worker,research,eval,log,stats,review,off,on} ..."
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "eval" {
+		os.Exit((app{}).run(args, os.Stdin, os.Stdout, os.Stderr))
+	}
 	state, err := statePath()
 	if err != nil {
 		if len(args) > 0 && args[0] == "hook" {
@@ -56,10 +59,19 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 				result := research(j, runDir)
 				return reportError(stderr, printJSON(out, result, " "))
 			}
+		case "eval":
+			return runEval(args[1:], out, stderr)
 		case "log":
 			if count, ok := logArgs(args[1:]); ok {
 				a.showLog(out, count)
 				return 0
+			}
+		case "stats", "review":
+			if len(args) == 1 {
+				if args[0] == "review" {
+					return reportError(stderr, a.reviewNotes(out))
+				}
+				return reportError(stderr, a.showStats(out))
 			}
 		case "off", "on":
 			if len(args) == 1 {
@@ -68,6 +80,9 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 		case "-h", "--help":
 			fmt.Fprintln(out, usage)
 			fmt.Fprintln(out, "A background Codex researcher for Claude Code sessions.")
+			fmt.Fprintln(out, "  eval FILE")
+			fmt.Fprintln(out, "  stats")
+			fmt.Fprintln(out, "  review")
 			return 0
 		}
 	}

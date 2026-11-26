@@ -57,6 +57,27 @@ to `~/.claude/settings.json`:
 | `subconscious log [-n N]` | Recent jobs: time, duration, outcome, note. Notes judged not useful are listed too, so the bar can be audited. |
 | `subconscious research "TEXT"` | Run the researcher in the foreground and print its outcome. |
 | `subconscious off` / `on` | Stop or resume starting research. Delivery of ready notes keeps working. |
+| `subconscious stats` | Last seven days: runs, share of research runs that delivered a note, median seconds, input tokens per measured run, and how many notes were used. |
+| `subconscious review` | Judge up to 20 delivered notes from the last seven days against what the agent did next: used, ignored or unclear. |
+| `subconscious eval FILE` | Run an eval set against the researcher's instructions. |
+
+## Is it helping, or burning tokens?
+
+A background researcher is easy to build and hard to justify. Three checks are built in:
+
+- **`subconscious stats`** shows what it costs and how often it speaks. In its first 31 runs it sent a note on
+  65% of runs, which was too many; the instructions were tightened after that.
+- **`subconscious review`** reads what the agent did after each note and records whether the note was used.
+- **[`evals/gate.jsonl`](evals/gate.jsonl)** is a set of 24 cases for the one decision that matters: given
+  what the search found, speak or stay silent. 10 cases expect a note and 14 expect silence. The recorded
+  result is in [`evals/README.md`](evals/README.md#results).
+
+Review runs only when you call it. It uses your Codex plan even when research is off, without counting
+against the daily research limit. It skips unavailable transcripts and waits for three following assistant
+messages or two hours before judging a note.
+
+We looked for a public benchmark first. None labels whether a note changed what a coding agent did; the
+closest ones and what each covers are listed in [`evals/README.md`](evals/README.md).
 
 ## What is actually happening
 
@@ -74,15 +95,27 @@ to `~/.claude/settings.json`:
 Over the first 31 jobs, run at low effort, the median job took 34 seconds and about 97k input tokens, 59% of
 them cached. The default is now medium effort, which has not been measured yet.
 
+## Prior art
+
 The design follows [letta-ai/claude-subconscious](https://github.com/letta-ai/claude-subconscious): research
 runs in a detached worker, and a later hook event delivers the result. The differences: the researcher is a
 plain Codex thread instead of a Letta agent, memory lives in Hindsight, and silence is the default.
+
+| Project | What it does | How subconscious differs |
+|---|---|---|
+| [letta-ai/claude-subconscious](https://github.com/letta-ai/claude-subconscious) | A persistent Letta agent watches the transcript and whispers into later prompts | Per-prompt research with an explicit speak-or-stay-silent decision; no Letta account |
+| [Letta sleep-time agents](https://docs.letta.com/guides/agents/architectures/sleeptime) and [Sleep-time Compute](https://arxiv.org/abs/2504.13171) | A background agent rewrites shared memory between turns | Researches the current request and does not rewrite memory |
+| [claude-mem](https://github.com/thedotmack/claude-mem) | Captures tool use, summarises it and injects it at session start | Nothing is injected unless it passes the bar; also searches the web |
+| [Hindsight](https://github.com/vectorize-io/hindsight) | Agent memory with retain, recall and reflect | It is the memory subconscious reads, not a researcher |
+| [Graphiti](https://github.com/getzep/graphiti) | Temporal knowledge graph for agent memory | A memory layer with no decision about when to speak |
+| [Proactive Agent](https://arxiv.org/abs/2410.12361) | Research on when an assistant should offer help unasked, with accept and reject labels | The same question, asked for desktop activity instead of coding requests |
+| [LangChain ambient agents](https://blog.langchain.com/introducing-ambient-agents) | Agents that act on background signals and ask for input only when needed | The same silence-by-default idea, applied to an inbox |
 
 ## Which prompts are researched
 
 Skipped: prompts under 40 characters or 5 words, bare slash commands, prompts that are a tagged block
 (scheduled tasks, harness events, messages from other sessions), untagged automated prompts (`issue-watch
-report …`; add prefixes with `SUBCONSCIOUS_SKIP_PREFIXES`, one per line), sessions in a no-mistakes gate
+report …`, `You are an issue-watch worker …`; add prefixes with `SUBCONSCIOUS_SKIP_PREFIXES`, one per line), sessions in a no-mistakes gate
 worktree, and the researcher's own Codex thread.
 
 Limits: one job per session at a time, 2 jobs at once across sessions, 80 jobs a day.

@@ -128,6 +128,8 @@ func TestTaskIncludesRecallConversationAndBounds(t *testing.T) {
 	for _, expected := range []string{
 		"request {recalled}", "Working directory of the main agent: /repo",
 		"user: first question\n\nassistant: first answer", "already recalled fact",
+		`complete the sentence "Because of this, the main agent should ..." with a concrete action`,
+		"Expect to send nothing for about three requests in four.", "at most 900 characters",
 	} {
 		if !strings.Contains(task, expected) {
 			t.Fatalf("task lacks %q", expected)
@@ -206,9 +208,10 @@ func TestCodexCommandOverrides(t *testing.T) {
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", "/fake/codex")
 	want := []string{"/fake/codex", "--search", "exec", "--json", "-m", defaultModel,
-		"-c", "model_reasoning_effort=low", "-s", "read-only", "--skip-git-repo-check", "--ephemeral",
+		"-c", "model_reasoning_effort=low", "-c", "features.plugins=false",
+		"-s", "read-only", "--skip-git-repo-check", "--ephemeral",
 		"-C", "/run/cwd", "--output-schema", "/run/schema.json", "-o", "/run/answer.json", "-"}
-	if got := codexCommand("/run"); !reflect.DeepEqual(got, want) {
+	if got := codexCommand("/run", true); !reflect.DeepEqual(got, want) {
 		t.Fatalf("command = %#v", got)
 	}
 	t.Setenv("SUBCONSCIOUS_WEB", "off")
@@ -217,7 +220,8 @@ func TestCodexCommandOverrides(t *testing.T) {
 	want = append(want[:1], want[2:]...)
 	want[4] = "custom"
 	want[6] = "model_reasoning_effort=high"
-	if got := codexCommand("/run"); !reflect.DeepEqual(got, want) {
+	want = slices.Insert(want, 9, "-c", "web_search=disabled")
+	if got := codexCommand("/run", true); !reflect.DeepEqual(got, want) {
 		t.Fatalf("overridden command = %#v; want %#v", got, want)
 	}
 }
@@ -362,8 +366,20 @@ func TestCodexCommandDefaultsToMediumEffort(t *testing.T) {
 	if err := os.Unsetenv("SUBCONSCIOUS_EFFORT"); err != nil { // workerEnv's t.Setenv restores it afterwards
 		t.Fatal(err)
 	}
-	command := strings.Join(codexCommand("/run"), " ")
+	command := strings.Join(codexCommand("/run", true), " ")
 	if !strings.Contains(command, "model_reasoning_effort=medium") {
 		t.Fatalf("command = %q", command)
+	}
+}
+
+func TestCodexCommandWithoutSearchDisablesMemoryServer(t *testing.T) {
+	workerEnv(t)
+	judged := strings.Join(codexCommand("/run", false), " ")
+	live := strings.Join(codexCommand("/run", true), " ")
+	if !strings.Contains(judged, "mcp_servers.hindsight.enabled=false") || strings.Contains(judged, "--search") {
+		t.Fatalf("judged command = %q", judged)
+	}
+	if strings.Contains(live, "mcp_servers.hindsight.enabled=false") || !strings.Contains(live, "--search") {
+		t.Fatalf("live command = %q", live)
 	}
 }
