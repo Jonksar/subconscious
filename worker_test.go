@@ -106,7 +106,7 @@ func TestParseAnswerCleansAndBoundsUnicode(t *testing.T) {
 		t.Fatal(err)
 	}
 	useful, note, sources := parseAnswer(string(data))
-	if !useful || strings.ContainsAny(note, "<>") || len([]rune(note)) != noteChars+2 || !strings.HasSuffix(note, " …") {
+	if !useful || strings.ContainsAny(note, "<>") || len([]rune(note)) != noteChars || !strings.HasSuffix(note, " …") {
 		t.Fatalf("unclean note: %v, %q", useful, note)
 	}
 	if len(sources) != 8 || sources[0] != "‹b›" || len([]rune(sources[1])) != 200 {

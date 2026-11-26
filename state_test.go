@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +16,9 @@ func TestStatePath(t *testing.T) {
 		{"", ""},
 		{"~", home},
 		{"~/state", filepath.Join(home, "state")},
+		{"~root", ""},
+		{"~root/state", ""},
+		{filepath.Join(home, "absolute"), filepath.Join(home, "absolute")},
 		{"relative/state", ""},
 	} {
 		want := tc.want
@@ -35,16 +37,46 @@ func TestStatePath(t *testing.T) {
 	}
 }
 
-func TestDailyCapReadsOnlyLedgerTail(t *testing.T) {
-	a := app{state: t.TempDir()}
-	started := fmt.Appendf(nil, "{\"event\":\"started\",\"at\":%f}\n", nowSeconds())
-	padding := bytes.Repeat([]byte(" "), ledgerTail)
-	data := bytes.Join([][]byte{started, padding, []byte("\nnull\n[]\n"), started}, nil)
-	if err := os.WriteFile(filepath.Join(a.state, "ledger.jsonl"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := a.startedToday(); got != 1 {
-		t.Fatalf("startedToday = %d, want one start from the tail", got)
+func TestHookDailyCapIncludesStartsBeyondLedgerTail(t *testing.T) {
+	for _, reached := range []bool{false, true} {
+		h := newHookHarness(t)
+		t.Setenv("SUBCONSCIOUS_MAX_PER_DAY", "2")
+		yesterday := time.Now().AddDate(0, 0, -1)
+		records := []map[string]any{
+			{"event": "started", "job": "yesterday", "at": float64(yesterday.Unix())},
+			{"event": "started", "job": "earlier"},
+			{"event": "finished", "job": "earlier", "note": strings.Repeat("x", 300_000)},
+		}
+		if reached {
+			records = append(records, map[string]any{"event": "started", "job": "later"})
+		}
+		for _, record := range records {
+			if err := h.a.ledger(record); err != nil {
+				t.Fatal(err)
+			}
+		}
+		file, err := os.OpenFile(filepath.Join(h.a.state, "ledger.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.WriteString("null\n[]\ninvalid json\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+		runs, err := os.ReadDir(filepath.Join(h.a.state, "runs"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		want := 1
+		if reached {
+			want = 0
+		}
+		if len(runs) != want {
+			t.Fatalf("daily cap reached %v: persisted %d new runs; want %d", reached, len(runs), want)
+		}
 	}
 }
 
@@ -85,5 +117,19 @@ func TestLogReadsExistingLedgerAndShowsExpiredNotes(t *testing.T) {
 	a.run([]string{"log", "-n", "1"}, strings.NewReader(""), &out, &stderr)
 	if strings.Count(out.String(), "\n") != 1 || !strings.Contains(out.String(), "failed (timeout)") {
 		t.Fatalf("log -n 1 = %q", &out)
+	}
+	out.Reset()
+	if code := a.run([]string{"log", "-n", "0"}, strings.NewReader(""), &out, &stderr); code != 0 || strings.Count(out.String(), "\n") != 7 {
+		t.Fatalf("log -n 0 exit %d: %q", code, &out)
+	}
+}
+
+func TestLogRejectsNegativeCounts(t *testing.T) {
+	a := app{state: t.TempDir()}
+	for _, args := range [][]string{{"log", "-n", "-1"}, {"log", "-n=-1"}, {"log", "-n-1"}} {
+		var out, stderr bytes.Buffer
+		if code := a.run(args, strings.NewReader(""), &out, &stderr); code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), usage) {
+			t.Fatalf("%v exited %d, stdout %q, stderr %q", args, code, &out, &stderr)
+		}
 	}
 }

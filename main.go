@@ -121,7 +121,7 @@ func logArgs(args []string) (int, bool) {
 		}
 		var err error
 		count, err = strconv.Atoi(num)
-		if err != nil {
+		if err != nil || count < 0 {
 			return 0, false
 		}
 	}

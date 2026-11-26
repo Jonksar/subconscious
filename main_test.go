@@ -14,7 +14,6 @@ import (
 )
 
 func TestWorkerFinishesJobAndRespectsLockOwnership(t *testing.T) {
-	t.Setenv("SUBCONSCIOUS_DEBUG_EVENTS", "")
 	const useful = `{"useful":true,"note":"Fact (2026-01-01).","sources":["2026-01-01"]}`
 	for _, tc := range []struct {
 		name      string
@@ -24,11 +23,13 @@ func TestWorkerFinishesJobAndRespectsLockOwnership(t *testing.T) {
 		badNotes  bool
 		wantNote  string
 		wantError bool
+		deliver   bool
 	}{
-		{name: "useful", answer: useful, wantNote: "Fact (2026-01-01)."},
+		{name: "useful", answer: useful, wantNote: "Fact (2026-01-01).", deliver: true},
+		{name: "long note", answer: `{"useful":true,"note":"` + strings.Repeat("õ", 1600) + `","sources":[]}`, wantNote: strings.Repeat("õ", 1498) + " …", deliver: true},
 		{name: "weak hunch", answer: `{"useful":false,"note":"Weak hunch.","sources":[]}`, wantNote: "Weak hunch."},
 		{name: "malformed answer", answer: `{"useful":true,"note":"Fact","sources":19}`},
-		{name: "lock replaced", answer: useful, replaced: true, wantNote: "Fact (2026-01-01)."},
+		{name: "lock replaced", answer: useful, replaced: true, wantNote: "Fact (2026-01-01).", deliver: true},
 		{name: "corrupt job", answer: useful, badJob: true, wantError: true},
 		{name: "note publication fails", answer: useful, badNotes: true, wantNote: "Fact (2026-01-01).", wantError: true},
 	} {
@@ -78,8 +79,14 @@ ANSWER
 			if (tc.replaced && err != nil) || (!tc.replaced && !errors.Is(err, os.ErrNotExist)) {
 				t.Fatalf("worker lock stat = %v, want kept %v", err, tc.replaced)
 			}
+			if tc.deliver {
+				var note noteRecord
+				if err := readJSON(filepath.Join(a.state, "notes", "s1", "j9.json"), &note); err != nil || note.Note != tc.wantNote {
+					t.Fatalf("persisted note = %q, error %v; want %q", note.Note, err, tc.wantNote)
+				}
+			}
 			output := hookRun(t, a, []string{"hook", "tool"}, map[string]any{"session_id": "s1"})
-			if tc.answer == useful && !tc.badJob && !tc.badNotes {
+			if tc.deliver {
 				if !strings.Contains(output, tc.wantNote) {
 					t.Fatalf("useful outcome wasn't delivered: %q", output)
 				}
@@ -184,7 +191,6 @@ printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
 }
 
 func TestMalformedHookInputIsSilentAndSuccessful(t *testing.T) {
-	t.Setenv("SUBCONSCIOUS_DEBUG_EVENTS", "")
 	a := app{state: t.TempDir()}
 	for _, name := range []string{"prompt", "tool"} {
 		for _, input := range []string{"{", "[]", "null", `{"session_id":true}`, "{} {}"} {

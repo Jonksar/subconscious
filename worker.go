@@ -167,7 +167,7 @@ func codexCommand(runDir string) []string {
 func cleanNote(note string) string {
 	note = strings.TrimFunc(strings.NewReplacer("<", "‹", ">", "›").Replace(note), pythonSpace)
 	if len([]rune(note)) > noteChars {
-		return strings.TrimRightFunc(cut(note, noteChars), pythonSpace) + " …"
+		return strings.TrimRightFunc(cut(note, noteChars-2), pythonSpace) + " …"
 	}
 	return note
 }

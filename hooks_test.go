@@ -23,7 +23,7 @@ type hookHarness struct {
 
 func newHookHarness(t *testing.T) *hookHarness {
 	t.Helper()
-	for _, name := range []string{childEnv, "SUBCONSCIOUS", "SUBCONSCIOUS_SKIP_PREFIXES", "SUBCONSCIOUS_DEBUG_EVENTS"} {
+	for _, name := range []string{childEnv, "SUBCONSCIOUS", "SUBCONSCIOUS_SKIP_PREFIXES"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "2")
@@ -270,6 +270,89 @@ func TestHookNoteDeliveredOnce(t *testing.T) {
 	delivered := hookEvents(t, h.a.state, "delivered")
 	if len(delivered) != 1 || delivered[0]["via"] != "tool" {
 		t.Fatalf("delivered = %v", delivered)
+	}
+}
+
+func TestHookRecoversOrphanClaimsWithoutRedelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, terminal, job string
+		live, stale         bool
+		wantDelivery        bool
+		wantExpired         int
+	}{
+		{name: "orphan", wantDelivery: true},
+		{name: "claimed-like job name", job: "j.claimed-name", wantDelivery: true},
+		{name: "live claim", live: true},
+		{name: "delivered claim", terminal: "delivered"},
+		{name: "expired claim", terminal: "expired", wantExpired: 1},
+		{name: "stale orphan", stale: true, wantExpired: 1},
+		{name: "stale delivered claim", terminal: "delivered", stale: true},
+		{name: "stale expired claim", terminal: "expired", stale: true, wantExpired: 1},
+		{name: "stale live claim", live: true, stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHookHarness(t)
+			var age time.Duration
+			if tc.stale {
+				age = noteTTL + time.Minute
+			}
+			job := tc.job
+			if job == "" {
+				job = "j1"
+			}
+			path := hookPlant(t, h.a.state, "s1", job, age)
+			pid := 999999
+			if tc.live {
+				pid = os.Getpid()
+			}
+			claimed := strings.TrimSuffix(path, ".json") + fmt.Sprintf(".claimed-%d", pid)
+			if err := os.Rename(path, claimed); err != nil {
+				t.Fatal(err)
+			}
+			when := time.Now().Add(-age)
+			if err := os.Chtimes(claimed, when, when); err != nil {
+				t.Fatal(err)
+			}
+			if tc.terminal != "" {
+				if err := h.a.ledger(map[string]any{"event": tc.terminal, "job": job, "via": "tool"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1"))
+			if strings.Contains(output, hookNote) != tc.wantDelivery {
+				t.Fatalf("claim delivery = %q; want delivery %v", output, tc.wantDelivery)
+			}
+			if output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
+				t.Fatalf("claim delivered twice: %q", output)
+			}
+			wantDelivered := 0
+			if tc.wantDelivery || tc.terminal == "delivered" {
+				wantDelivered = 1
+			}
+			if events := hookEvents(t, h.a.state, "delivered"); len(events) != wantDelivered {
+				t.Fatalf("delivered events = %v", events)
+			}
+			if events := hookEvents(t, h.a.state, "expired"); len(events) != tc.wantExpired {
+				t.Fatalf("expired events = %v", events)
+			}
+			_, err := os.Stat(claimed)
+			if tc.live && err != nil || !tc.live && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("claimed file stat = %v; want kept %v", err, tc.live)
+			}
+		})
+	}
+}
+
+func TestHookBoundsPersistedNotes(t *testing.T) {
+	h := newHookHarness(t)
+	path := hookPlant(t, h.a.state, "s1", "j1", 0)
+	if err := writeJSON(path, noteRecord{Job: "j1", Note: strings.Repeat("õ", 1600), Created: nowSeconds()}); err != nil {
+		t.Fatal(err)
+	}
+	text := hookToolText(t, hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")))
+	_, note, found := strings.Cut(text, "\n")
+	if !found || note != strings.Repeat("õ", 1498)+" …" {
+		t.Fatalf("delivered note exceeds its bound: %q", note)
 	}
 }
 

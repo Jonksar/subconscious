@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -31,16 +30,11 @@ func statePath() (string, error) {
 		}
 		value = filepath.Join(home, ".cache", "subconscious")
 	}
-	if strings.HasPrefix(value, "~") {
-		name, rest, _ := strings.Cut(value[1:], "/")
-		if name == "" {
-			if homeErr != nil {
-				return "", homeErr
-			}
-			value = filepath.Join(home, rest)
-		} else if account, err := user.Lookup(name); err == nil {
-			value = filepath.Join(account.HomeDir, rest)
+	if value == "~" || strings.HasPrefix(value, "~/") {
+		if homeErr != nil {
+			return "", homeErr
 		}
+		value = filepath.Join(home, strings.TrimPrefix(value[1:], "/"))
 	}
 	return filepath.Abs(value)
 }
@@ -201,26 +195,37 @@ func (a app) startedToday() int {
 	if err != nil {
 		return 0
 	}
-	size := info.Size()
-	offset := max(0, size-ledgerTail-1)
-	data := make([]byte, size-offset)
-	if _, err := file.ReadAt(data, offset); err != nil {
-		return 0
-	}
-	if offset > 0 {
-		_, data, _ = bytes.Cut(data, []byte("\n"))
-	}
-	today := time.Now().Format(time.DateOnly)
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	tomorrow := today.AddDate(0, 0, 1)
 	count := 0
-	for line := range bytes.SplitSeq(data, []byte("\n")) {
-		var row struct {
-			At    float64 `json:"at"`
-			Event string  `json:"event"`
+	var pending []byte
+	for end := info.Size(); end > 0; {
+		offset := max(0, end-ledgerTail)
+		data := make([]byte, end-offset)
+		if _, err := file.ReadAt(data, offset); err != nil {
+			return count
 		}
-		if json.Unmarshal(line, &row) == nil && row.Event == "started" &&
-			time.Unix(int64(row.At), 0).Format(time.DateOnly) == today {
-			count++
+		lines := bytes.Split(append(data, pending...), []byte("\n"))
+		pending = lines[0]
+		first := 1
+		if offset == 0 {
+			first = 0
 		}
+		for i := len(lines) - 1; i >= first; i-- {
+			var row ledgerRow
+			if json.Unmarshal(lines[i], &row) != nil || row.At <= 0 {
+				continue
+			}
+			when := time.Unix(int64(row.At), 0)
+			if when.Before(today) {
+				return count
+			}
+			if row.Event == "started" && when.Before(tomorrow) {
+				count++
+			}
+		}
+		end = offset
 	}
 	return count
 }
@@ -249,12 +254,6 @@ func (a app) showLog(w io.Writer, count int) {
 	}
 	if count > 0 {
 		finished = finished[max(0, len(finished)-count):]
-	} else if count < 0 {
-		// A negative count skips that many older rows.
-		if count <= -len(finished) {
-			return
-		}
-		finished = finished[-count:]
 	}
 	for _, row := range finished {
 		when := time.Unix(int64(row.At), 0)
