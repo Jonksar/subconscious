@@ -13,8 +13,8 @@ plain Codex thread instead of a Letta agent, memory lives in Hindsight, and sile
 1. `UserPromptSubmit` runs `subconscious hook prompt`. It returns in milliseconds: it delivers any note that
    is ready, then starts a detached worker for the new prompt.
 2. The worker runs one Codex thread (`gpt-6-luna`, low effort, read-only sandbox, web search on, empty working
-   directory). The thread gets the prompt, the last few conversation turns and the `hs recall` output the
-   session already received, so it judges only what it can add.
+   directory). The thread gets the prompt, the last few conversation turns and an `hs recall` lookup for the
+   prompt, so it can avoid repeating that context.
 3. The thread answers in a fixed JSON schema: `useful`, `note`, `sources`. A timeout, a failed run or a
    malformed answer counts as nothing.
 4. A useful note is delivered once, by whichever comes first: `PostToolUse` on the main agent's next tool call
