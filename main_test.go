@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -105,6 +106,80 @@ printf '%s' '{"useful":true,"note":"A fact.","sources":[]}' > "$2"`))
 	tasks, err := filepath.Glob(filepath.Join(a.state, "runs", "*-manual", "task.md"))
 	if err != nil || len(tasks) != 1 || !strings.Contains(workerRead(t, tasks[0]), "Working directory of the main agent: /some/main-agent/repo") {
 		t.Fatalf("unexpected research task: %v, %v", tasks, err)
+	}
+}
+
+func TestConcurrentResearchCLIUsesSeparateArtifacts(t *testing.T) {
+	a := app{state: t.TempDir()}
+	workerEnv(t)
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
+cat
+printf '{"useful":true,"note":"%s","sources":[]}' "${2%/*}" > "$2"`))
+	const count = 8
+	results := make(chan string, count)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range count {
+		wg.Go(func() {
+			<-start
+			var out, stderr bytes.Buffer
+			if code := a.run([]string{"research", "Research this request."}, strings.NewReader(""), &out, &stderr); code != 0 {
+				t.Errorf("research exit %d: %s", code, &stderr)
+				return
+			}
+			var result outcome
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil || !result.Useful {
+				t.Errorf("research result %q: %v", &out, err)
+				return
+			}
+			results <- result.Note
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	dirs := map[string]bool{}
+	for dir := range results {
+		dirs[dir] = true
+		for _, name := range []string{"schema.json", "task.md", "codex.log", "answer.json"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+				t.Errorf("missing artifact %s: %v", name, err)
+			}
+		}
+		if workerRead(t, filepath.Join(dir, "task.md")) != workerRead(t, filepath.Join(dir, "codex.log")) {
+			t.Error("task and researcher input differ")
+		}
+	}
+	if len(dirs) != count {
+		t.Fatalf("concurrent research used %d run directories; want %d", len(dirs), count)
+	}
+}
+
+func TestWorkerPreservesUnicodeTranscriptLines(t *testing.T) {
+	a := app{state: t.TempDir()}
+	workerEnv(t)
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
+cat >/dev/null
+printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
+	path := filepath.Join(a.state, "transcript.jsonl")
+	transcript := `{"type":"user","message":{"content":"before` + "\u0085" + "between\u2028after\u2029end" + `"}}` + "\r\n" +
+		`{"type":"assistant","message":{"content":"following turn"}}` + "\n"
+	if err := os.WriteFile(path, []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(a.state, "runs", "unicode")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(filepath.Join(runDir, "job.json"), job{ID: "unicode", Session: "s1", Prompt: "Research this request.", TranscriptPath: &path}); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"worker", runDir}, strings.NewReader(""), &out, &stderr); code != 0 {
+		t.Fatalf("worker exit %d: %s", code, &stderr)
+	}
+	if task := workerRead(t, filepath.Join(runDir, "task.md")); !strings.Contains(task, "user: before between after end\n\nassistant: following turn") {
+		t.Fatalf("task lost transcript content: %q", task)
 	}
 }
 

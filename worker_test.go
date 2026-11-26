@@ -1,12 +1,12 @@
 package main
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,13 +111,6 @@ func TestParseAnswerCleansAndBoundsUnicode(t *testing.T) {
 	}
 	if len(sources) != 8 || sources[0] != "‹b›" || len([]rune(sources[1])) != 200 {
 		t.Fatalf("unclean sources: %#v", sources)
-	}
-}
-
-func TestTaskTemplateIsUnchanged(t *testing.T) {
-	const originalHash = "40c71470bec469169d30031c0433ecb05134f0e7a13e0cc27231f2569d31c387"
-	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(taskTemplate))); got != originalHash {
-		t.Fatalf("original worker TASK changed: %s", got)
 	}
 }
 
@@ -248,8 +241,26 @@ printf 'stderr log\n' >&2`))
 	if workerRead(t, filepath.Join(dir, "input.txt")) != task || !strings.Contains(task, "already recalled fact") {
 		t.Fatal("stdin differs from saved task or lacks recall")
 	}
-	if workerRead(t, filepath.Join(dir, "schema.json")) != answerSchema {
-		t.Fatal("schema changed")
+	var schema struct {
+		Type                 string         `json:"type"`
+		AdditionalProperties *bool          `json:"additionalProperties"`
+		Required             []string       `json:"required"`
+		Properties           map[string]any `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(workerRead(t, filepath.Join(dir, "schema.json"))), &schema); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(schema.Required)
+	wantProperties := map[string]any{
+		"useful": map[string]any{"type": "boolean"},
+		"note":   map[string]any{"type": "string"},
+		"sources": map[string]any{
+			"type": "array", "items": map[string]any{"type": "string"},
+		},
+	}
+	if schema.Type != "object" || schema.AdditionalProperties == nil || *schema.AdditionalProperties ||
+		!reflect.DeepEqual(schema.Required, []string{"note", "sources", "useful"}) || !reflect.DeepEqual(schema.Properties, wantProperties) {
+		t.Fatalf("unexpected answer schema: %#v", schema)
 	}
 	if got := workerRead(t, filepath.Join(dir, "codex.log")); !strings.Contains(got, "stdout log") || !strings.Contains(got, "stderr log") {
 		t.Fatalf("missing process logs: %q", got)

@@ -94,7 +94,7 @@ func conversation(path *string) string {
 		return ""
 	}
 	var turns []string
-	for _, line := range lineBreak.Split(strings.ToValidUTF8(string(data), "�"), -1) {
+	for _, line := range strings.Split(strings.ToValidUTF8(string(data), "�"), "\n") {
 		var record struct {
 			Type        string `json:"type"`
 			IsSidechain any    `json:"isSidechain"`

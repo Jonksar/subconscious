@@ -45,7 +45,14 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 		case "research":
 			if j, ok := researchArgs(args[1:]); ok {
-				runDir := filepath.Join(a.state, "runs", runPrefix()+"manual")
+				runs := filepath.Join(a.state, "runs")
+				if err := os.MkdirAll(runs, 0o755); err != nil {
+					return reportError(stderr, err)
+				}
+				runDir, err := os.MkdirTemp(runs, runPrefix()+"*-manual")
+				if err != nil {
+					return reportError(stderr, err)
+				}
 				result := research(j, runDir)
 				return reportError(stderr, printJSON(out, result, " "))
 			}
