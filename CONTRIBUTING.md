@@ -63,7 +63,7 @@ change to it must show, in the pull request:
 
 - the eval result before and after (`subconscious eval`, see [`evals/README.md`](evals/README.md)), including
   the cases that got worse
-- the share of prompts that get a note, before and after, on at least 20 real prompts of your own
+- the share of research runs that deliver a note, before and after, on at least 20 real runs of your own
   (`subconscious stats`)
 
 A rewording that "reads better" without these numbers is not accepted.
@@ -94,5 +94,5 @@ subconscious research "a prompt to try"    # run the researcher in the foregroun
 subconscious log                           # what it did and why
 ```
 
-Tests assert behaviour through the command line or exported functions, with a fake `codex` binary. A test
-that greps the source for a phrase does not count.
+Tests assert behaviour, using a fake `codex` binary where needed. A test that greps the source for a phrase
+does not count.

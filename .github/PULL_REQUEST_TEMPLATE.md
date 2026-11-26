@@ -23,8 +23,8 @@ What the human asked for, in their words:
 
 ## Evidence
 <!-- Bug: the test that failed before. Behaviour or instruction change: eval results before and after,
-     and the share of prompts that get a note before and after. Cost change: tokens and seconds before
-     and after. Paste the `make test` and `go test -race ./...` result. -->
+     and the share of research runs that deliver a note before and after. Cost change: tokens and seconds
+     before and after. Paste the `make test` and `go test -race ./...` result. -->
 
 ## What else did you consider?
 

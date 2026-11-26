@@ -147,9 +147,7 @@ Each job keeps its task, Codex log and answer in `runs/<job>/` for three days.
 
 ## Contributing
 
-The most useful contribution is an eval case from your own use: a note that should not have been sent, or a
-silence that cost you time. Changes to the researcher's instructions need before and after eval results.
-[CONTRIBUTING.md](CONTRIBUTING.md) has the rest, including what agents must do before opening a pull request.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution ideas, requirements and the rules for AI agents.
 
 ## Tests
 
