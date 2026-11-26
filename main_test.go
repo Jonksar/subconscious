@@ -18,6 +18,7 @@ func TestWorkerFinishesJobAndRespectsLockOwnership(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		answer    string
+		usageLog  string
 		replaced  bool
 		badJob    bool
 		badNotes  bool
@@ -25,7 +26,10 @@ func TestWorkerFinishesJobAndRespectsLockOwnership(t *testing.T) {
 		wantError bool
 		deliver   bool
 	}{
-		{name: "useful", answer: useful, wantNote: "Fact (2026-01-01).", deliver: true},
+		{name: "useful", answer: useful, wantNote: "Fact (2026-01-01).", deliver: true, usageLog: `{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":7}}
+warning from stderr
+{"type":"turn.completed","usage":{"input_tokens":210,"cached_input_tokens":0,"output_tokens":9,"reasoning_output_tokens":0}}
+{"type":"thread.finished"}`},
 		{name: "long note", answer: `{"useful":true,"note":"` + strings.Repeat("õ", 1600) + `","sources":[]}`, wantNote: strings.Repeat("õ", 1498) + " …", deliver: true},
 		{name: "weak hunch", answer: `{"useful":false,"note":"Weak hunch.","sources":[]}`, wantNote: "Weak hunch."},
 		{name: "malformed answer", answer: `{"useful":true,"note":"Fact","sources":19}`},
@@ -40,6 +44,9 @@ func TestWorkerFinishesJobAndRespectsLockOwnership(t *testing.T) {
 cat > "$2" <<'ANSWER'
 `+tc.answer+`
 ANSWER
+cat <<'LOG'
+`+tc.usageLog+`
+LOG
 `))
 			t.Setenv("SUBCONSCIOUS_HS_BIN", workerScript(t, "exit 1"))
 			runDir := filepath.Join(a.state, "runs", "j9")
@@ -70,6 +77,12 @@ ANSWER
 			rows := hookEvents(t, a.state, "finished")
 			if len(rows) != 1 || rows[0]["job"] != "j9" || rows[0]["session"] != "s1" || rows[0]["note"] != tc.wantNote {
 				t.Fatalf("finished rows: %v", rows)
+			}
+			for key, want := range map[string]float64{"input_tokens": 210, "cached_input_tokens": 0, "output_tokens": 9} {
+				value, present := rows[0][key]
+				if tc.usageLog == "" && present || tc.usageLog != "" && value != want {
+					t.Errorf("unexpected usage in finished row: %v", rows[0])
+				}
 			}
 			exit, wasError := rows[0]["exit"].(string)
 			if wasError != tc.wantError || (wasError && !strings.HasPrefix(exit, "error: ")) {

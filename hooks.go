@@ -75,7 +75,7 @@ func researchPrompt(event hookEvent) string {
 	if prompt == "" || prompt[0] == '/' || prompt[0] == '<' {
 		return ""
 	}
-	prefixes := "issue-watch report\nWorkspace boundary\n" + os.Getenv("SUBCONSCIOUS_SKIP_PREFIXES")
+	prefixes := "issue-watch report\nYou are an issue-watch worker\nWorkspace boundary\n" + os.Getenv("SUBCONSCIOUS_SKIP_PREFIXES")
 	for _, prefix := range lineBreak.Split(prefixes, -1) {
 		if strings.TrimSpace(prefix) != "" && strings.HasPrefix(prompt, prefix) {
 			return ""
@@ -217,7 +217,11 @@ func (a app) start(event hookEvent, prompt string) error {
 	if _, err := lock.WriteString(strconv.Itoa(pid)); err != nil {
 		return err
 	}
-	err = a.ledger(map[string]any{"event": "started", "job": id, "session": session, "prompt": cut(prompt, 200)})
+	row := map[string]any{"event": "started", "job": id, "session": session, "prompt": cut(prompt, 4000)}
+	if j.TranscriptPath != nil && *j.TranscriptPath != "" {
+		row["transcript"] = *j.TranscriptPath
+	}
+	err = a.ledger(row)
 	started = err == nil
 	return err
 }
@@ -293,7 +297,7 @@ func (a app) deliver(notes, via string) (string, error) {
 		if age > noteTTL.Seconds() {
 			err = a.ledger(map[string]any{"event": "expired", "job": note.Job})
 		} else {
-			err = a.ledger(map[string]any{"event": "delivered", "job": note.Job, "via": via, "wait": roundSeconds(age)})
+			err = a.ledger(map[string]any{"event": "delivered", "job": note.Job, "via": via, "wait": roundSeconds(age), "at": nowSeconds()})
 			if err == nil {
 				texts = append(texts, formatNote(note, age))
 			}
