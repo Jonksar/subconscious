@@ -356,3 +356,14 @@ func TestResearchTimeoutConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexCommandDefaultsToMediumEffort(t *testing.T) {
+	workerEnv(t)
+	if err := os.Unsetenv("SUBCONSCIOUS_EFFORT"); err != nil { // workerEnv's t.Setenv restores it afterwards
+		t.Fatal(err)
+	}
+	command := strings.Join(codexCommand("/run"), " ")
+	if !strings.Contains(command, "model_reasoning_effort=medium") {
+		t.Fatalf("command = %q", command)
+	}
+}

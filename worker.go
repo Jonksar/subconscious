@@ -158,7 +158,7 @@ func codexCommand(runDir string) []string {
 		command = append(command, "--search")
 	}
 	return append(command, "exec", "--json", "-m", envOr("SUBCONSCIOUS_MODEL", defaultModel),
-		"-c", "model_reasoning_effort="+envOr("SUBCONSCIOUS_EFFORT", "low"),
+		"-c", "model_reasoning_effort="+envOr("SUBCONSCIOUS_EFFORT", "medium"),
 		"-s", "read-only", "--skip-git-repo-check", "--ephemeral",
 		"-C", filepath.Join(runDir, "cwd"), "--output-schema", filepath.Join(runDir, "schema.json"),
 		"-o", filepath.Join(runDir, "answer.json"), "-")
