@@ -25,9 +25,13 @@ A typical job takes about 30 seconds and 110–130k input tokens, most of them c
 
 ## Install
 
+With Go 1.27 or later, run from the checkout:
+
 ```bash
-uv tool install --editable ~/reiterate/subconscious
+make install
 ```
+
+This builds the binary in `~/.local/bin`. Put that directory on `PATH`.
 
 `~/.claude/settings.json`:
 
@@ -86,5 +90,5 @@ Each job keeps its task, Codex log and answer in `runs/<job>/` for three days.
 ## Tests
 
 ```bash
-uv run --group dev pytest -q
+make test
 ```

@@ -1,0 +1,305 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	ledgerTail = 256 * 1024
+	noteTTL    = 2 * time.Hour
+	runTTL     = 3 * 24 * time.Hour
+)
+
+func statePath() (string, error) {
+	home, homeErr := os.UserHomeDir()
+	value, set := os.LookupEnv("SUBCONSCIOUS_STATE")
+	if !set {
+		if homeErr != nil {
+			return "", homeErr
+		}
+		value = filepath.Join(home, ".cache", "subconscious")
+	}
+	if strings.HasPrefix(value, "~") {
+		name, rest, _ := strings.Cut(value[1:], "/")
+		if name == "" {
+			if homeErr != nil {
+				return "", homeErr
+			}
+			value = filepath.Join(home, rest)
+		} else if account, err := user.Lookup(name); err == nil {
+			value = filepath.Join(account.HomeDir, rest)
+		}
+	}
+	return filepath.Abs(value)
+}
+
+func nowSeconds() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+func roundSeconds(s float64) float64 { return math.Round(s*10) / 10 }
+
+func runPrefix() string { return time.Now().Format("20060102-150405-") }
+
+func printJSON(w io.Writer, value any, indent string) error {
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", indent)
+	return encoder.Encode(value)
+}
+
+func encodeJSON(w io.Writer, value any) error { return printJSON(w, value, "") }
+
+func writeJSON(path string, value any) error {
+	var data bytes.Buffer
+	if err := encodeJSON(&data, value); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data.Bytes(), 0666)
+}
+
+func readJSON(path string, value any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, value)
+}
+
+func appendJSON(path string, value any) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
+	if err != nil {
+		return err
+	}
+	return errors.Join(encodeJSON(file, value), file.Close())
+}
+
+func (a app) ledger(record map[string]any) error {
+	if err := os.MkdirAll(a.state, 0777); err != nil {
+		return err
+	}
+	if _, ok := record["at"]; !ok {
+		record["at"] = roundSeconds(nowSeconds())
+	}
+	return appendJSON(filepath.Join(a.state, "ledger.jsonl"), record)
+}
+
+// Lock the state directory across cap checks, PID publication and note claims.
+func (a app) lockState() (*os.File, error) {
+	if err := os.MkdirAll(a.state, 0777); err != nil {
+		return nil, err
+	}
+	dir, err := os.Open(a.state)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX)
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+func (a app) disabled() bool {
+	_, err := os.Stat(filepath.Join(a.state, "off"))
+	return os.Getenv("SUBCONSCIOUS") == "off" || err == nil
+}
+
+func (a app) setDisabled(off bool) error {
+	if err := os.MkdirAll(a.state, 0777); err != nil {
+		return err
+	}
+	path := filepath.Join(a.state, "off")
+	if !off {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0666)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	return errors.Join(f.Close(), os.Chtimes(path, now, now))
+}
+
+func lockPID(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	if len(data) == 0 {
+		return 0, nil
+	}
+	return strconv.Atoi(strings.TrimSpace(string(data)))
+}
+
+func (a app) liveLocks() map[string]bool {
+	dir := filepath.Join(a.state, "running")
+	entries, _ := os.ReadDir(dir)
+	live := make(map[string]bool)
+	ttl := researchTimeout() + 120*time.Second
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".lock") || !entry.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		pid, pidErr := lockPID(path)
+		if time.Since(info.ModTime()) > ttl || (pidErr == nil && pid > 0 && syscall.Kill(pid, 0) == syscall.ESRCH) {
+			if os.Remove(path) == nil {
+				continue
+			}
+		}
+		if pidErr == nil {
+			live[entry.Name()] = true
+		}
+	}
+	return live
+}
+
+type ledgerRow struct {
+	At      float64         `json:"at"`
+	Event   string          `json:"event"`
+	Job     string          `json:"job"`
+	Session string          `json:"session"`
+	Via     string          `json:"via"`
+	Useful  bool            `json:"useful"`
+	RawExit json.RawMessage `json:"exit"`
+	Seconds json.Number     `json:"seconds"`
+	Note    string          `json:"note"`
+}
+
+func (a app) startedToday() int {
+	file, err := os.Open(filepath.Join(a.state, "ledger.jsonl"))
+	if err != nil {
+		return 0
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return 0
+	}
+	size := info.Size()
+	offset := max(0, size-ledgerTail-1)
+	data := make([]byte, size-offset)
+	if _, err := file.ReadAt(data, offset); err != nil {
+		return 0
+	}
+	if offset > 0 {
+		_, data, _ = bytes.Cut(data, []byte("\n"))
+	}
+	today := time.Now().Format(time.DateOnly)
+	count := 0
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		var row struct {
+			At    float64 `json:"at"`
+			Event string  `json:"event"`
+		}
+		if json.Unmarshal(line, &row) == nil && row.Event == "started" &&
+			time.Unix(int64(row.At), 0).Format(time.DateOnly) == today {
+			count++
+		}
+	}
+	return count
+}
+
+func (a app) showLog(w io.Writer, count int) {
+	data, err := os.ReadFile(filepath.Join(a.state, "ledger.jsonl"))
+	if err != nil {
+		fmt.Fprintln(w, "no jobs yet")
+		return
+	}
+	delivered, expired := map[string]string{}, map[string]bool{}
+	var finished []ledgerRow
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		var row ledgerRow
+		if json.Unmarshal(line, &row) != nil {
+			continue
+		}
+		switch row.Event {
+		case "delivered":
+			delivered[row.Job] = row.Via
+		case "expired":
+			expired[row.Job] = true
+		case "finished":
+			finished = append(finished, row)
+		}
+	}
+	if count > 0 {
+		finished = finished[max(0, len(finished)-count):]
+	} else if count < 0 {
+		// A negative count skips that many older rows.
+		if count <= -len(finished) {
+			return
+		}
+		finished = finished[-count:]
+	}
+	for _, row := range finished {
+		when := time.Unix(int64(row.At), 0)
+		var exit any
+		_ = json.Unmarshal(row.RawExit, &exit)
+		status := "nothing"
+		if via, ok := delivered[row.Job]; ok {
+			status = "sent via " + via
+		} else if expired[row.Job] || (row.Useful && a.noteExpired(row)) {
+			status = "expired"
+		} else if row.Useful {
+			status = "note waiting"
+		} else if exit != float64(0) {
+			if exit == nil {
+				exit = "None"
+			}
+			status = fmt.Sprintf("failed (%v)", exit)
+		}
+		seconds := row.Seconds.String()
+		if seconds == "" {
+			seconds = "?"
+		} else if !strings.ContainsAny(seconds, ".eE") {
+			seconds += ".0"
+		}
+		fmt.Fprintf(w, "%s  %6ss  %-16s %s\n", when.Format("01-02 15:04"), seconds, status, cut(row.Note, 140))
+	}
+}
+
+func (a app) noteExpired(row ledgerRow) bool {
+	created := row.At
+	if row.Session != "" && row.Session == safeSession(row.Session) && row.Job != "" && row.Job == safeSession(row.Job) {
+		var note noteRecord
+		if readJSON(filepath.Join(a.state, "notes", row.Session, row.Job+".json"), &note) == nil {
+			created = note.Created
+		}
+	}
+	return nowSeconds()-created > noteTTL.Seconds()
+}
+
+func (a app) pruneRuns() {
+	root := filepath.Join(a.state, "runs")
+	dirs, _ := os.ReadDir(root)
+	for _, dir := range dirs {
+		if info, err := dir.Info(); err == nil && dir.IsDir() && time.Since(info.ModTime()) > runTTL {
+			_ = os.RemoveAll(filepath.Join(root, dir.Name()))
+		}
+	}
+}

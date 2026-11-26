@@ -1,0 +1,147 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+type app struct {
+	state string
+	spawn func(string) (int, error)
+}
+
+const usage = "usage: subconscious {hook,worker,research,log,off,on} ..."
+
+func main() {
+	args := os.Args[1:]
+	state, err := statePath()
+	if err != nil {
+		if len(args) > 0 && args[0] == "hook" {
+			return
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	a := app{state: state}
+	a.spawn = a.spawnWorker
+	os.Exit(a.run(args, os.Stdin, os.Stdout, os.Stderr))
+}
+
+func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "hook":
+			if len(args) == 2 && (args[1] == "prompt" || args[1] == "tool") {
+				a.runHook(args[1], in, out)
+			}
+			return 0
+		case "worker":
+			if len(args) == 2 {
+				return reportError(stderr, a.runWorker(args[1]))
+			}
+		case "research":
+			if j, ok := researchArgs(args[1:]); ok {
+				runDir := filepath.Join(a.state, "runs", runPrefix()+"manual")
+				result := research(j, runDir)
+				return reportError(stderr, printJSON(out, result, " "))
+			}
+		case "log":
+			if count, ok := logArgs(args[1:]); ok {
+				a.showLog(out, count)
+				return 0
+			}
+		case "off", "on":
+			if len(args) == 1 {
+				return reportError(stderr, a.setDisabled(args[0] == "off"))
+			}
+		case "-h", "--help":
+			fmt.Fprintln(out, usage)
+			fmt.Fprintln(out, "A background Codex researcher for Claude Code sessions.")
+			return 0
+		}
+	}
+	fmt.Fprintln(stderr, usage)
+	return 2
+}
+
+func reportError(stderr io.Writer, err error) int {
+	if err == nil {
+		return 0
+	}
+	fmt.Fprintln(stderr, err)
+	return 1
+}
+
+func researchArgs(args []string) (job, bool) {
+	cwd, _ := os.Getwd()
+	var j job
+	hasText, options := false, true
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case options && arg == "--":
+			options = false
+		case options && arg == "--cwd" && i+1 < len(args):
+			i++
+			cwd = args[i]
+		case options && strings.HasPrefix(arg, "--cwd="):
+			cwd = strings.TrimPrefix(arg, "--cwd=")
+		case hasText || (options && len(arg) > 1 && arg[0] == '-'):
+			return job{}, false
+		default:
+			j.Prompt, hasText = arg, true
+		}
+	}
+	j.Cwd = &cwd
+	return j, hasText
+}
+
+func logArgs(args []string) (int, bool) {
+	count := 20
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-n") {
+			return 0, false
+		}
+		num := strings.TrimPrefix(args[i], "-n")
+		num = strings.TrimPrefix(num, "=")
+		if num == "" && i+1 < len(args) {
+			i++
+			num = args[i]
+		}
+		var err error
+		count, err = strconv.Atoi(num)
+		if err != nil {
+			return 0, false
+		}
+	}
+	return count, true
+}
+
+func envOr(key, fallback string) string {
+	if value, ok := os.LookupEnv(key); ok {
+		return value
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	value, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key)))
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
+func cut(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
+	}
+	return s
+}
