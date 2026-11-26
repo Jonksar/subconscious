@@ -57,7 +57,7 @@ to `~/.claude/settings.json`:
 | `subconscious log [-n N]` | Recent jobs: time, duration, outcome, note. Notes judged not useful are listed too, so the bar can be audited. |
 | `subconscious research "TEXT"` | Run the researcher in the foreground and print its outcome. |
 | `subconscious off` / `on` | Stop or resume starting research. Delivery of ready notes keeps working. |
-| `subconscious stats` | Last seven days: runs, share of prompts that got a note, seconds and tokens per run, and how many notes were used. |
+| `subconscious stats` | Last seven days: runs, share of research runs that delivered a note, median seconds, input tokens per measured run, and how many notes were used. |
 | `subconscious review` | Judge up to 20 delivered notes from the last seven days against what the agent did next: used, ignored or unclear. |
 | `subconscious eval FILE` | Run an eval set against the researcher's instructions. |
 
@@ -66,11 +66,15 @@ to `~/.claude/settings.json`:
 A background researcher is easy to build and hard to justify. Three checks are built in:
 
 - **`subconscious stats`** shows what it costs and how often it speaks. In its first 31 runs it sent a note on
-  65% of prompts, which was too many; the instructions were tightened after that.
+  65% of runs, which was too many; the instructions were tightened after that.
 - **`subconscious review`** reads what the agent did after each note and records whether the note was used.
-- **[`evals/gate.jsonl`](evals/README.md)** is a set of 24 cases for the one decision that matters: given
-  what the search found, speak or stay silent. 10 cases expect a note and 14 expect silence. The current
-  instructions get 23 right, with one false alarm and no misses.
+- **[`evals/gate.jsonl`](evals/gate.jsonl)** is a set of 24 cases for the one decision that matters: given
+  what the search found, speak or stay silent. 10 cases expect a note and 14 expect silence. The recorded
+  result is in [`evals/README.md`](evals/README.md#results).
+
+Review runs only when you call it. It uses your Codex plan even when research is off, without counting
+against the daily research limit. It skips unavailable transcripts and waits for three following assistant
+messages or two hours before judging a note.
 
 We looked for a public benchmark first. None labels whether a note changed what a coding agent did; the
 closest ones and what each covers are listed in [`evals/README.md`](evals/README.md).
