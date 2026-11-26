@@ -1,7 +1,6 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -68,18 +67,11 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 				return 0
 			}
 		case "stats", "review":
-			flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
-			flags.SetOutput(io.Discard)
-			days := flags.Int("days", 7, "days of ledger history")
-			limit := 0
-			if args[0] == "review" {
-				flags.IntVar(&limit, "limit", 20, "maximum judge runs")
-			}
-			if flags.Parse(args[1:]) == nil && flags.NArg() == 0 && *days > 0 && limit >= 0 {
+			if len(args) == 1 {
 				if args[0] == "review" {
-					return reportError(stderr, a.reviewNotes(out, *days, limit))
+					return reportError(stderr, a.reviewNotes(out))
 				}
-				return reportError(stderr, a.showStats(out, *days))
+				return reportError(stderr, a.showStats(out))
 			}
 		case "off", "on":
 			if len(args) == 1 {
@@ -88,9 +80,9 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 		case "-h", "--help":
 			fmt.Fprintln(out, usage)
 			fmt.Fprintln(out, "A background Codex researcher for Claude Code sessions.")
-			fmt.Fprintln(out, "  eval FILE [--limit N] [--parallel N]")
-			fmt.Fprintln(out, "  stats [--days N]")
-			fmt.Fprintln(out, "  review [--days N] [--limit N]")
+			fmt.Fprintln(out, "  eval FILE")
+			fmt.Fprintln(out, "  stats")
+			fmt.Fprintln(out, "  review")
 			return 0
 		}
 	}

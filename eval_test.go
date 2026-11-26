@@ -52,16 +52,13 @@ fi`))
 	}, "\n")+"\n")
 	a := app{state: state}
 	var out, stderr bytes.Buffer
-	if code := a.run([]string{"eval", file, "--limit", "1"}, nil, &out, &stderr); code != 0 ||
+	if code := a.run([]string{"eval", writeEvalFile(t, evalNoteCase)}, nil, &out, &stderr); code != 0 ||
 		!strings.Contains(out.String(), "correct 1/1") {
-		t.Fatalf("limited eval exit %d, stdout %q, stderr %q", code, &out, &stderr)
-	}
-	if _, err := os.Stat(filepath.Join(capture, "false-alarm.args")); !os.IsNotExist(err) {
-		t.Fatalf("case after the limit ran: %v", err)
+		t.Fatalf("passing eval exit %d, stdout %q, stderr %q", code, &out, &stderr)
 	}
 	out.Reset()
 	stderr.Reset()
-	if code := a.run([]string{"eval", file, "--parallel", "2"}, nil, &out, &stderr); code != 1 {
+	if code := a.run([]string{"eval", file}, nil, &out, &stderr); code != 1 {
 		t.Fatalf("eval exit %d, stdout %q, stderr %q", code, &out, &stderr)
 	}
 	got := out.String()
@@ -120,6 +117,33 @@ fi`))
 	}
 }
 
+func TestEvalRejectsExtraArguments(t *testing.T) {
+	workerEnv(t)
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("EVAL_STARTED", marker)
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `touch "$EVAL_STARTED"; exit 7`))
+	file := writeEvalFile(t, evalNoteCase)
+	for _, args := range [][]string{
+		{"eval"}, {"eval", file, "extra"}, {"eval", file, file},
+		{"eval", file, "--limit", "1"}, {"eval", file, "--limit", "0"}, {"eval", file, "--limit=1"},
+		{"eval", file, "--parallel", "3"}, {"eval", file, "--parallel=3"}, {"eval", "--parallel", "3", file},
+	} {
+		t.Run(strings.Join(args[1:], " "), func(t *testing.T) {
+			a := app{state: t.TempDir()}
+			var out, stderr bytes.Buffer
+			if code := a.run(args, nil, &out, &stderr); code != 2 || out.Len() != 0 || stderr.String() != "usage: subconscious eval FILE\n" {
+				t.Fatalf("eval exit %d, stdout %q, stderr %q", code, &out, &stderr)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("Codex ran for extra arguments: %v", err)
+			}
+			if entries, err := os.ReadDir(a.state); err != nil || len(entries) != 0 {
+				t.Fatalf("eval wrote state: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
 func TestEvalRejectsUnreadableAndMalformedFiles(t *testing.T) {
 	workerEnv(t)
 	marker := filepath.Join(t.TempDir(), "started")
@@ -142,7 +166,7 @@ func TestEvalRejectsUnreadableAndMalformedFiles(t *testing.T) {
 				want = "line 2"
 			}
 			var stderr bytes.Buffer
-			if code := (app{}).run([]string{"eval", path, "--limit", "1"}, nil, io.Discard, &stderr); code != 2 ||
+			if code := (app{}).run([]string{"eval", path}, nil, io.Discard, &stderr); code != 2 ||
 				!strings.Contains(stderr.String(), want) {
 				t.Fatalf("eval exit %d, stderr %q, want exit 2 and %q", code, &stderr, want)
 			}

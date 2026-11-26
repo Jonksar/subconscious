@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -29,20 +28,8 @@ type evalResult struct {
 var evalOneLine = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
 
 func runEval(args []string, out, stderr io.Writer) int {
-	flags := flag.NewFlagSet("eval", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	flags.Usage = func() { fmt.Fprintln(stderr, "usage: subconscious eval FILE [--limit N] [--parallel N]") }
-	limit := flags.Int("limit", 0, "maximum cases to run, 0 for all")
-	parallel := flags.Int("parallel", 3, "maximum concurrent cases")
-	if len(args) == 0 {
-		flags.Usage()
-		return 2
-	}
-	if err := flags.Parse(args[1:]); err != nil {
-		return 2
-	}
-	if flags.NArg() != 0 || *limit < 0 || *parallel <= 0 {
-		flags.Usage()
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, "usage: subconscious eval FILE")
 		return 2
 	}
 	cases, err := readEvalCases(args[0])
@@ -50,14 +37,10 @@ func runEval(args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	if *limit > 0 && *limit < len(cases) {
-		cases = cases[:*limit]
-	}
-
 	results := make([]evalResult, len(cases))
 	jobs := make(chan int)
 	var workers sync.WaitGroup
-	for range min(*parallel, len(cases)) {
+	for range min(3, len(cases)) {
 		workers.Go(func() {
 			for index := range jobs {
 				results[index] = runEvalCase(cases[index])

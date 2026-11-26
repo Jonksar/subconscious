@@ -15,13 +15,13 @@ import (
 	"unicode/utf8"
 )
 
-func (a app) showStats(out io.Writer, days int) error {
+func (a app) showStats(out io.Writer) error {
 	rows, err := a.readLedger()
 	if err != nil {
 		return err
 	}
 	now := nowSeconds()
-	since := now - float64(days)*86400
+	since := now - 7*86400
 	// Older events round to a tenth of a second and can round up.
 	until := max(now, roundSeconds(now))
 	delivered, reviewed := map[string]string{}, map[string]string{}
@@ -91,10 +91,8 @@ func (a app) showStats(out io.Writer, days int) error {
 	return err
 }
 
-func (a app) reviewNotes(out io.Writer, days, limit int) error {
-	if limit == 0 {
-		return nil
-	}
+func (a app) reviewNotes(out io.Writer) error {
+	limit := 20
 	// Serialize manual reviews without holding up hooks or research workers.
 	lock, err := os.OpenFile(filepath.Join(a.state, ".review.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if errors.Is(err, os.ErrNotExist) {
@@ -112,7 +110,7 @@ func (a app) reviewNotes(out io.Writer, days, limit int) error {
 		return err
 	}
 	now := nowSeconds()
-	since := now - float64(days)*86400
+	since := now - 7*86400
 	until := max(now, roundSeconds(now))
 	started, finished := map[string]ledgerRow{}, map[string]ledgerRow{}
 	reviewed := map[string]bool{}

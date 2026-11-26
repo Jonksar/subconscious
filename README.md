@@ -57,8 +57,8 @@ to `~/.claude/settings.json`:
 | `subconscious log [-n N]` | Recent jobs: time, duration, outcome, note. Notes judged not useful are listed too, so the bar can be audited. |
 | `subconscious research "TEXT"` | Run the researcher in the foreground and print its outcome. |
 | `subconscious off` / `on` | Stop or resume starting research. Delivery of ready notes keeps working. |
-| `subconscious stats [--days N]` | Runs, share of prompts that got a note, seconds and tokens per run, and how many notes were used. |
-| `subconscious review [--days N]` | Judge delivered notes against what the agent did next: used, ignored or unclear. |
+| `subconscious stats` | Last seven days: runs, share of prompts that got a note, seconds and tokens per run, and how many notes were used. |
+| `subconscious review` | Judge up to 20 delivered notes from the last seven days against what the agent did next: used, ignored or unclear. |
 | `subconscious eval FILE` | Run an eval set against the researcher's instructions. |
 
 ## Is it helping, or burning tokens?

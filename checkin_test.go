@@ -66,9 +66,6 @@ func TestStatsReportsWindowedOutcomesAndMeasuredUsage(t *testing.T) {
 	if got := hookRun(t, a, []string{"stats"}, nil); got != want {
 		t.Fatalf("stats = %q, want %q", got, want)
 	}
-	if got := hookRun(t, a, []string{"stats", "--days", "10"}, nil); !strings.Contains(got, "Runs: 7\n") || !strings.Contains(got, "Notes sent: 5 (71.4%)\n") {
-		t.Fatalf("longer stats window = %q", got)
-	}
 }
 
 func TestStatsCountsEventsInTheirOwnWindow(t *testing.T) {
@@ -79,7 +76,7 @@ func TestStatsCountsEventsInTheirOwnWindow(t *testing.T) {
 		map[string]any{"at": old, "event": "started", "job": "crossing"},
 		map[string]any{"at": recent, "event": "delivered", "job": "crossing", "via": "prompt"},
 	)
-	got := hookRun(t, a, []string{"stats", "--days", "1"}, nil)
+	got := hookRun(t, a, []string{"stats"}, nil)
 	for _, want := range []string{"Runs: 0\n", "Notes sent: 1 (0.0%)\n", "Median research seconds: 0.0\n", "Input tokens: 0 total, 0.0 per run (0.0% cached; 0 measured runs)\n", "Reviews: 0 used, 0 ignored, 0 unclear, 1 not reviewed\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stats %q lacks %q", got, want)
@@ -100,7 +97,7 @@ func TestStatsRatesOnlyRunsStartedInWindow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := app{state: t.TempDir()}
 			path := filepath.Join(a.state, "ledger.jsonl")
-			cutoff := time.Now().Add(-24 * time.Hour)
+			cutoff := time.Now().Add(-7 * 24 * time.Hour)
 			before := float64(cutoff.Add(-time.Minute).Unix())
 			after := float64(cutoff.Add(time.Minute).Unix())
 			for i := 0; i < 2; i++ {
@@ -119,7 +116,7 @@ func TestStatsRatesOnlyRunsStartedInWindow(t *testing.T) {
 				"Input tokens: 0 total, 0.0 per run (0.0%% cached; 0 measured runs)\n"+
 				"Delivery: %d tool, 2 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, %d not reviewed\n",
 				tc.runs, 2+tc.delivered, tc.rate, tc.delivered, 2+tc.delivered)
-			if got := hookRun(t, a, []string{"stats", "--days", "1"}, nil); got != want {
+			if got := hookRun(t, a, []string{"stats"}, nil); got != want {
 				t.Fatalf("stats = %q, want %q", got, want)
 			}
 		})
@@ -142,12 +139,27 @@ func TestStatsIncludesMeasuredZeroTokenRuns(t *testing.T) {
 	}
 }
 
-func TestCheckinCommandsRejectInvalidOptions(t *testing.T) {
-	for _, args := range [][]string{{"stats", "--days"}, {"stats", "--days", "-1"}, {"stats", "--days", "no"}, {"stats", "--limit", "1"}, {"review", "--limit", "-1"}, {"review", "--days", "no"}, {"review", "--unknown"}} {
+func TestCheckinCommandsRejectExtraArguments(t *testing.T) {
+	workerEnv(t)
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("CHECKIN_STARTED", marker)
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `touch "$CHECKIN_STARTED"; exit 7`))
+	for _, args := range [][]string{
+		{"stats", "--days", "7"}, {"stats", "--days=7"}, {"stats", "--days"}, {"stats", "--limit", "1"}, {"stats", "extra"},
+		{"review", "--days", "7"}, {"review", "--days=7"}, {"review", "--limit", "20"}, {"review", "--limit=20"},
+		{"review", "--limit", "0"}, {"review", "--unknown"}, {"review", "extra"},
+	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			a := app{state: t.TempDir()}
 			var out, stderr bytes.Buffer
-			if code := (app{state: t.TempDir()}).run(args, strings.NewReader(""), &out, &stderr); code != 2 || out.Len() != 0 {
+			if code := a.run(args, strings.NewReader(""), &out, &stderr); code != 2 || out.Len() != 0 || stderr.Len() == 0 {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, &out, &stderr)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("Codex ran for extra arguments: %v", err)
+			}
+			if entries, err := os.ReadDir(a.state); err != nil || len(entries) != 0 {
+				t.Fatalf("checkin wrote state: %v, %v", entries, err)
 			}
 		})
 	}
@@ -304,9 +316,6 @@ func TestReviewSkipsUnavailableAndOutsideWindowEvidence(t *testing.T) {
 	if got := hookRun(t, a, []string{"review"}, nil); got != "" || len(hookEvents(t, a.state, "reviewed")) != 0 {
 		t.Fatalf("unavailable evidence was judged: %q", got)
 	}
-	if got := hookRun(t, a, []string{"review", "--days", "10"}, nil); got != "old ignored unused\n" {
-		t.Fatalf("expanded review window = %q", got)
-	}
 }
 
 func TestReviewRejectsInvalidJudgeAnswersAndCanRetry(t *testing.T) {
@@ -333,7 +342,7 @@ func TestReviewRejectsInvalidJudgeAnswersAndCanRetry(t *testing.T) {
 	}
 }
 
-func TestReviewLimitCountsFailedJudgesAndZeroDisablesJudging(t *testing.T) {
+func TestReviewBatchCountsFailedJudges(t *testing.T) {
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "exit 9"))
 	a := app{state: t.TempDir()}
@@ -343,17 +352,9 @@ func TestReviewLimitCountsFailedJudgesAndZeroDisablesJudging(t *testing.T) {
 	for i := 0; i < 21; i++ {
 		checkinDelivered(t, a, fmt.Sprintf("job-%02d", i), at, transcript)
 	}
-	if got := hookRun(t, a, []string{"review", "--limit", "0"}, nil); got != "" {
-		t.Fatalf("zero review limit = %q", got)
-	}
-	for _, tc := range []struct {
-		args []string
-		want int
-	}{{[]string{"review", "--limit", "1"}, 1}, {[]string{"review"}, 20}} {
-		got := hookRun(t, a, tc.args, nil)
-		if strings.Count(got, " failed\n") != tc.want || len(hookEvents(t, a.state, "reviewed")) != 0 {
-			t.Fatalf("%v = %q", tc.args, got)
-		}
+	got := hookRun(t, a, []string{"review"}, nil)
+	if strings.Count(got, " failed\n") != 20 || len(hookEvents(t, a.state, "reviewed")) != 0 {
+		t.Fatalf("review = %q", got)
 	}
 }
 
