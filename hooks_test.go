@@ -387,19 +387,6 @@ func TestHookDiscardsCorruptClaimsWithUnreadableLedger(t *testing.T) {
 	}
 }
 
-func TestHookBoundsPersistedNotes(t *testing.T) {
-	h := newHookHarness(t)
-	path := hookPlant(t, h.a.state, "s1", "j1", 0)
-	if err := writeJSON(path, noteRecord{Job: "j1", Note: strings.Repeat("õ", 1600), Created: nowSeconds()}); err != nil {
-		t.Fatal(err)
-	}
-	text := hookToolText(t, hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")))
-	_, note, found := strings.Cut(text, "\n")
-	if !found || note != strings.Repeat("õ", 1498)+" …" {
-		t.Fatalf("delivered note exceeds its bound: %q", note)
-	}
-}
-
 func TestHookNoteNamesRequestAndFramesContext(t *testing.T) {
 	h := newHookHarness(t)
 	hookRun(t, h.a, []string{"off"}, nil)

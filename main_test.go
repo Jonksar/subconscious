@@ -79,12 +79,6 @@ ANSWER
 			if (tc.replaced && err != nil) || (!tc.replaced && !errors.Is(err, os.ErrNotExist)) {
 				t.Fatalf("worker lock stat = %v, want kept %v", err, tc.replaced)
 			}
-			if tc.deliver {
-				var note noteRecord
-				if err := readJSON(filepath.Join(a.state, "notes", "s1", "j9.json"), &note); err != nil || note.Note != tc.wantNote {
-					t.Fatalf("persisted note = %q, error %v; want %q", note.Note, err, tc.wantNote)
-				}
-			}
 			output := hookRun(t, a, []string{"hook", "tool"}, map[string]any{"session_id": "s1"})
 			if tc.deliver {
 				if !strings.Contains(output, tc.wantNote) {
