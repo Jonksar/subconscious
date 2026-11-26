@@ -38,7 +38,8 @@ cd subconscious
 make install
 ```
 
-`make install` builds the binary into `~/.local/bin`. Then add the two hooks to `~/.claude/settings.json`:
+`make install` builds the binary into `~/.local/bin`. Put that directory on `PATH`. Then add the two hooks
+to `~/.claude/settings.json`:
 
 ```json
 {
