@@ -141,12 +141,6 @@ Each job keeps its task, Codex log and answer in `runs/<job>/` for three days.
   and is told not to open files.
 - **Every job uses your Codex plan.** Run `subconscious log` now and then to check the notes are worth it.
 
-## Contributing
-
-The most useful contribution is an eval case from your own use: a note that should not have been sent, or a
-silence that cost you time. Changes to the researcher's instructions need before and after eval results.
-[CONTRIBUTING.md](CONTRIBUTING.md) has the rest, including what agents must do before opening a pull request.
-
 ## Tests
 
 ```bash
