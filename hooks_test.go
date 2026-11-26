@@ -277,6 +277,7 @@ func TestHookRecoversOrphanClaimsWithoutRedelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name, terminal, job string
 		live, stale         bool
+		corrupt             bool
 		wantDelivery        bool
 		wantExpired         int
 	}{
@@ -289,6 +290,9 @@ func TestHookRecoversOrphanClaimsWithoutRedelivery(t *testing.T) {
 		{name: "stale delivered claim", terminal: "delivered", stale: true},
 		{name: "stale expired claim", terminal: "expired", stale: true, wantExpired: 1},
 		{name: "stale live claim", live: true, stale: true},
+		{name: "corrupt orphan", corrupt: true},
+		{name: "corrupt stale orphan", corrupt: true, stale: true},
+		{name: "corrupt live claim", corrupt: true, live: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHookHarness(t)
@@ -308,6 +312,11 @@ func TestHookRecoversOrphanClaimsWithoutRedelivery(t *testing.T) {
 			claimed := strings.TrimSuffix(path, ".json") + fmt.Sprintf(".claimed-%d", pid)
 			if err := os.Rename(path, claimed); err != nil {
 				t.Fatal(err)
+			}
+			if tc.corrupt {
+				if err := os.WriteFile(claimed, []byte("invalid json"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			when := time.Now().Add(-age)
 			if err := os.Chtimes(claimed, when, when); err != nil {
@@ -338,6 +347,41 @@ func TestHookRecoversOrphanClaimsWithoutRedelivery(t *testing.T) {
 			_, err := os.Stat(claimed)
 			if tc.live && err != nil || !tc.live && !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("claimed file stat = %v; want kept %v", err, tc.live)
+			}
+		})
+	}
+}
+
+func TestHookDiscardsCorruptClaimsWithUnreadableLedger(t *testing.T) {
+	for _, kind := range []string{"prompt", "tool"} {
+		t.Run(kind, func(t *testing.T) {
+			h := newHookHarness(t)
+			hookRun(t, h.a, []string{"off"}, nil)
+			path := hookPlant(t, h.a.state, "s1", "j1", 0)
+			claimed := strings.TrimSuffix(path, ".json") + ".claimed-999999"
+			if err := os.Rename(path, claimed); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(claimed, []byte("invalid json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(h.a.state, "ledger.jsonl"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if output := hookRun(t, h.a, []string{"hook", kind}, hookTestEvent("s1")); output != "" {
+				t.Fatalf("corrupt claim delivered %q", output)
+			}
+			if _, err := os.Stat(claimed); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("corrupt claim remains: %v", err)
+			}
+			oldTime := time.Now().Add(-noteTTL - time.Minute)
+			notes := filepath.Dir(claimed)
+			if err := os.Chtimes(notes, oldTime, oldTime); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, h.a, []string{"hook", kind}, hookTestEvent("s1"))
+			if _, err := os.Stat(notes); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("later hook left stale notes protected: %v", err)
 			}
 		})
 	}

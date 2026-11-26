@@ -335,6 +335,16 @@ func (a app) pruneNotes() {
 				protected = true
 				continue
 			}
+			claimedPath := filepath.Join(path, entry.Name())
+			var note noteRecord
+			if readJSON(claimedPath, &note) != nil {
+				if os.Remove(claimedPath) != nil {
+					protected = true
+				} else {
+					changed = true
+				}
+				continue
+			}
 			if terminal == nil {
 				data, err := os.ReadFile(filepath.Join(a.state, "ledger.jsonl"))
 				if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -348,12 +358,6 @@ func (a app) pruneNotes() {
 						terminal[row.Job] = true
 					}
 				}
-			}
-			claimedPath := filepath.Join(path, entry.Name())
-			var note noteRecord
-			if readJSON(claimedPath, &note) != nil {
-				protected = true
-				continue
 			}
 			if terminal[note.Job] {
 				err = os.Remove(claimedPath)
