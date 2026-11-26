@@ -313,8 +313,15 @@ func TestReviewSkipsUnavailableAndOutsideWindowEvidence(t *testing.T) {
 	checkinTranscript(t, transcript, at.Add(time.Second), "1", "enough old evidence")
 	checkinDelivered(t, a, "old", at, transcript)
 	checkinDelivered(t, a, "missing", time.Now().Add(-3*time.Hour), filepath.Join(t.TempDir(), "absent"))
-	if got := hookRun(t, a, []string{"review"}, nil); got != "" || len(hookEvents(t, a.state, "reviewed")) != 0 {
-		t.Fatalf("unavailable evidence was judged: %q", got)
+	recent := time.Now().Add(-6 * 24 * time.Hour).Truncate(time.Second)
+	recentTranscript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	checkinTranscript(t, recentTranscript, recent.Add(time.Second), "1", "enough recent evidence")
+	checkinDelivered(t, a, "recent", recent, recentTranscript)
+	if got := hookRun(t, a, []string{"review"}, nil); got != "recent ignored unused\n" {
+		t.Fatalf("review = %q", got)
+	}
+	if events := hookEvents(t, a.state, "reviewed"); len(events) != 1 || events[0]["job"] != "recent" || events[0]["verdict"] != "ignored" || events[0]["reason"] != "unused" {
+		t.Fatalf("reviewed events = %v", events)
 	}
 }
 
