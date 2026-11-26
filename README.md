@@ -145,6 +145,10 @@ Each job keeps its task, Codex log and answer in `runs/<job>/` for three days.
   and is told not to open files.
 - **Every job uses your Codex plan.** Run `subconscious log` now and then to check the notes are worth it.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution ideas, requirements and the rules for AI agents.
+
 ## Tests
 
 ```bash
