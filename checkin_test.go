@@ -87,6 +87,45 @@ func TestStatsCountsEventsInTheirOwnWindow(t *testing.T) {
 	}
 }
 
+func TestStatsRatesOnlyRunsStartedInWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		runs, delivered int
+		rate            string
+	}{
+		{"all delivered", 1, 1, "100.0"},
+		{"partly delivered", 2, 1, "50.0"},
+		{"silent", 1, 0, "0.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := app{state: t.TempDir()}
+			path := filepath.Join(a.state, "ledger.jsonl")
+			cutoff := time.Now().Add(-24 * time.Hour)
+			before := float64(cutoff.Add(-time.Minute).Unix())
+			after := float64(cutoff.Add(time.Minute).Unix())
+			for i := 0; i < 2; i++ {
+				checkinRows(t, path,
+					map[string]any{"at": before, "event": "started", "job": fmt.Sprint("old-", i)},
+					map[string]any{"at": after, "event": "delivered", "job": fmt.Sprint("old-", i), "via": "prompt"},
+				)
+			}
+			for i := 0; i < tc.runs; i++ {
+				checkinRows(t, path, map[string]any{"at": after, "event": "started", "job": fmt.Sprint(i)})
+				if i < tc.delivered {
+					checkinRows(t, path, map[string]any{"at": after, "event": "delivered", "job": fmt.Sprint(i), "via": "tool"})
+				}
+			}
+			want := fmt.Sprintf("Runs: %d\nNotes sent: %d (%s%%)\nMedian research seconds: 0.0\n"+
+				"Input tokens: 0 total, 0.0 per run (0.0%% cached; 0 measured runs)\n"+
+				"Delivery: %d tool, 2 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, %d not reviewed\n",
+				tc.runs, 2+tc.delivered, tc.rate, tc.delivered, 2+tc.delivered)
+			if got := hookRun(t, a, []string{"stats", "--days", "1"}, nil); got != want {
+				t.Fatalf("stats = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestStatsIncludesMeasuredZeroTokenRuns(t *testing.T) {
 	a := app{state: t.TempDir()}
 	at := float64(time.Now().Add(-time.Hour).Unix())

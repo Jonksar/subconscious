@@ -25,6 +25,7 @@ func (a app) showStats(out io.Writer, days int) error {
 	// Older events round to a tenth of a second and can round up.
 	until := max(now, roundSeconds(now))
 	delivered, reviewed := map[string]string{}, map[string]string{}
+	started := map[string]bool{}
 	var runs, expired, measured int
 	var input, cached int64
 	var seconds []float64
@@ -38,6 +39,7 @@ func (a app) showStats(out io.Writer, days int) error {
 		switch row.Event {
 		case "started":
 			runs++
+			started[row.Job] = true
 		case "finished":
 			if duration, err := row.Seconds.Float64(); err == nil {
 				seconds = append(seconds, duration)
@@ -54,8 +56,11 @@ func (a app) showStats(out io.Writer, days int) error {
 		}
 	}
 	via, verdicts := map[string]int{}, map[string]int{}
-	var unreviewed int
+	var unreviewed, sent int
 	for id, method := range delivered {
+		if started[id] {
+			sent++
+		}
 		via[method]++
 		switch verdict := reviewed[id]; verdict {
 		case "used", "ignored", "unclear":
@@ -70,7 +75,7 @@ func (a app) showStats(out io.Writer, days int) error {
 		median = (seconds[(n-1)/2] + seconds[n/2]) / 2
 	}
 	if runs > 0 {
-		rate = 100 * float64(len(delivered)) / float64(runs)
+		rate = 100 * float64(sent) / float64(runs)
 	}
 	if measured > 0 {
 		perRun = float64(input) / float64(measured)
