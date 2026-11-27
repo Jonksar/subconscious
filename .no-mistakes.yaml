@@ -1,0 +1,7 @@
+# no-mistakes reads this file only from the default branch, so edits apply to later runs.
+# Tests run in the local gate; this repository has no GitHub Actions CI.
+# no_ci lets the CI step finish when no PR checks register instead of waiting for checks that never arrive.
+no_ci: true
+commands:
+  test: "make test"
+  lint: "go vet ./..."

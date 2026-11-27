@@ -154,3 +154,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution ideas, requirements and 
 ```bash
 make test
 ```
+
+## License
+
+[MIT](LICENSE)
