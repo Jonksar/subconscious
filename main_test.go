@@ -38,6 +38,7 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 		want  []string
 	}{
 		{name: "missing directory"},
+		{name: "empty directory"},
 		{name: "one custom", files: []string{"history.md"}, want: []string{"history"}},
 		{name: "research override", files: []string{"research.md"}, want: []string{"research"}},
 		{name: "invalid", files: []string{"ReadMe.md", "under_score.md", "two.words.md",
@@ -47,6 +48,11 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := testAgentsDir(t)
+			if tc.name == "empty directory" {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, file := range tc.files {
 				switch file {
 				case "dir.md/":
@@ -146,8 +152,54 @@ func TestAgentsFollowsOnlyRegularFileSymlinks(t *testing.T) {
 	if got := hookRun(t, app{}, []string{"agents"}, nil); got != "history\t"+filepath.Join(dir, "history.md")+"\n" {
 		t.Fatalf("linked agents = %q", got)
 	}
-	if got := activeAgents()[0].Instructions; got != "Read linked project history." {
+	agents, err := activeAgents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := agents[0].Instructions; got != "Read linked project history." {
 		t.Fatalf("linked instructions = %q", got)
+	}
+}
+
+func TestInvalidAgentsDirectoryRejectsCLIResearch(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_AGENTS", "relative-agents")
+	for _, args := range [][]string{
+		{"agents"},
+		{"agents", "init"},
+		{"research", "Research this request."},
+		{"research", "Research this request.", "--agent", "history"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			a := app{state: t.TempDir()}
+			var out, stderr bytes.Buffer
+			code := a.run(args, nil, &out, &stderr)
+			if code != 1 || out.Len() != 0 || stderr.String() != "SUBCONSCIOUS_AGENTS must be an absolute path\n" {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, &out, &stderr)
+			}
+			if _, err := os.Stat(filepath.Join(a.state, "runs")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid configuration created research runs: %v", err)
+			}
+		})
+	}
+}
+
+func TestInvalidAgentsDirectorySkipsHookResearch(t *testing.T) {
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_AGENTS", "relative-agents")
+	var out, stderr bytes.Buffer
+	input, err := json.Marshal(hookTestEvent("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := h.a.run([]string{"hook", "prompt"}, bytes.NewReader(input), &out, &stderr)
+	if code != 0 || out.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("hook exit %d, stdout %q, stderr %q", code, &out, &stderr)
+	}
+	if len(h.calls) != 0 || len(hookEvents(t, h.a.state, "started")) != 0 {
+		t.Fatalf("invalid configuration started workers: %v", h.calls)
+	}
+	if _, err := os.Stat(filepath.Join(h.a.state, "runs")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid configuration created research runs: %v", err)
 	}
 }
 

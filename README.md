@@ -67,6 +67,8 @@ to `~/.claude/settings.json`:
 ## Agents
 
 Agent files live in `~/.config/subconscious/agents`, or the directory set by `SUBCONSCIOUS_AGENTS`.
+Use an absolute or `~/` path. An empty value uses the default. Relative values fail `agents` and `research` commands and
+prevent hooks from starting new research jobs.
 Create a Markdown file whose name matches `[a-z0-9-]{1,32}` before the `.md` extension. Its body must
 contain text. For example, `dependencies.md` could contain these two lines.
 
@@ -150,7 +152,7 @@ Each session can have one job per agent at a time. The global default is four jo
 |---|---|---|
 | `SUBCONSCIOUS_MODEL` | `gpt-6-luna` | Codex model of the researcher |
 | `SUBCONSCIOUS_EFFORT` | `medium` | Reasoning effort |
-| `SUBCONSCIOUS_AGENTS` | `~/.config/subconscious/agents` | Directory containing agent Markdown files |
+| `SUBCONSCIOUS_AGENTS` | `~/.config/subconscious/agents` | Absolute or `~/` path containing agent Markdown files; empty uses the default |
 | `SUBCONSCIOUS_TIMEOUT` | `300` | Seconds before a job is abandoned |
 | `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Jobs at once across all sessions |
 | `SUBCONSCIOUS` | | `off` disables research for that process |

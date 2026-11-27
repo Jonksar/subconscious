@@ -51,7 +51,11 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 		case "agents":
 			if len(args) == 1 {
-				for _, agent := range activeAgents() {
+				agents, err := activeAgents()
+				if err != nil {
+					return reportError(stderr, err)
+				}
+				for _, agent := range agents {
 					fmt.Fprintf(out, "%s\t%s\n", agent.Name, agent.Source)
 				}
 				return 0
@@ -61,7 +65,10 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 		case "research":
 			if j, ok := researchArgs(args[1:]); ok {
-				agents := activeAgents()
+				agents, err := activeAgents()
+				if err != nil {
+					return reportError(stderr, err)
+				}
 				selected := agents[0]
 				if j.Agent != "" {
 					found := false
@@ -237,36 +244,37 @@ func agentsPath() (string, error) {
 	return filepath.Clean(value), nil
 }
 
-func activeAgents() []agent {
+func activeAgents() ([]agent, error) {
 	dir, err := agentsPath()
+	if err != nil {
+		return nil, err
+	}
 	var agents []agent
-	if err == nil {
-		entries, _ := os.ReadDir(dir)
-		slices.SortFunc(entries, func(a, b os.DirEntry) int {
-			return strings.Compare(strings.TrimSuffix(a.Name(), ".md"), strings.TrimSuffix(b.Name(), ".md"))
-		})
-		for _, entry := range entries {
-			name, markdown := strings.CutSuffix(entry.Name(), ".md")
-			if !markdown || !validAgent.MatchString(name) {
-				continue
-			}
-			path := filepath.Join(dir, entry.Name())
-			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-				continue
-			}
-			instructions, err := os.ReadFile(path)
-			if err == nil && strings.TrimSpace(string(instructions)) != "" {
-				agents = append(agents, agent{name, string(instructions), path})
-				if len(agents) == 4 {
-					break
-				}
+	entries, _ := os.ReadDir(dir)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int {
+		return strings.Compare(strings.TrimSuffix(a.Name(), ".md"), strings.TrimSuffix(b.Name(), ".md"))
+	})
+	for _, entry := range entries {
+		name, markdown := strings.CutSuffix(entry.Name(), ".md")
+		if !markdown || !validAgent.MatchString(name) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		instructions, err := os.ReadFile(path)
+		if err == nil && strings.TrimSpace(string(instructions)) != "" {
+			agents = append(agents, agent{name, string(instructions), path})
+			if len(agents) == 4 {
+				break
 			}
 		}
 	}
 	if len(agents) == 0 {
-		return []agent{{"research", taskWhere, "built-in"}}
+		return []agent{{"research", taskWhere, "built-in"}}, nil
 	}
-	return agents
+	return agents, nil
 }
 
 func initAgents() error {

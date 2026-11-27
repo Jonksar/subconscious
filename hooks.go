@@ -159,7 +159,10 @@ func (a app) spawnWorker(runDir string) (int, error) {
 }
 
 func (a app) start(event hookEvent, prompt string) error {
-	agents := activeAgents()
+	agents, err := activeAgents()
+	if err != nil {
+		return err
+	}
 	limit := envInt("SUBCONSCIOUS_MAX_PARALLEL", 4)
 	stateLock, err := a.lockState()
 	if err != nil {
