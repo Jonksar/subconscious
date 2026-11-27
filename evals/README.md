@@ -14,9 +14,10 @@ subconscious eval evals/gate.jsonl
 ```
 
 The command runs every case through the researcher's real instructions and prints which cases it got wrong
-and the two error rates. Search, the memory server, Codex's own memories and the shell are switched off for
-these runs. Telling the model not to search was not enough: in early runs it recalled real memories and sent
-notes about them.
+and the two error rates. Search, the memory server, Codex's own memories, the shell and your Codex hooks are
+switched off for these runs. Telling the model not to search was not enough: in early runs it recalled real
+memories and sent notes about them, and a Codex prompt hook that recalls memory did the same once the cases
+named real products.
 
 - **false alarms**: it sent a note where silence was expected. These cost the user attention on every prompt,
   so they weigh more.
@@ -24,8 +25,13 @@ notes about them.
 
 ## The cases
 
-24 cases: 10 expect a note, 14 expect silence. They are written for this repository, with invented names, and
-modelled on what the tool did in its first day of real use.
+24 cases: 10 expect a note, 14 expect silence. They are written for this repository and modelled on what the
+tool did in its first day of real use.
+
+The cases name real products (Slack, Twilio, Stripe, Django, S3), because a researcher that only ever sees
+"Acme" is not tested on what it will meet. A finding that cites a public source states a fact that was true
+when the case was written, and links to it. Findings that start with `Memory` stand for a team's private
+history and are made up.
 
 | Field | Meaning |
 |---|---|
@@ -42,6 +48,7 @@ modelled on what the tool did in its first day of real use.
 | Date | Model, effort | Correct | False alarms | Misses |
 |---|---|---|---|---|
 | 2026-11-26 | gpt-6-luna, medium | 23/24 | 1/14 (`already-has-it`: it repeated a fact the main agent had) | 0/10 |
+| 2026-11-27, real product names | gpt-6-luna, medium | 23/24 | 1/14 (`already-has-it` again) | 0/10 |
 
 ## Why not a public benchmark
 
@@ -59,6 +66,7 @@ are the closest, and each covers one part of the decision:
 ## Adding a case
 
 The best cases come from your own `subconscious log`: a note that should not have been sent, or a silence
-that cost you time. Rewrite it with invented names so that nothing private remains, keep the shape of the
-request and the finding, and add one line under `why`. Then run the eval and include the result in your pull
-request.
+that cost you time. Keep the real public products and vendors, and link a public source for every external
+fact. Remove everything private: customer and people names, internal repository names, anything from your own
+memory bank. Keep the shape of the request and the finding, and add one line under `why`. Then run the eval
+and include the result in your pull request.

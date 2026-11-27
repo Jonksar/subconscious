@@ -224,6 +224,17 @@ func TestCodexCommandOverrides(t *testing.T) {
 	if got := codexCommand("/run", true); !reflect.DeepEqual(got, want) {
 		t.Fatalf("overridden command = %#v; want %#v", got, want)
 	}
+	// A run that judges given text must not reach memory by any route.
+	closed := codexCommand("/run", false)
+	for _, override := range []string{"web_search=disabled", "mcp_servers.hindsight.enabled=false",
+		"features.memories=false", "features.shell_tool=false", "features.hooks=false"} {
+		if !slices.Contains(closed, override) {
+			t.Fatalf("closed command lacks %s: %#v", override, closed)
+		}
+	}
+	if slices.Contains(closed, "--search") {
+		t.Fatalf("closed command searches: %#v", closed)
+	}
 }
 
 func TestResearchWritesArtifactsAndReturnsAnswer(t *testing.T) {

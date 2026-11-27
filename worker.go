@@ -183,9 +183,10 @@ func codexCommand(runDir string, allowSearch bool) []string {
 	}
 	if !allowSearch {
 		// Evals and reviews judge given text only. An instruction alone did not stop the model from recalling,
-		// through the memory server, Codex's own memories, or a shell command.
+		// through the memory server, Codex's own memories, or a shell command. The user's Codex hooks are off
+		// too: a prompt hook that recalls memory put private facts into eval cases that name real products.
 		command = append(command, "-c", "mcp_servers.hindsight.enabled=false",
-			"-c", "features.memories=false", "-c", "features.shell_tool=false")
+			"-c", "features.memories=false", "-c", "features.shell_tool=false", "-c", "features.hooks=false")
 	}
 	return append(command,
 		"-s", "read-only", "--skip-git-repo-check", "--ephemeral",
