@@ -5,11 +5,3 @@ no_ci: true
 commands:
   test: "make test"
   lint: "go vet ./..."
-
-test:
-  instructions: |
-    `make test` runs go vet and the full test suite; tests use a fake `codex` binary and need no network.
-    The live surface is the CLI: build with `make build` and run `./subconscious` commands against a
-    temporary SUBCONSCIOUS_STATE directory. Do not run real research jobs from the gate, and never write to
-    ~/.cache/subconscious or ~/.claude/settings.json. Documentation, licence and config changes have no
-    surface to drive live.
