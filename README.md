@@ -58,7 +58,7 @@ to `~/.claude/settings.json`:
 | `subconscious agents` | List active agent names and their file paths, or mark the built-in agent. |
 | `subconscious agents init` | Write the built-in `research.md` to the agents directory. Refuse to overwrite an existing file. |
 | `subconscious log [-n N]` | Recent jobs with time, duration, outcome and note. Notes judged not useful are listed too, so the bar can be audited. |
-| `subconscious research "TEXT" [--agent NAME]` | Run an agent in the foreground and print its outcome. Defaults to the first active agent. |
+| `subconscious research "TEXT" [--agent NAME] [--cwd DIR]` | Run an agent in the foreground and print its outcome. Defaults to the first active agent and the current working directory. `--cwd` selects a different project directory. |
 | `subconscious off` / `on` | Stop or resume starting research. Delivery of ready notes keeps working. |
 | `subconscious stats` | Last seven days of runs, share that delivered a note, median seconds, input tokens per measured run, and how many notes were used. |
 | `subconscious review` | Judge up to 20 delivered notes from the last seven days against what the agent did next: used, ignored or unclear. |
