@@ -101,6 +101,90 @@ func TestAgentsInitUsesDefaultDirectoryAndRefusesOverwrite(t *testing.T) {
 	}
 }
 
+func TestAgentsPathIsIndependentOfCwd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{"", filepath.Join(home, ".config", "subconscious", "agents")},
+		{home, home},
+		{"~", home},
+		{"~/custom-agents", filepath.Join(home, "custom-agents")},
+		{"custom-agents", ""},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("SUBCONSCIOUS_AGENTS", tc.value)
+			for range 2 {
+				t.Chdir(t.TempDir())
+				got, err := agentsPath()
+				if got != tc.want || (err != nil) != (tc.want == "") {
+					t.Fatalf("agentsPath() = %q, %v; want %q", got, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentsFollowsOnlyRegularFileSymlinks(t *testing.T) {
+	dir := testAgentsDir(t)
+	target := t.TempDir()
+	writeAgentFile(t, target, "instructions.md", "Read linked project history.")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"history.md": filepath.Join(target, "instructions.md"),
+		"dir.md":     target,
+		"broken.md":  filepath.Join(target, "missing"),
+	} {
+		if err := os.Symlink(path, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hookRun(t, app{}, []string{"agents"}, nil); got != "history\t"+filepath.Join(dir, "history.md")+"\n" {
+		t.Fatalf("linked agents = %q", got)
+	}
+	if got := activeAgents()[0].Instructions; got != "Read linked project history." {
+		t.Fatalf("linked instructions = %q", got)
+	}
+}
+
+func TestWorkerNormalizesAgentInstructions(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"", taskWhere},
+		{" \n\t", taskWhere},
+		{"Read only the project history.", "Read only the project history."},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			a := app{state: t.TempDir()}
+			workerEnv(t)
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
+cat >/dev/null
+printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
+			runDir := filepath.Join(a.state, "runs", "instructions")
+			if err := os.MkdirAll(runDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			j := job{ID: "instructions", Session: "s1", Prompt: "Research this request.", Instructions: tc.input}
+			if err := writeJSON(filepath.Join(runDir, "job.json"), j); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.runWorker(runDir); err != nil {
+				t.Fatal(err)
+			}
+			got := workerRead(t, filepath.Join(runDir, "task.md"))
+			if strings.Count(got, tc.want+"\n\n") != 1 || (tc.want != taskWhere && strings.Contains(got, taskWhere)) {
+				t.Fatalf("worker emitted unexpected task: %q", got)
+			}
+		})
+	}
+}
+
 func TestWorkerFinishesJobAndRespectsLockOwnership(t *testing.T) {
 	const useful = `{"useful":true,"note":"Fact (2026-01-01).","sources":["2026-01-01"]}`
 	for _, tc := range []struct {

@@ -147,11 +147,7 @@ func buildTask(j job, recalled string) string {
 	if turns == "" {
 		turns = "(none: this is the first message)"
 	}
-	instructions := j.Instructions
-	if strings.TrimSpace(instructions) == "" {
-		instructions = taskWhere
-	}
-	return renderTask(taskTemplate, cut(j.Prompt, 4000), recalled, "{cwd}", cwd, "{conversation}", turns, "{instructions}", instructions)
+	return renderTask(taskTemplate, cut(j.Prompt, 4000), recalled, "{cwd}", cwd, "{conversation}", turns, "{instructions}", j.Instructions)
 }
 
 func evalTask(request, already, findings string) string {

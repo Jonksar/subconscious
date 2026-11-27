@@ -218,8 +218,8 @@ type agent struct {
 
 func agentsPath() (string, error) {
 	home, err := os.UserHomeDir()
-	value, set := os.LookupEnv("SUBCONSCIOUS_AGENTS")
-	if !set {
+	value := os.Getenv("SUBCONSCIOUS_AGENTS")
+	if value == "" {
 		if err != nil {
 			return "", err
 		}
@@ -231,7 +231,10 @@ func agentsPath() (string, error) {
 		}
 		value = filepath.Join(home, strings.TrimPrefix(value[1:], "/"))
 	}
-	return filepath.Abs(value)
+	if !filepath.IsAbs(value) {
+		return "", errors.New("SUBCONSCIOUS_AGENTS must be an absolute path")
+	}
+	return filepath.Clean(value), nil
 }
 
 func activeAgents() []agent {
@@ -244,10 +247,13 @@ func activeAgents() []agent {
 		})
 		for _, entry := range entries {
 			name, markdown := strings.CutSuffix(entry.Name(), ".md")
-			if !markdown || !validAgent.MatchString(name) || !entry.Type().IsRegular() {
+			if !markdown || !validAgent.MatchString(name) {
 				continue
 			}
 			path := filepath.Join(dir, entry.Name())
+			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+				continue
+			}
 			instructions, err := os.ReadFile(path)
 			if err == nil && strings.TrimSpace(string(instructions)) != "" {
 				agents = append(agents, agent{name, string(instructions), path})
