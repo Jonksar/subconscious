@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Replay one captured Claude Code session (off|on) as a compact terminal transcript.
 
-Reads the timestamped stream-json captures made by run.sh/step2.sh. Gaps are capped so two
-real sessions of about a minute fit in a short clip; nothing is reordered or invented.
+Reads timestamped stream-json captures; see README.md for their format. Gaps are capped so
+two real sessions of about a minute fit in a short clip; nothing is reordered or invented.
 """
 import json
 import sys

@@ -12,8 +12,8 @@
 
 ## What is subconscious?
 
-subconscious runs read-only research agents behind your Claude Code session. On each prompt they look
-through your project, your [Hindsight](https://github.com/vectorize-io/hindsight) memory and the web, and send
+subconscious runs read-only research agents behind Claude Code. On eligible prompts they search your
+project, your [Hindsight](https://github.com/vectorize-io/hindsight) memory and the web, and send
 the session one short note only when they find something that would change what it does.
 
 ![Two terminal sessions side by side. Without subconscious the agent adds a Redis cache and commits it. With subconscious the agent also reports that the team rejected Redis earlier and says to check before opening a pull request.](docs/demo.gif)
@@ -29,8 +29,8 @@ It helps when the answer is in your own history, and does little for facts the m
 | Measure | Result | Reproduce |
 |---|---|---|
 | Speak-or-stay-silent decision, 24 cases | 23 correct; 1 false alarm in 14 silent cases; 0 misses in 10 note cases | `subconscious eval evals/gate.jsonl` |
-| Notes that changed what the agent did | 13 of 40 reviewed (33%); 23 ignored, 4 unclear | `subconscious review` |
-| Prompts that got a note | 43 of 74 runs (58%) | `subconscious stats` |
+| Notes judged used | 13 of 40 reviewed (33%); 23 ignored, 4 unclear | `subconscious review`, then `subconscious stats` |
+| Runs that sent a note | 43 of 74 runs (58%) | `subconscious stats` |
 | Cost per run | about 99,000 input tokens, 63% cached; median 32 s | `subconscious stats` |
 
 - **Self-reported.** Author's machine, week to 2026-11-27, `gpt-6-luna`. Evals used medium effort;
@@ -70,7 +70,7 @@ to `~/.claude/settings.json`:
 ## Agents
 
 Each agent is a Markdown file in `~/.config/subconscious/agents`. The file says what to research; up to four
-run on every prompt, and each note carries its agent's name.
+can run per eligible prompt, and notes carry their agent's name.
 
 ```markdown
 Research the libraries and APIs mentioned in the request.

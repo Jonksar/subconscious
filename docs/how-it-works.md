@@ -3,11 +3,12 @@
 ## The loop
 
 1. `UserPromptSubmit` runs `subconscious hook prompt`. It delivers ready notes together, labelled by agent,
-   then starts one detached research job per agent for the new prompt.
+   then starts detached research jobs when eligibility and concurrency limits allow.
 2. Each job runs a Codex thread with `gpt-6-luna`, medium effort, a read-only sandbox and web search on. The
    thread uses the session's working directory when it is given and exists, and an empty directory
-   otherwise. It can read project files, run read-only commands, and use configured tools and memory. It gets
-   the prompt, the last few conversation turns and an `hs recall` lookup for the prompt, so it can avoid
+   otherwise. It can read project files, run read-only commands, and use configured tools and memory. It is
+   instructed to use tools only for reads. It gets the prompt, the last few conversation turns and an
+   `hs recall` lookup for the prompt, so it can avoid
    repeating that context.
 3. Each thread answers in a fixed JSON schema with `useful`, `note` and `sources`. A timeout, a failed run or
    a malformed answer counts as nothing.
@@ -15,7 +16,7 @@
    (`subconscious hook tool`) or with the next prompt, whichever comes first. Tool calls inside subagents are
    skipped. A note older than two hours is dropped.
 
-A hook returns in about 10 ms and never blocks a prompt. Each job keeps its task, Codex log and answer in
+Hooks do not wait for research results. Each job keeps its task, Codex log and answer in
 `runs/<job>/` under the state directory for three days.
 
 ## Agents
@@ -46,6 +47,8 @@ sessions in a no-mistakes gate worktree, and the researcher's own Codex thread.
 Each session can have one job per agent at a time. Four jobs run at once across all sessions by default.
 There is no daily limit.
 
+`subconscious off` stops new research; ready notes are still delivered. `subconscious on` resumes it.
+
 ## Checking that it earns its cost
 
 - `subconscious stats` shows runs, the share that sent a note, median seconds and input tokens per run.
@@ -68,7 +71,8 @@ There is no daily limit.
 | `SUBCONSCIOUS` | | `off` disables research for that process |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, notes, run directories |
 
-`subconscious research "TEXT"` also takes `--agent NAME` and `--cwd DIR`.
+`subconscious research "TEXT"` defaults to the first active agent and current directory. It also takes
+`--agent NAME` and `--cwd DIR`.
 
 ## Layout
 

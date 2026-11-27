@@ -33,3 +33,8 @@ already knows, the two sessions came out the same; see [Results](../../README.md
 
 `replay.py` prints a captured session from its timestamped `stream-json` log. The clip was recorded from it
 with [vhs](https://github.com/charmbracelet/vhs) and joined side by side with ffmpeg.
+
+The captures are not included. To replay your own captures of these prompts, run
+`python3 docs/demo/replay.py off /path/to/captures` or use `on` for the other session. The directory must
+contain `off-1.jsonl`, `off-2.jsonl`, `on-1.jsonl` and `on-2.jsonl`, each line holding a numeric timestamp,
+a tab and a `stream-json` event. The `on` replay also reads `state/ledger.jsonl` for the delivered note.
