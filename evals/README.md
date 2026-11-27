@@ -49,6 +49,9 @@ history and are made up.
 |---|---|---|---|---|
 | 2026-11-26 | gpt-6-luna, medium | 23/24 | 1/14 (`already-has-it`: it repeated a fact the main agent had) | 0/10 |
 | 2026-11-27, real product names | gpt-6-luna, medium | 23/24 | 1/14 (`already-has-it` again) | 0/10 |
+| 2026-11-27, after configurable agents | gpt-6-luna, medium | 23/24 | 1/14 (`stale-history`: it passed on an old, unrelated upgrade) | 0/10 |
+
+The false alarm moves between runs, so one run measures the rate, not which case fails.
 
 ## Why not a public benchmark
 
