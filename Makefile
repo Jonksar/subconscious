@@ -1,7 +1,7 @@
 .PHONY: build test install
 
 build:
-	go build -o subconscious .
+	go build -o subconscious ./cmd/subconscious
 
 test:
 	go vet ./...
@@ -9,4 +9,4 @@ test:
 
 install:
 	mkdir -p "$(HOME)/.local/bin"
-	go build -o "$(HOME)/.local/bin/subconscious" .
+	go build -o "$(HOME)/.local/bin/subconscious" ./cmd/subconscious

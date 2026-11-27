@@ -58,7 +58,7 @@ change.
 
 ## Changes to research instructions or the task template need evals
 
-The built-in research instructions and fixed task template in `worker.go` are not prose. They decide how
+The built-in research instructions and fixed task template in `internal/subconscious/worker.go` are not prose. They decide how
 often every user's agent is interrupted. This includes the role, request inputs, decision bar, answer
 schema and safety rules. A change to any of them must show, in the pull request:
 

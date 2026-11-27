@@ -1,4 +1,4 @@
-package main
+package subconscious
 
 import (
 	"errors"
@@ -19,7 +19,8 @@ type app struct {
 
 const usage = "usage: subconscious {hook,worker,agents,research,eval,log,stats,review,off,on} ..."
 
-func main() {
+// Main runs the command line and exits with its status.
+func Main() {
 	args := os.Args[1:]
 	if len(args) > 0 && (args[0] == "eval" || args[0] == "agents") {
 		os.Exit((app{}).run(args, os.Stdin, os.Stdout, os.Stderr))
