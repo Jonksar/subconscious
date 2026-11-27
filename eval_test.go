@@ -23,6 +23,7 @@ func writeEvalFile(t *testing.T, data string) string {
 
 func TestEvalCLI(t *testing.T) {
 	workerEnv(t)
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "custom.md", "Look for the custom project marker.")
 	state := t.TempDir()
 	capture := t.TempDir()
 	t.Setenv("EVAL_CAPTURE", capture)
@@ -106,7 +107,8 @@ fi`))
 	_, evalBar, _ := strings.Cut(evalTask, "## What is worth sending\n")
 	_, liveBar, _ := strings.Cut(liveTask, "## What is worth sending\n")
 	if !strings.Contains(evalBar, "## Answer") || evalBar != liveBar ||
-		strings.Contains(evalTask, "## Recent conversation") || strings.Contains(evalTask, "## Where to research") {
+		strings.Contains(evalTask, "## Recent conversation") || strings.Contains(evalTask, "## Where to research") ||
+		strings.Contains(evalTask, "custom project marker") || !strings.Contains(liveTask, "custom project marker") {
 		t.Errorf("unexpected eval prompt: %q", evalTask)
 	}
 	emptyTask := workerRead(t, filepath.Join(capture, "correct.task"))

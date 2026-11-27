@@ -135,7 +135,7 @@ func runEvalCase(entry evalCase) evalResult {
 	if len(findings) == 0 {
 		found = "(nothing was found)"
 	}
-	data, err := runCodex(dir, evalTask(entry.Request, strings.Join(already, "\n"), found), answerSchema, false)
+	data, err := runCodex(dir, evalTask(entry.Request, strings.Join(already, "\n"), found), answerSchema, false, "")
 	if err != nil {
 		return evalResult{got: "error"}
 	}

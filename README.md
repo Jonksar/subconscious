@@ -4,25 +4,26 @@
 
 **Research in the background. Speaks only when it matters.**
 
-A second, smaller model reads along with your Claude Code session. On each prompt it searches your
-[Hindsight](https://github.com/vectorize-io/hindsight) memory and the web. If it finds something that would
-change what the agent does, it sends the session one short note. Otherwise the session never hears from it.
+Background agents read along with your Claude Code session. For each eligible prompt, they research their
+assigned topics using project files, configured tools, Hindsight memory and the web. An agent sends one
+short note labelled with its name if it finds something that would change what the main agent does.
 
-It never blocks a prompt, and it cannot edit anything.
+Research runs in the background in a read-only Codex sandbox.
 
 ## The loop
 
-1. You send a prompt. A hook starts a detached worker and returns in about 10 ms.
-2. The worker runs one read-only Codex thread that researches the prompt.
-3. A note it marks useful reaches the main agent at its next tool call, or with your next prompt.
+1. You send a prompt. A hook starts a detached worker for each active agent, within the parallel limit.
+2. Each worker runs a read-only Codex research job.
+3. Useful notes reach the main agent at its next tool call, or with your next prompt. Ready notes arrive together.
 
 ```mermaid
 flowchart LR
   you["Your prompt"] --> hook["subconscious hook prompt"]
-  hook -- "detached" --> worker["worker"]
-  worker --> codex["Codex thread<br/>gpt-6-luna, read-only"]
+  hook -- "detached" --> worker["worker per agent"]
+  worker --> codex["Codex jobs<br/>gpt-6-luna, read-only"]
   codex <--> memory[("Hindsight")]
   codex <--> web(("web"))
+  codex <--> project["project files and tools"]
   codex -- "useful? one note" --> notes[("notes")]
   notes -- "next tool call or prompt" --> agent["Claude Code session"]
 ```
@@ -54,12 +55,33 @@ to `~/.claude/settings.json`:
 
 | Command | What it does |
 |---|---|
-| `subconscious log [-n N]` | Recent jobs: time, duration, outcome, note. Notes judged not useful are listed too, so the bar can be audited. |
-| `subconscious research "TEXT"` | Run the researcher in the foreground and print its outcome. |
+| `subconscious agents` | List active agent names and their file paths, or mark the built-in agent. |
+| `subconscious agents init` | Write the built-in `research.md` to the agents directory. Refuse to overwrite an existing file. |
+| `subconscious log [-n N]` | Recent jobs with agent, time, duration, outcome and note. Notes judged not useful are listed too, so the bar can be audited. |
+| `subconscious research "TEXT" [--agent NAME]` | Run an agent in the foreground and print its outcome. Defaults to the first active agent. |
 | `subconscious off` / `on` | Stop or resume starting research. Delivery of ready notes keeps working. |
-| `subconscious stats` | Last seven days: runs, share of research runs that delivered a note, median seconds, input tokens per measured run, and how many notes were used. |
+| `subconscious stats` | Last seven days of runs, share that delivered a note, median seconds, input tokens per measured run, and how many notes were used. Shows per-agent runs and sent notes when the period has multiple agents. |
 | `subconscious review` | Judge up to 20 delivered notes from the last seven days against what the agent did next: used, ignored or unclear. |
-| `subconscious eval FILE` | Run an eval set against the researcher's instructions. |
+| `subconscious eval FILE` | Test the fixed decision bar against supplied findings in a closed run, independent of agent files. |
+
+## Agents
+
+Agent files live in `~/.config/subconscious/agents`, or the directory set by `SUBCONSCIOUS_AGENTS`.
+Create a Markdown file whose name matches `[a-z0-9-]{1,32}` before the `.md` extension. Its body must
+contain text. For example, `dependencies.md` could contain these two lines.
+
+```markdown
+Research the libraries and APIs mentioned in the request.
+Check the project's installed versions and upstream documentation for relevant constraints.
+```
+
+subconscious loads up to four valid files in alphabetical order. If it finds no valid files, it uses the
+built-in `research` agent. A `research.md` file overrides that agent. Any valid custom agent suppresses the
+built-in fallback, so include `research.md` if you want it alongside other agents.
+
+The body controls what and where the agent researches. The role, request and conversation input, recalled
+context, decision bar, answer schema and safety rules stay fixed. Run `subconscious agents init` to write
+the built-in body as `research.md`, then edit it. The command refuses to overwrite an existing file.
 
 ## Is it helping, or burning tokens?
 
@@ -72,25 +94,26 @@ A background researcher is easy to build and hard to justify. Three checks are b
   what the search found, speak or stay silent. 10 cases expect a note and 14 expect silence. The recorded
   result is in [`evals/README.md`](evals/README.md#results).
 
-Review runs only when you call it. It uses your Codex plan even when research is off, without counting
-against the daily research limit. It skips unavailable transcripts and waits for three following assistant
-messages or two hours before judging a note.
+Review runs only when you call it. It uses your Codex plan even when research is off. It skips unavailable
+transcripts and waits for three following assistant messages or two hours before judging a note.
 
 We looked for a public benchmark first. None labels whether a note changed what a coding agent did; the
 closest ones and what each covers are listed in [`evals/README.md`](evals/README.md).
 
 ## What is actually happening
 
-1. `UserPromptSubmit` runs `subconscious hook prompt`. It delivers any note that is ready, then starts a
-   detached worker for the new prompt.
-2. The worker runs one Codex thread: `gpt-6-luna`, medium effort, read-only sandbox, web search on, empty
-   working directory. The thread gets the prompt, the last few conversation turns and an `hs recall` lookup
-   for the prompt, so it can avoid repeating that context.
-3. The thread answers in a fixed JSON schema: `useful`, `note`, `sources`. A timeout, a failed run or a
+1. `UserPromptSubmit` runs `subconscious hook prompt`. It delivers ready notes together, labelled by agent,
+   then starts detached research jobs for the new prompt.
+2. Each research job runs a Codex thread with `gpt-6-luna`, medium effort, a read-only sandbox and web search
+   enabled. The thread uses the session's working directory when it is given and exists, with an empty
+   directory as fallback. It can read project files, run read-only commands, and use configured tools and
+   memory. It gets the prompt, the last few conversation turns and an `hs recall` lookup for the prompt,
+   so it can avoid repeating that context.
+3. Each thread answers in a fixed JSON schema with `useful`, `note` and `sources`. A timeout, a failed run or a
    malformed answer counts as nothing.
-4. A useful note is delivered once, by whichever comes first: `PostToolUse` on the main agent's next tool call
-   (`subconscious hook tool`), or the next prompt. Tool calls inside subagents are skipped. A note older than
-   two hours is dropped.
+4. Useful notes are delivered once, by `PostToolUse` on the main agent's next tool call
+   (`subconscious hook tool`) or the next prompt, whichever comes first. All ready notes share that event.
+   Tool calls inside subagents are skipped. A note older than two hours is dropped.
 
 Over the first 31 jobs, run at low effort, the median job took 34 seconds and about 97k input tokens, 59% of
 them cached. The default is now medium effort, which has not been measured yet.
@@ -118,7 +141,8 @@ Skipped: prompts under 40 characters or 5 words, bare slash commands, prompts th
 report …`, `You are an issue-watch worker …`; add prefixes with `SUBCONSCIOUS_SKIP_PREFIXES`, one per line), sessions in a no-mistakes gate
 worktree, and the researcher's own Codex thread.
 
-Limits: one job per session at a time, 2 jobs at once across sessions, 80 jobs a day.
+Each session can have one job per agent at a time. The global default is four jobs at once, set by
+`SUBCONSCIOUS_MAX_PARALLEL`. There is no daily job limit.
 
 ## Settings
 
@@ -126,10 +150,9 @@ Limits: one job per session at a time, 2 jobs at once across sessions, 80 jobs a
 |---|---|---|
 | `SUBCONSCIOUS_MODEL` | `gpt-6-luna` | Codex model of the researcher |
 | `SUBCONSCIOUS_EFFORT` | `medium` | Reasoning effort |
-| `SUBCONSCIOUS_WEB` | `on` | `off` researches Hindsight only |
+| `SUBCONSCIOUS_AGENTS` | `~/.config/subconscious/agents` | Directory containing agent Markdown files |
 | `SUBCONSCIOUS_TIMEOUT` | `300` | Seconds before a job is abandoned |
-| `SUBCONSCIOUS_MAX_PARALLEL` | `2` | Jobs at once across all sessions |
-| `SUBCONSCIOUS_MAX_PER_DAY` | `80` | Jobs started per day |
+| `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Jobs at once across all sessions |
 | `SUBCONSCIOUS` | | `off` disables research for that process |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, notes, run directories |
 
@@ -141,8 +164,8 @@ Each job keeps its task, Codex log and answer in `runs/<job>/` for three days.
   brackets replaced, but a page can still mislead the researcher into passing on something false.
 - **Web queries leave the machine.** The researcher is told to search on public terms only. That is an
   instruction to a model, not a filter.
-- **The researcher can read local files.** The sandbox is read-only, not blind. It runs in an empty directory
-  and is told not to open files.
+- **Agents can read local files and use configured tools.** Each job uses the session's project directory
+  when available. The sandbox is read-only. Agents are instructed to use configured tools for reads only.
 - **Every job uses your Codex plan.** Run `subconscious log` now and then to check the notes are worth it.
 
 ## Contributing
