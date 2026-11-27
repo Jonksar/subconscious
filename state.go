@@ -260,7 +260,7 @@ func (a app) showLog(w io.Writer, count int) {
 		} else if !strings.ContainsAny(seconds, ".eE") {
 			seconds += ".0"
 		}
-		fmt.Fprintf(w, "%s  %s  %6ss  %-16s %s\n", when.Format("01-02 15:04"), agentName(row.Agent), seconds, status, cut(row.Note, 140))
+		fmt.Fprintf(w, "%s  %6ss  %-16s %s\n", when.Format("01-02 15:04"), seconds, status, cut(row.Note, 140))
 	}
 }
 

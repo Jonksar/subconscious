@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,9 +24,7 @@ func (a app) showStats(out io.Writer) error {
 	since := now - 7*86400
 	// Older events round to a tenth of a second and can round up.
 	until := max(now, roundSeconds(now))
-	delivered, reviewed := map[string]ledgerRow{}, map[string]string{}
-	type counts struct{ runs, sent int }
-	agents := map[string]*counts{}
+	delivered, reviewed := map[string]string{}, map[string]string{}
 	started := map[string]bool{}
 	var runs, expired, measured int
 	var input, cached int64
@@ -39,14 +36,10 @@ func (a app) showStats(out io.Writer) error {
 		if row.At < since || row.At > until {
 			continue
 		}
-		if agents[row.Agent] == nil {
-			agents[row.Agent] = &counts{}
-		}
 		switch row.Event {
 		case "started":
 			runs++
 			started[row.Job] = true
-			agents[row.Agent].runs++
 		case "finished":
 			if duration, err := row.Seconds.Float64(); err == nil {
 				seconds = append(seconds, duration)
@@ -57,19 +50,18 @@ func (a app) showStats(out io.Writer) error {
 				cached += row.CachedTokens
 			}
 		case "delivered":
-			delivered[row.Job] = row
+			delivered[row.Job] = row.Via
 		case "expired":
 			expired++
 		}
 	}
 	via, verdicts := map[string]int{}, map[string]int{}
 	var unreviewed, sent int
-	for id, row := range delivered {
-		agents[row.Agent].sent++
+	for id, method := range delivered {
 		if started[id] {
 			sent++
 		}
-		via[row.Via]++
+		via[method]++
 		switch verdict := reviewed[id]; verdict {
 		case "used", "ignored", "unclear":
 			verdicts[verdict]++
@@ -96,17 +88,7 @@ func (a app) showStats(out io.Writer) error {
 		"Delivery: %d tool, %d prompt\nExpired notes: %d\nReviews: %d used, %d ignored, %d unclear, %d not reviewed\n",
 		runs, len(delivered), rate, median, input, perRun, cachedShare, measured,
 		via["tool"], via["prompt"], expired, verdicts["used"], verdicts["ignored"], verdicts["unclear"], unreviewed)
-	if err != nil {
-		return err
-	}
-	if len(agents) > 1 {
-		for _, name := range slices.Sorted(maps.Keys(agents)) {
-			if _, err := fmt.Fprintf(out, "%s: %d runs, %d notes sent\n", name, agents[name].runs, agents[name].sent); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return err
 }
 
 func (a app) reviewNotes(out io.Writer) error {

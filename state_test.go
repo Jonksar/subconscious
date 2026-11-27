@@ -64,10 +64,15 @@ func TestLogReadsExistingLedgerAndShowsExpiredNotes(t *testing.T) {
 	for _, want := range []string{
 		"expired          old note", "expired          pruned note", "expired          aged note",
 		"note waiting     fresh note", "sent via tool    delivered note",
-		"nothing          weak hunch", "failed (timeout)", "research", "history",
+		"nothing          weak hunch", "failed (timeout)",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, &out)
+		}
+	}
+	for _, unwanted := range []string{"research", "history"} {
+		if strings.Contains(out.String(), unwanted) {
+			t.Errorf("log contains agent column %q:\n%s", unwanted, &out)
 		}
 	}
 	out.Reset()

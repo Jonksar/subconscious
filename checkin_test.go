@@ -84,7 +84,7 @@ func TestStatsCountsEventsInTheirOwnWindow(t *testing.T) {
 	}
 }
 
-func TestStatsBreaksDownAgentsIncludingLegacyRows(t *testing.T) {
+func TestStatsAggregatesAgentsIncludingLegacyRows(t *testing.T) {
 	a := app{state: t.TempDir()}
 	recent := float64(time.Now().Add(-time.Hour).Unix())
 	old := recent - 8*86400
@@ -96,9 +96,12 @@ func TestStatsBreaksDownAgentsIncludingLegacyRows(t *testing.T) {
 		map[string]any{"at": recent, "event": "delivered", "job": "crossing", "agent": "history", "via": "prompt"},
 		map[string]any{"at": old, "event": "started", "job": "outside", "agent": "outside"},
 	)
+	want := "Runs: 2\nNotes sent: 2 (50.0%)\nMedian research seconds: 0.0\n" +
+		"Input tokens: 0 total, 0.0 per run (0.0% cached; 0 measured runs)\n" +
+		"Delivery: 1 tool, 1 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, 2 not reviewed\n"
 	got := hookRun(t, a, []string{"stats"}, nil)
-	if !strings.HasSuffix(got, "history: 1 runs, 1 notes sent\nresearch: 1 runs, 1 notes sent\n") || strings.Contains(got, "outside") {
-		t.Fatalf("stats agent breakdown = %q", got)
+	if got != want {
+		t.Fatalf("stats = %q, want %q", got, want)
 	}
 }
 
