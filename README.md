@@ -30,11 +30,11 @@ It helps when the answer is in your own history, and does little for facts the m
 |---|---|---|
 | Speak-or-stay-silent decision, 24 cases | 23 correct; 1 false alarm in 14 silent cases; 0 misses in 10 note cases | `subconscious eval evals/gate.jsonl` |
 | Notes that changed what the agent did | 13 of 40 reviewed (33%); 23 ignored, 4 unclear | `subconscious review` |
-| Prompts that got a note | 43 of 74 runs (57%) | `subconscious stats` |
+| Prompts that got a note | 43 of 74 runs (58%) | `subconscious stats` |
 | Cost per run | about 99,000 input tokens, 63% cached; median 32 s | `subconscious stats` |
 
-- **Self-reported.** All figures are from the author's machine in the week to 2026-11-27, with `gpt-6-luna`
-  at medium effort. Nobody has reproduced them independently.
+- **Self-reported.** Author's machine, week to 2026-11-27, `gpt-6-luna`. Evals used medium effort;
+  usage includes early low-effort runs. Not independently reproduced.
 - **Measured before agents could read project files.** The usage figures are from the single built-in agent
   without project access. They have not been re-measured since.
 - **The judge is a model.** `review` decides used or ignored from what the agent did next, and it errs
