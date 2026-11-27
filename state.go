@@ -16,9 +16,8 @@ import (
 )
 
 const (
-	ledgerTail = 256 * 1024
-	noteTTL    = 2 * time.Hour
-	runTTL     = 3 * 24 * time.Hour
+	noteTTL = 2 * time.Hour
+	runTTL  = 3 * 24 * time.Hour
 )
 
 func statePath() (string, error) {
@@ -177,6 +176,7 @@ func (a app) liveLocks() map[string]bool {
 }
 
 type ledgerRow struct {
+	Agent        string          `json:"agent"`
 	At           float64         `json:"at"`
 	Event        string          `json:"event"`
 	Job          string          `json:"job"`
@@ -205,55 +205,11 @@ func (a app) readLedger() ([]ledgerRow, error) {
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		var row ledgerRow
 		if json.Unmarshal(line, &row) == nil && row.Event != "" {
+			row.Agent = agentName(row.Agent)
 			rows = append(rows, row)
 		}
 	}
 	return rows, nil
-}
-
-func (a app) startedToday() int {
-	file, err := os.Open(filepath.Join(a.state, "ledger.jsonl"))
-	if err != nil {
-		return 0
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return 0
-	}
-	now := time.Now()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	tomorrow := today.AddDate(0, 0, 1)
-	count := 0
-	var pending []byte
-	for end := info.Size(); end > 0; {
-		offset := max(0, end-ledgerTail)
-		data := make([]byte, end-offset)
-		if _, err := file.ReadAt(data, offset); err != nil {
-			return count
-		}
-		lines := bytes.Split(append(data, pending...), []byte("\n"))
-		pending = lines[0]
-		first := 1
-		if offset == 0 {
-			first = 0
-		}
-		for i := len(lines) - 1; i >= first; i-- {
-			var row ledgerRow
-			if json.Unmarshal(lines[i], &row) != nil || row.At <= 0 {
-				continue
-			}
-			when := time.Unix(int64(row.At), 0)
-			if when.Before(today) {
-				return count
-			}
-			if row.Event == "started" && when.Before(tomorrow) {
-				count++
-			}
-		}
-		end = offset
-	}
-	return count
 }
 
 func (a app) showLog(w io.Writer, count int) {
@@ -327,4 +283,11 @@ func (a app) pruneRuns() {
 			_ = os.RemoveAll(filepath.Join(root, dir.Name()))
 		}
 	}
+}
+
+func agentName(name string) string {
+	if name == "" {
+		return "research"
+	}
+	return name
 }

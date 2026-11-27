@@ -154,7 +154,7 @@ func (a app) reviewNotes(out io.Writer) error {
 		if err != nil {
 			fmt.Fprintln(out, id, "failed")
 		} else {
-			if err := a.ledger(map[string]any{"event": "reviewed", "job": id, "verdict": answer.Verdict, "reason": answer.Reason}); err != nil {
+			if err := a.ledger(map[string]any{"event": "reviewed", "job": id, "agent": row.Agent, "verdict": answer.Verdict, "reason": answer.Reason}); err != nil {
 				return err
 			}
 			fmt.Fprintln(out, id, answer.Verdict, answer.Reason)
@@ -266,7 +266,7 @@ func judgeNote(prompt, note, excerpt string) (verdict, error) {
 	}
 	defer os.RemoveAll(dir)
 	task := strings.NewReplacer("{prompt}", prompt, "{note}", note, "{excerpt}", excerpt).Replace(judgeTemplate)
-	data, err := runCodex(dir, task, judgeSchema, false)
+	data, err := runCodex(dir, task, judgeSchema, false, "")
 	if err != nil {
 		return verdict{}, err
 	}

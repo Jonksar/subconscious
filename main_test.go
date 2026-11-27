@@ -8,10 +8,234 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 )
+
+func testAgentsDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "agents")
+	t.Setenv("SUBCONSCIOUS_AGENTS", dir)
+	return dir
+}
+
+func writeAgentFile(t *testing.T, dir, file, body string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  []string
+	}{
+		{name: "missing directory"},
+		{name: "empty directory"},
+		{name: "one custom", files: []string{"history.md"}, want: []string{"history"}},
+		{name: "research override", files: []string{"research.md"}, want: []string{"research"}},
+		{name: "invalid", files: []string{"ReadMe.md", "under_score.md", "two.words.md",
+			strings.Repeat("a", 33) + ".md", "valid.txt", ".md", "empty.md", "dir.md/"}},
+		{name: "cap and sort by name", files: []string{"z.md", "research.md", "b.md", "a-2.md", "a.md"},
+			want: []string{"a", "a-2", "b", "research"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := testAgentsDir(t)
+			if tc.name == "empty directory" {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, file := range tc.files {
+				switch file {
+				case "dir.md/":
+					if err := os.MkdirAll(filepath.Join(dir, file), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				case "empty.md":
+					writeAgentFile(t, dir, file, " \n\t")
+				default:
+					writeAgentFile(t, dir, file, "Read the project history.")
+				}
+			}
+			want := []string{"research\tbuilt-in"}
+			if len(tc.want) != 0 {
+				want = nil
+				for _, name := range tc.want {
+					want = append(want, name+"\t"+filepath.Join(dir, name+".md"))
+				}
+			}
+			got := hookRun(t, app{}, []string{"agents"}, nil)
+			if !slices.Equal(strings.Split(strings.TrimSuffix(got, "\n"), "\n"), want) {
+				t.Fatalf("agents = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestAgentsInitUsesDefaultDirectoryAndRefusesOverwrite(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SUBCONSCIOUS_AGENTS", "")
+	if err := os.Unsetenv("SUBCONSCIOUS_AGENTS"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".config", "subconscious", "agents")
+	path := filepath.Join(dir, "research.md")
+	hookRun(t, app{}, []string{"agents", "init"}, nil)
+	if body := workerRead(t, path); !strings.Contains(body, "Hindsight") || !strings.Contains(body, "web") {
+		t.Fatalf("research.md does not contain the built-in directions: %q", body)
+	}
+	if got := hookRun(t, app{}, []string{"agents"}, nil); got != "research\t"+path+"\n" {
+		t.Fatalf("agents after init = %q", got)
+	}
+	const custom = "Read the changelog."
+	writeAgentFile(t, dir, "research.md", custom)
+	var stderr bytes.Buffer
+	if code := (app{}).run([]string{"agents", "init"}, nil, io.Discard, &stderr); code == 0 || stderr.Len() == 0 {
+		t.Fatalf("second init exited %d, stderr %q", code, &stderr)
+	}
+	if body := workerRead(t, path); body != custom {
+		t.Fatalf("second init overwrote research.md: %q", body)
+	}
+}
+
+func TestAgentsPathIsIndependentOfCwd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{"", filepath.Join(home, ".config", "subconscious", "agents")},
+		{home, home},
+		{"~", home},
+		{"~/custom-agents", filepath.Join(home, "custom-agents")},
+		{"custom-agents", ""},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("SUBCONSCIOUS_AGENTS", tc.value)
+			for range 2 {
+				t.Chdir(t.TempDir())
+				got, err := agentsPath()
+				if got != tc.want || (err != nil) != (tc.want == "") {
+					t.Fatalf("agentsPath() = %q, %v; want %q", got, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentsFollowsOnlyRegularFileSymlinks(t *testing.T) {
+	dir := testAgentsDir(t)
+	target := t.TempDir()
+	writeAgentFile(t, target, "instructions.md", "Read linked project history.")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"history.md": filepath.Join(target, "instructions.md"),
+		"dir.md":     target,
+		"broken.md":  filepath.Join(target, "missing"),
+	} {
+		if err := os.Symlink(path, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hookRun(t, app{}, []string{"agents"}, nil); got != "history\t"+filepath.Join(dir, "history.md")+"\n" {
+		t.Fatalf("linked agents = %q", got)
+	}
+	agents, err := activeAgents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := agents[0].Instructions; got != "Read linked project history." {
+		t.Fatalf("linked instructions = %q", got)
+	}
+}
+
+func TestInvalidAgentsDirectoryRejectsCLIResearch(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_AGENTS", "relative-agents")
+	for _, args := range [][]string{
+		{"agents"},
+		{"agents", "init"},
+		{"research", "Research this request."},
+		{"research", "Research this request.", "--agent", "history"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			a := app{state: t.TempDir()}
+			var out, stderr bytes.Buffer
+			code := a.run(args, nil, &out, &stderr)
+			if code != 1 || out.Len() != 0 || stderr.String() != "SUBCONSCIOUS_AGENTS must be an absolute path\n" {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, &out, &stderr)
+			}
+			if _, err := os.Stat(filepath.Join(a.state, "runs")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid configuration created research runs: %v", err)
+			}
+		})
+	}
+}
+
+func TestInvalidAgentsDirectorySkipsHookResearch(t *testing.T) {
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_AGENTS", "relative-agents")
+	var out, stderr bytes.Buffer
+	input, err := json.Marshal(hookTestEvent("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := h.a.run([]string{"hook", "prompt"}, bytes.NewReader(input), &out, &stderr)
+	if code != 0 || out.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("hook exit %d, stdout %q, stderr %q", code, &out, &stderr)
+	}
+	if len(h.calls) != 0 || len(hookEvents(t, h.a.state, "started")) != 0 {
+		t.Fatalf("invalid configuration started workers: %v", h.calls)
+	}
+	if _, err := os.Stat(filepath.Join(h.a.state, "runs")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid configuration created research runs: %v", err)
+	}
+}
+
+func TestWorkerNormalizesAgentInstructions(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"", taskWhere},
+		{" \n\t", taskWhere},
+		{"Read only the project history.", "Read only the project history."},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			a := app{state: t.TempDir()}
+			workerEnv(t)
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
+cat >/dev/null
+printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
+			runDir := filepath.Join(a.state, "runs", "instructions")
+			if err := os.MkdirAll(runDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			j := job{ID: "instructions", Session: "s1", Prompt: "Research this request.", Instructions: tc.input}
+			if err := writeJSON(filepath.Join(runDir, "job.json"), j); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.runWorker(runDir); err != nil {
+				t.Fatal(err)
+			}
+			got := workerRead(t, filepath.Join(runDir, "task.md"))
+			if strings.Count(got, tc.want+"\n\n") != 1 || (tc.want != taskWhere && strings.Contains(got, taskWhere)) {
+				t.Fatalf("worker emitted unexpected task: %q", got)
+			}
+		})
+	}
+}
 
 func TestWorkerFinishesJobAndRespectsLockOwnership(t *testing.T) {
 	const useful = `{"useful":true,"note":"Fact (2026-01-01).","sources":["2026-01-01"]}`
@@ -104,22 +328,45 @@ LOG
 	}
 }
 
-func TestResearchCLIHonorsCwd(t *testing.T) {
+func TestResearchCLISelectsAgentAndHonorsCwd(t *testing.T) {
 	a := app{state: t.TempDir()}
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
 cat >/dev/null
 printf '%s' '{"useful":true,"note":"A fact.","sources":[]}' > "$2"`))
 	t.Setenv("SUBCONSCIOUS_HS_BIN", workerScript(t, "exit 1"))
-	var out, stderr bytes.Buffer
-	args := []string{"research", "Research this request.", "--cwd", "/some/main-agent/repo"}
-	if code := a.run(args, strings.NewReader(""), &out, &stderr); code != 0 ||
-		!strings.Contains(out.String(), `"note": "A fact."`) {
-		t.Fatalf("research returned %d, stdout %q, stderr %q", code, &out, &stderr)
+	dir := testAgentsDir(t)
+	writeAgentFile(t, dir, "history.md", "Read local history about {prompt}.")
+	writeAgentFile(t, dir, "research.md", "Read current API documentation.")
+	for _, tc := range []struct {
+		flags      []string
+		want, omit string
+	}{
+		{nil, "Read local history about {prompt}.", "Read current API documentation."},
+		{[]string{"--agent", "research"}, "Read current API documentation.", "Read local history about {prompt}."},
+	} {
+		a.state = t.TempDir()
+		var out, stderr bytes.Buffer
+		args := append([]string{"research", "Research this request.", "--cwd", "/some/main-agent/repo"}, tc.flags...)
+		if code := a.run(args, nil, &out, &stderr); code != 0 || !strings.Contains(out.String(), `"note": "A fact."`) {
+			t.Fatalf("research returned %d, stdout %q, stderr %q", code, &out, &stderr)
+		}
+		tasks, err := filepath.Glob(filepath.Join(a.state, "runs", "*-manual", "task.md"))
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("unexpected research task: %v, %v", tasks, err)
+		}
+		task := workerRead(t, tasks[0])
+		if !strings.Contains(task, "Working directory of the main agent: /some/main-agent/repo") ||
+			!strings.Contains(task, tc.want) || strings.Contains(task, tc.omit) || strings.Contains(task, "1500 or less") ||
+			!strings.Contains(task, "read project files") || !strings.Contains(task, "read-only commands") ||
+			!strings.Contains(task, "public query terms") || strings.Contains(task, "Do not open local files") {
+			t.Fatalf("unexpected research task: %s", task)
+		}
 	}
-	tasks, err := filepath.Glob(filepath.Join(a.state, "runs", "*-manual", "task.md"))
-	if err != nil || len(tasks) != 1 || !strings.Contains(workerRead(t, tasks[0]), "Working directory of the main agent: /some/main-agent/repo") {
-		t.Fatalf("unexpected research task: %v, %v", tasks, err)
+	var stderr bytes.Buffer
+	if code := a.run([]string{"research", "Research this request.", "--agent", "unknown"}, nil, io.Discard, &stderr); code == 0 ||
+		!strings.Contains(stderr.String(), "unknown") {
+		t.Fatalf("unknown agent exited %d, stderr %q", code, &stderr)
 	}
 }
 

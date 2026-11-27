@@ -32,10 +32,10 @@ func workerRead(t *testing.T, path string) string {
 
 func workerEnv(t *testing.T) {
 	t.Helper()
+	testAgentsDir(t)
 	t.Setenv("SUBCONSCIOUS_HS_BIN", "/usr/bin/false")
 	t.Setenv("SUBCONSCIOUS_MODEL", defaultModel)
 	t.Setenv("SUBCONSCIOUS_EFFORT", "low")
-	t.Setenv("SUBCONSCIOUS_WEB", "on")
 	t.Setenv("SUBCONSCIOUS_TIMEOUT", "300")
 }
 
@@ -211,29 +211,26 @@ func TestCodexCommandOverrides(t *testing.T) {
 		"-c", "model_reasoning_effort=low", "-c", "features.plugins=false",
 		"-s", "read-only", "--skip-git-repo-check", "--ephemeral",
 		"-C", "/run/cwd", "--output-schema", "/run/schema.json", "-o", "/run/answer.json", "-"}
-	if got := codexCommand("/run", true); !reflect.DeepEqual(got, want) {
+	if got := codexCommand("/run", true, ""); !reflect.DeepEqual(got, want) {
 		t.Fatalf("command = %#v", got)
 	}
-	t.Setenv("SUBCONSCIOUS_WEB", "off")
 	t.Setenv("SUBCONSCIOUS_MODEL", "custom")
 	t.Setenv("SUBCONSCIOUS_EFFORT", "high")
-	want = append(want[:1], want[2:]...)
-	want[4] = "custom"
-	want[6] = "model_reasoning_effort=high"
-	want = slices.Insert(want, 9, "-c", "web_search=disabled")
-	if got := codexCommand("/run", true); !reflect.DeepEqual(got, want) {
+	want[5] = "custom"
+	want[7] = "model_reasoning_effort=high"
+	missingCwd := filepath.Join(t.TempDir(), "missing")
+	if got := codexCommand("/run", true, missingCwd); !reflect.DeepEqual(got, want) {
 		t.Fatalf("overridden command = %#v; want %#v", got, want)
 	}
 	// A run that judges given text must not reach memory by any route.
-	closed := codexCommand("/run", false)
-	for _, override := range []string{"web_search=disabled", "mcp_servers.hindsight.enabled=false",
-		"features.memories=false", "features.shell_tool=false", "features.hooks=false"} {
-		if !slices.Contains(closed, override) {
-			t.Fatalf("closed command lacks %s: %#v", override, closed)
-		}
-	}
-	if slices.Contains(closed, "--search") {
-		t.Fatalf("closed command searches: %#v", closed)
+	closed := []string{"/fake/codex", "exec", "--json", "-m", "custom",
+		"-c", "model_reasoning_effort=high", "-c", "features.plugins=false",
+		"-c", "web_search=disabled", "-c", "mcp_servers.hindsight.enabled=false",
+		"-c", "features.memories=false", "-c", "features.shell_tool=false", "-c", "features.hooks=false",
+		"-s", "read-only", "--skip-git-repo-check", "--ephemeral",
+		"-C", "/run/cwd", "--output-schema", "/run/schema.json", "-o", "/run/answer.json", "-"}
+	if got := codexCommand("/run", false, t.TempDir()); !slices.Equal(got, closed) {
+		t.Fatalf("closed command = %#v, want %#v", got, closed)
 	}
 }
 
@@ -282,6 +279,10 @@ printf 'stderr log\n' >&2`))
 	}
 	if workerRead(t, filepath.Join(dir, "child.txt")) != "1" {
 		t.Fatal("research child marker missing")
+	}
+	if args := workerRead(t, filepath.Join(dir, "args.txt")); !strings.Contains(args, "-C\n"+filepath.Join(dir, "cwd")+"\n") ||
+		!strings.Contains(args, "--search\n") {
+		t.Fatalf("research without a session directory used wrong flags: %s", args)
 	}
 	entries, err := os.ReadDir(filepath.Join(dir, "cwd"))
 	if err != nil || len(entries) != 0 {
@@ -377,20 +378,8 @@ func TestCodexCommandDefaultsToMediumEffort(t *testing.T) {
 	if err := os.Unsetenv("SUBCONSCIOUS_EFFORT"); err != nil { // workerEnv's t.Setenv restores it afterwards
 		t.Fatal(err)
 	}
-	command := strings.Join(codexCommand("/run", true), " ")
+	command := strings.Join(codexCommand("/run", true, ""), " ")
 	if !strings.Contains(command, "model_reasoning_effort=medium") {
 		t.Fatalf("command = %q", command)
-	}
-}
-
-func TestCodexCommandWithoutSearchDisablesMemoryServer(t *testing.T) {
-	workerEnv(t)
-	judged := strings.Join(codexCommand("/run", false), " ")
-	live := strings.Join(codexCommand("/run", true), " ")
-	if !strings.Contains(judged, "mcp_servers.hindsight.enabled=false") || strings.Contains(judged, "--search") {
-		t.Fatalf("judged command = %q", judged)
-	}
-	if strings.Contains(live, "mcp_servers.hindsight.enabled=false") || !strings.Contains(live, "--search") {
-		t.Fatalf("live command = %q", live)
 	}
 }

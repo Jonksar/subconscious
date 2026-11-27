@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,49 +36,6 @@ func TestStatePath(t *testing.T) {
 	}
 }
 
-func TestHookDailyCapIncludesStartsBeyondLedgerTail(t *testing.T) {
-	for _, reached := range []bool{false, true} {
-		h := newHookHarness(t)
-		t.Setenv("SUBCONSCIOUS_MAX_PER_DAY", "2")
-		yesterday := time.Now().AddDate(0, 0, -1)
-		records := []map[string]any{
-			{"event": "started", "job": "yesterday", "at": float64(yesterday.Unix())},
-			{"event": "started", "job": "earlier"},
-			{"event": "finished", "job": "earlier", "note": strings.Repeat("x", 300_000)},
-		}
-		if reached {
-			records = append(records, map[string]any{"event": "started", "job": "later"})
-		}
-		for _, record := range records {
-			if err := h.a.ledger(record); err != nil {
-				t.Fatal(err)
-			}
-		}
-		file, err := os.OpenFile(filepath.Join(h.a.state, "ledger.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := file.WriteString("null\n[]\ninvalid json\n"); err != nil {
-			t.Fatal(err)
-		}
-		if err := file.Close(); err != nil {
-			t.Fatal(err)
-		}
-		hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
-		runs, err := os.ReadDir(filepath.Join(h.a.state, "runs"))
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		want := 1
-		if reached {
-			want = 0
-		}
-		if len(runs) != want {
-			t.Fatalf("daily cap reached %v: persisted %d new runs; want %d", reached, len(runs), want)
-		}
-	}
-}
-
 func TestLogReadsExistingLedgerAndShowsExpiredNotes(t *testing.T) {
 	a := app{state: t.TempDir()}
 	old := time.Now().Add(-noteTTL - time.Minute)
@@ -89,16 +45,17 @@ func TestLogReadsExistingLedgerAndShowsExpiredNotes(t *testing.T) {
 		{"event": "finished", "job": "fresh", "useful": true, "seconds": 2.5, "exit": 0, "note": "fresh note"},
 		{"event": "finished", "job": "gone", "useful": true, "seconds": 1.5, "exit": 0, "note": "pruned note"},
 		{"event": "expired", "job": "gone"},
-		{"event": "finished", "job": "sent", "useful": true, "seconds": 2.5, "exit": 0, "note": "delivered note"},
-		{"event": "delivered", "job": "sent", "via": "tool"},
+		{"event": "finished", "job": "sent", "agent": "history", "useful": true, "seconds": 2.5, "exit": 0, "note": "delivered note"},
+		{"event": "delivered", "job": "sent", "agent": "history", "via": "tool"},
 		{"event": "finished", "job": "miss", "useful": false, "seconds": 2.5, "exit": 0, "note": "weak hunch"},
 		{"event": "finished", "job": "fail", "useful": false, "seconds": 2.5, "exit": "timeout", "note": ""},
 	}
 	for _, record := range records {
-		if err := a.ledger(record); err != nil {
-			t.Fatal(err)
+		if _, ok := record["at"]; !ok {
+			record["at"] = nowSeconds()
 		}
 	}
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), records...)
 	hookPlant(t, a.state, "s1", "aged", noteTTL+time.Minute)
 	var out, stderr bytes.Buffer
 	if code := a.run([]string{"log"}, strings.NewReader(""), &out, &stderr); code != 0 {
@@ -111,6 +68,11 @@ func TestLogReadsExistingLedgerAndShowsExpiredNotes(t *testing.T) {
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, &out)
+		}
+	}
+	for _, unwanted := range []string{"research", "history"} {
+		if strings.Contains(out.String(), unwanted) {
+			t.Errorf("log contains agent column %q:\n%s", unwanted, &out)
 		}
 	}
 	out.Reset()

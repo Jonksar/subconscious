@@ -12,7 +12,7 @@ These guidelines are adapted from the contributor guidelines of
 1. **Eval cases from real use.** A prompt where subconscious spoke and should not have, or stayed silent and
    should not have. Redact it, add it to [`evals/`](evals/README.md) with the expected verdict and one line
    saying why. This is the easiest useful contribution.
-2. **Bar changes with before and after numbers.** A change to the researcher's instructions, shown on the eval
+2. **Bar changes with before and after numbers.** A change to the fixed decision bar, shown on the eval
    set and on your own `subconscious stats`.
 3. **Cost reductions with measurements.** Fewer tokens or seconds per run, with the numbers from before and
    after.
@@ -56,17 +56,19 @@ change.
 - **Passing checks.** `make test` and `go test -race ./...`. There is no hosted CI; the checks run on your
   machine and you paste the result.
 
-## Changes to the researcher's instructions need evals
+## Changes to research instructions or the task template need evals
 
-The task template in `worker.go` is not prose. It decides how often every user's agent is interrupted. A
-change to it must show, in the pull request:
+The built-in research instructions and fixed task template in `worker.go` are not prose. They decide how
+often every user's agent is interrupted. This includes the role, request inputs, decision bar, answer
+schema and safety rules. A change to any of them must show, in the pull request:
 
 - the eval result before and after (`subconscious eval`, see [`evals/README.md`](evals/README.md)), including
   the cases that got worse
 - the share of research runs that deliver a note, before and after, on at least 20 real runs of your own
   (`subconscious stats`)
 
-A rewording that "reads better" without these numbers is not accepted.
+See [what the eval measures](evals/README.md#what-is-measured) when interpreting its results. A rewording
+that "reads better" without these numbers is not accepted.
 
 ## What is not accepted
 

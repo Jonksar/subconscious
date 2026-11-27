@@ -84,6 +84,27 @@ func TestStatsCountsEventsInTheirOwnWindow(t *testing.T) {
 	}
 }
 
+func TestStatsAggregatesAgentsIncludingLegacyRows(t *testing.T) {
+	a := app{state: t.TempDir()}
+	recent := float64(time.Now().Add(-time.Hour).Unix())
+	old := recent - 8*86400
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"at": recent, "event": "started", "job": "legacy"},
+		map[string]any{"at": recent, "event": "delivered", "job": "legacy", "via": "tool"},
+		map[string]any{"at": recent, "event": "started", "job": "custom", "agent": "history"},
+		map[string]any{"at": old, "event": "started", "job": "crossing", "agent": "history"},
+		map[string]any{"at": recent, "event": "delivered", "job": "crossing", "agent": "history", "via": "prompt"},
+		map[string]any{"at": old, "event": "started", "job": "outside", "agent": "outside"},
+	)
+	want := "Runs: 2\nNotes sent: 2 (50.0%)\nMedian research seconds: 0.0\n" +
+		"Input tokens: 0 total, 0.0 per run (0.0% cached; 0 measured runs)\n" +
+		"Delivery: 1 tool, 1 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, 2 not reviewed\n"
+	got := hookRun(t, a, []string{"stats"}, nil)
+	if got != want {
+		t.Fatalf("stats = %q, want %q", got, want)
+	}
+}
+
 func TestStatsRatesOnlyRunsStartedInWindow(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -221,7 +242,6 @@ printf '%s' "$FAKE_ANSWER" > "$output"`))
 func TestReviewJudgesDeliveredEvidenceInAnIsolatedChild(t *testing.T) {
 	dir := checkinJudge(t, `{"verdict":"used","reason":"applied the finding"}`)
 	t.Setenv("SUBCONSCIOUS", "off")
-	t.Setenv("SUBCONSCIOUS_MAX_PER_DAY", "0")
 	a := app{state: t.TempDir()}
 	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -239,7 +259,8 @@ func TestReviewJudgesDeliveredEvidenceInAnIsolatedChild(t *testing.T) {
 		t.Fatalf("review = %q", got)
 	}
 	events := hookEvents(t, a.state, "reviewed")
-	if len(events) != 1 || events[0]["job"] != "job" || events[0]["verdict"] != "used" || events[0]["reason"] != "applied the finding" {
+	if len(events) != 1 || events[0]["job"] != "job" || events[0]["agent"] != "research" ||
+		events[0]["verdict"] != "used" || events[0]["reason"] != "applied the finding" {
 		t.Fatalf("reviewed events = %v", events)
 	}
 	task := workerRead(t, filepath.Join(dir, "task"))

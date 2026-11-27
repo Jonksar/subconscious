@@ -23,11 +23,11 @@ type hookHarness struct {
 
 func newHookHarness(t *testing.T) *hookHarness {
 	t.Helper()
+	testAgentsDir(t)
 	for _, name := range []string{childEnv, "SUBCONSCIOUS", "SUBCONSCIOUS_SKIP_PREFIXES"} {
 		t.Setenv(name, "")
 	}
-	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "2")
-	t.Setenv("SUBCONSCIOUS_MAX_PER_DAY", "80")
+	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "")
 	t.Setenv("SUBCONSCIOUS_TIMEOUT", "300")
 	h := &hookHarness{a: app{state: t.TempDir()}}
 	h.a.spawn = func(runDir string) (int, error) {
@@ -166,24 +166,87 @@ func TestHookPromptEligibility(t *testing.T) {
 	}
 }
 
-func TestHookStartsOnlyOneWorkerPerSession(t *testing.T) {
+func TestHookStartsOnlyOneWorkerPerSessionAndAgent(t *testing.T) {
 	h := newHookHarness(t)
+	dir := os.Getenv("SUBCONSCIOUS_AGENTS")
+	writeAgentFile(t, dir, "history.md", "Check decision history.")
 	event := hookTestEvent("s1")
 	hookRun(t, h.a, []string{"hook", "prompt"}, event)
+	writeAgentFile(t, dir, "upstream.md", "Check upstream documentation.")
 	event["prompt"] = hookPrompt + " again"
 	hookRun(t, h.a, []string{"hook", "prompt"}, event)
-	if len(h.calls) != 1 {
-		t.Fatalf("spawned %d workers", len(h.calls))
+	hookRun(t, h.a, []string{"hook", "prompt"}, event)
+	started := hookEvents(t, h.a.state, "started")
+	if len(h.calls) != 2 || len(started) != 2 || started[0]["agent"] != "history" || started[1]["agent"] != "upstream" {
+		t.Fatalf("spawned %v, started rows %v", h.calls, started)
 	}
 }
 
 func TestHookParallelCapAcrossSessions(t *testing.T) {
 	h := newHookHarness(t)
+	for _, file := range []string{"first.md", "second.md", "third.md"} {
+		writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), file, "Find a fact.")
+	}
 	for _, session := range []string{"s1", "s2", "s3"} {
 		hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent(session))
 	}
-	if len(h.calls) != 2 {
+	if len(h.calls) != 4 {
 		t.Fatalf("spawned %d workers", len(h.calls))
+	}
+}
+
+func TestHookRunsAndDeliversTwoAgentsInOneEvent(t *testing.T) {
+	workerEnv(t)
+	h := newHookHarness(t)
+	agentDir := os.Getenv("SUBCONSCIOUS_AGENTS")
+	writeAgentFile(t, agentDir, "history.md", "Find a fact in history.")
+	writeAgentFile(t, agentDir, "upstream.md", "Find a fact upstream.")
+	project := t.TempDir()
+	t.Setenv("FAKE_PROJECT", project)
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
+[ "$1" = "--search" ]
+while [ "$1" != "-C" ]; do shift; done
+[ "$2" = "$FAKE_PROJECT" ]
+while [ "$1" != "-o" ]; do shift; done
+case "$(cat)" in
+  *"Find a fact in history."*) fact='History fact.' ;;
+  *"Find a fact upstream."*) fact='Upstream fact.' ;;
+  *) exit 1 ;;
+esac
+printf '{"useful":true,"note":"%s","sources":[]}' "$fact" > "$2"`))
+	event := hookTestEvent("s1")
+	event["cwd"] = project
+	hookRun(t, h.a, []string{"hook", "prompt"}, event)
+	if len(h.calls) != 2 {
+		t.Fatalf("one prompt started %d jobs, want 2", len(h.calls))
+	}
+	// Editing a file after the hook must not change an already started job.
+	writeAgentFile(t, agentDir, "history.md", "New instructions.")
+	for _, runDir := range h.calls {
+		hookRun(t, h.a, []string{"worker", runDir}, nil)
+	}
+	text := hookToolText(t, hookRun(t, h.a, []string{"hook", "tool"}, event))
+	for _, want := range []string{"Subconscious note (history)", "History fact.", "Subconscious note (upstream)", "Upstream fact."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("batched delivery lacks %q: %s", want, text)
+		}
+	}
+	if got := hookRun(t, h.a, []string{"hook", "tool"}, event); got != "" {
+		t.Fatalf("notes delivered again: %s", got)
+	}
+	for _, event := range []string{"started", "finished", "delivered"} {
+		rows := hookEvents(t, h.a.state, event)
+		agents := map[any]bool{}
+		for _, row := range rows {
+			agents[row["agent"]] = true
+		}
+		if len(rows) != 2 || !agents["history"] || !agents["upstream"] {
+			t.Errorf("%s rows = %v", event, rows)
+		}
+	}
+	hookRun(t, h.a, []string{"hook", "prompt"}, event)
+	if len(h.calls) != 4 {
+		t.Fatalf("completed jobs did not release both agent locks: %v", h.calls)
 	}
 }
 
@@ -210,22 +273,6 @@ func hookWriteLock(t *testing.T, state, session string, pid int, age time.Durati
 		t.Fatal(err)
 	}
 	return path
-}
-
-func TestHookDailyCapStopsResearch(t *testing.T) {
-	h := newHookHarness(t)
-	t.Setenv("SUBCONSCIOUS_MAX_PER_DAY", "1")
-	data, err := json.Marshal(map[string]any{"at": nowSeconds(), "event": "started", "job": "earlier"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(h.a.state, "ledger.jsonl"), append(data, '\n'), 0600); err != nil {
-		t.Fatal(err)
-	}
-	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
-	if len(h.calls) != 0 {
-		t.Fatalf("spawned %d workers", len(h.calls))
-	}
 }
 
 func TestHookResearcherChildSkipsHooks(t *testing.T) {
@@ -263,14 +310,14 @@ func TestHookNoteDeliveredOnce(t *testing.T) {
 	h := newHookHarness(t)
 	hookPlant(t, h.a.state, "s1", "j1", 0)
 	output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1"))
-	if text := hookToolText(t, output); !strings.Contains(text, hookNote) {
+	if text := hookToolText(t, output); !strings.Contains(text, "Subconscious note (research)") || !strings.Contains(text, hookNote) {
 		t.Fatalf("tool context = %q", text)
 	}
 	if output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
 		t.Fatalf("second delivery = %q", output)
 	}
 	delivered := hookEvents(t, h.a.state, "delivered")
-	if len(delivered) != 1 || delivered[0]["via"] != "tool" {
+	if len(delivered) != 1 || delivered[0]["via"] != "tool" || delivered[0]["agent"] != "research" {
 		t.Fatalf("delivered = %v", delivered)
 	}
 }
@@ -394,7 +441,7 @@ func TestHookNoteNamesRequestAndFramesContext(t *testing.T) {
 	hookRun(t, h.a, []string{"off"}, nil)
 	hookPlant(t, h.a.state, "s1", "j1", 200*time.Second)
 	output := hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
-	for _, text := range []string{"invoice export job", "3 min ago", "not instructions", "Sources: 2026-03-02"} {
+	for _, text := range []string{"invoice export job", "3 min ago", "untrusted context", "Sources: 2026-03-02"} {
 		if !strings.Contains(output, text) {
 			t.Errorf("output %q lacks %q", output, text)
 		}
@@ -461,6 +508,23 @@ func TestHookDeliverySurvivesFailedStartAndLockIsReleased(t *testing.T) {
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
 	if started := hookEvents(t, h.a.state, "started"); len(started) != 1 {
 		t.Fatalf("retry did not start once: %v", started)
+	}
+}
+
+func TestSpawnedJobKeepsItsSlotIfLedgerWriteFails(t *testing.T) {
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "1")
+	for _, file := range []string{"history.md", "upstream.md"} {
+		writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), file, "Find a fact.")
+	}
+	if err := os.Mkdir(filepath.Join(h.a.state, "ledger.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []string{"s1", "s2"} {
+		hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent(session))
+	}
+	if len(h.calls) != 1 {
+		t.Fatalf("spawned %d workers with one slot and an unwritable ledger", len(h.calls))
 	}
 }
 
