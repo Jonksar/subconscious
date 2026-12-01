@@ -16,6 +16,31 @@ not in another, and sub-minds learn that difference from what was taken up where
 the evaluation strengthens or weakens whatever produced them. Repeated often enough, a deliberate response
 becomes automatic.
 
+![Sub-minds sit in the unconscious mind around the main agent. Those whose trigger fits are woken and exchange notes with the main agent's awareness, at whose centre is attention. Others stay asleep, and one whose notes went unused is retired.](mind-system.svg)
+
+## The loop, step by step
+
+```mermaid
+flowchart TB
+  S["<b>Stimulus</b><br/>user prompt · wake word in the work · every N tool calls"]
+  M["<b>Sub-minds</b> (unconscious, in parallel)<br/>existing-work · premise · known-failure · external-fact · your own"]
+  S --> M
+  M -.->|"trigger does not fit"| Q(["stays silent"])
+  M -->|"trigger fits: research"| N["Note"]
+
+  subgraph C["Main agent (conscious mind)"]
+    direction LR
+    AW["<b>Awareness</b><br/>note is in context"] -->|"taken up"| AT["<b>Attention</b><br/>agent acts on it"]
+  end
+
+  N --> AW
+  AT -->|"used"| F["<b>Follow-up</b><br/>the sub-mind reads what the agent did next"]
+  AW -.->|"passed over: ignored"| F
+  F --> R["<b>Record</b> of verdicts per sub-mind"]
+  R -->|"used 1 in 5 or more: persists"| M
+  R -.->|"used under 1 in 5: retires"| X(["Retired: stops waking"])
+```
+
 ## Vocabulary
 
 | Term | In the model | In subconscious |
