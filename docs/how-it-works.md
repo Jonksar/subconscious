@@ -34,8 +34,8 @@ The optional front matter starts on the first line and ends at the next `---` li
 up to 20 comma-separated literal terms of 2 to 40 characters each. Matching ignores case. `when` is
 the sub-mind's trigger, one sentence of up to 400 characters. Put the research instructions in the
 body. All sub-minds start at 50 main-agent tool calls between turns wakes by default, configurable
-with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. A plain Markdown file uses the default interval
-and has no trigger or words.
+with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Plain Markdown files also use learned intervals
+and have no trigger or words.
 
 With no valid files, four built-ins check for existing work, a mistaken premise, known failures and
 changed external facts. `subconscious agents init` writes all four as Markdown files and reports the

@@ -6,7 +6,7 @@ plain Codex thread instead of a Letta agent, memory lives in Hindsight, and sile
 
 | Project | What it does | How subconscious differs |
 |---|---|---|
-| [letta-ai/claude-subconscious](https://github.com/letta-ai/claude-subconscious) | A persistent Letta agent watches the transcript and whispers into later prompts | Per-prompt research with an explicit speak-or-stay-silent decision; no Letta account |
+| [letta-ai/claude-subconscious](https://github.com/letta-ai/claude-subconscious) | A persistent Letta agent watches the transcript and whispers into later prompts | Read-only sub-minds with an explicit speak-or-stay-silent decision; no Letta account |
 | [Letta sleep-time agents](https://docs.letta.com/guides/agents/architectures/sleeptime) and [Sleep-time Compute](https://arxiv.org/abs/2504.13171) | A background agent rewrites shared memory between turns | Researches the current request and does not rewrite memory |
 | [claude-mem](https://github.com/thedotmack/claude-mem) | Captures tool use, summarises it and injects it at session start | Nothing is injected unless it passes the bar; also searches the web |
 | [Hindsight](https://github.com/vectorize-io/hindsight) | Agent memory with retain, recall and reflect | It is the memory subconscious reads, not a researcher |

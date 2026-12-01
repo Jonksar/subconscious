@@ -13,7 +13,7 @@ set.
 subconscious eval evals/gate.jsonl
 ```
 
-The command runs every case through the researcher's real instructions and prints which cases it got wrong
+The command runs every case through the researcher's fixed decision bar and prints which cases it got wrong
 and the two error rates. Search, the memory server, Codex's own memories, the shell and your Codex hooks are
 switched off for these runs. Telling the model not to search was not enough: in early runs it recalled real
 memories and sent notes about them, and a Codex prompt hook that recalls memory did the same once the cases
