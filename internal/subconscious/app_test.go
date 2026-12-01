@@ -44,7 +44,7 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 		{name: "invalid", files: []string{"ReadMe.md", "under_score.md", "two.words.md",
 			strings.Repeat("a", 33) + ".md", "valid.txt", ".md", "empty.md", "dir.md/"}},
 		{name: "cap and sort by name", files: []string{"z.md", "research.md", "b.md", "a-2.md", "a.md", "c.md", "d.md", "e.md", "f.md"},
-			want: []string{"a", "a-2", "b", "c"}},
+			want: []string{"a", "a-2", "b", "c", "d", "e", "f", "research"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := testAgentsDir(t)
@@ -65,14 +65,14 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 					writeAgentFile(t, dir, file, "Read the project history.")
 				}
 			}
-			want := []string{"existing-work\tbuilt-in", "premise\tbuilt-in", "known-failure\tbuilt-in", "external-fact\tbuilt-in"}
+			want := []string{"existing-work\tbuilt-in\tprobation 0/20", "premise\tbuilt-in\tprobation 0/20", "known-failure\tbuilt-in\tprobation 0/20", "external-fact\tbuilt-in\tprobation 0/20"}
 			if len(tc.want) != 0 {
 				want = nil
 				for _, name := range tc.want {
-					want = append(want, name+"\t"+filepath.Join(dir, name+".md"))
+					want = append(want, name+"\t"+filepath.Join(dir, name+".md")+"\tprobation 0/20")
 				}
 			}
-			got := hookRun(t, app{}, []string{"agents"}, nil)
+			got := hookRun(t, app{state: t.TempDir()}, []string{"agents"}, nil)
 			if !slices.Equal(strings.Split(strings.TrimSuffix(got, "\n"), "\n"), want) {
 				t.Fatalf("agents = %q, want %q", got, want)
 			}
@@ -100,11 +100,11 @@ func TestAgentsInitUsesDefaultDirectoryAndRefusesOverwrite(t *testing.T) {
 			t.Fatalf("init did not report %s: %q", path, output)
 		}
 	}
-	want := "existing-work\t" + filepath.Join(dir, "existing-work.md") + "\n" +
-		"external-fact\t" + filepath.Join(dir, "external-fact.md") + "\n" +
-		"known-failure\t" + filepath.Join(dir, "known-failure.md") + "\n" +
-		"premise\t" + filepath.Join(dir, "premise.md") + "\n"
-	if got := hookRun(t, app{}, []string{"agents"}, nil); got != want {
+	want := "existing-work\t" + filepath.Join(dir, "existing-work.md") + "\tprobation 0/20\n" +
+		"external-fact\t" + filepath.Join(dir, "external-fact.md") + "\tprobation 0/20\n" +
+		"known-failure\t" + filepath.Join(dir, "known-failure.md") + "\tprobation 0/20\n" +
+		"premise\t" + filepath.Join(dir, "premise.md") + "\tprobation 0/20\n"
+	if got := hookRun(t, app{state: t.TempDir()}, []string{"agents"}, nil); got != want {
 		t.Fatalf("agents after init = %q, want %q", got, want)
 	}
 	const custom = "Read the changelog."
@@ -166,10 +166,10 @@ func TestAgentsFollowsOnlyRegularFileSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := hookRun(t, app{}, []string{"agents"}, nil); got != "history\t"+filepath.Join(dir, "history.md")+"\n" {
+	if got := hookRun(t, app{state: t.TempDir()}, []string{"agents"}, nil); got != "history\t"+filepath.Join(dir, "history.md")+"\tprobation 0/20\n" {
 		t.Fatalf("linked agents = %q", got)
 	}
-	agents, err := activeAgents()
+	agents, err := loadAgents(nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

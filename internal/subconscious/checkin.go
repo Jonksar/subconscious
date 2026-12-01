@@ -19,6 +19,23 @@ func (a app) showStats(out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	statuses := mindStatuses(rows)
+	minds, err := loadAgents(retiredAgents(statuses), true)
+	if err != nil {
+		return err
+	}
+	var active, probation, retired int
+	for _, mind := range minds {
+		status := statuses[mind.Name]
+		switch {
+		case status.isRetired():
+			retired++
+		case status.settled < probationVerdicts:
+			probation++
+		default:
+			active++
+		}
+	}
 	now := nowSeconds()
 	since := now - 7*86400
 	// Older events round to a tenth of a second and can round up.
@@ -103,12 +120,14 @@ func (a app) showStats(out io.Writer) error {
 		"Input tokens: %d total, %.1f per run (%.1f%% cached; %d measured runs)\n"+
 		"Delivery: %d tool, %d prompt\nExpired notes: %d\nReviews: %d used, %d ignored, %d unclear, %d not reviewed\n"+
 		"Wakes: %d prompt, %d word, %d turns\nDeclined: %d (%.1f%%)\n"+
-		"Verdicts by follow-up: %d used, %d ignored, %d unclear\nVerdicts by review: %d used, %d ignored, %d unclear\n",
+		"Verdicts by follow-up: %d used, %d ignored, %d unclear\nVerdicts by review: %d used, %d ignored, %d unclear\n"+
+		"Sub-minds: %d active, %d on probation, %d retired\n",
 		runs, len(delivered), rate, median, input, perRun, cachedShare, measured,
 		via["tool"], via["prompt"], expired, verdicts["used"], verdicts["ignored"], verdicts["unclear"], unreviewed,
 		wakes["prompt"], wakes["word"], wakes["turns"], declined, declinedShare,
 		judges["followup"]["used"], judges["followup"]["ignored"], judges["followup"]["unclear"],
-		judges["review"]["used"], judges["review"]["ignored"], judges["review"]["unclear"])
+		judges["review"]["used"], judges["review"]["ignored"], judges["review"]["unclear"],
+		active, probation, retired)
 	return err
 }
 
@@ -126,7 +145,15 @@ func (a app) reviewNotes(out io.Writer) error {
 	if err := lockExclusive(lock); err != nil {
 		return err
 	}
+	stateLock, err := a.lockState()
+	if err != nil {
+		return err
+	}
 	rows, err := a.readLedger()
+	if err == nil {
+		_, err = a.syncRetirements(rows)
+	}
+	stateLock.Close()
 	if err != nil {
 		return err
 	}
@@ -264,13 +291,24 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 	if start.Agent != "" {
 		agent = start.Agent
 	}
+	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
+		return err
+	}
 	row := map[string]any{"event": "reviewed", "job": start.Job, "agent": agent, "by": by,
-		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence}
+		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence,
+		"retirement_check": true}
 	wider := answer.Verdict == "ignored" && answer.Cause != "late"
 	if start.Stimulus == "turns" && (wider || answer.Verdict == "used") {
-		return a.ledgerInterval(row, agent, start.Job, wider)
+		err = a.ledgerInterval(row, agent, start.Job, wider)
+	} else {
+		err = a.ledger(row)
 	}
-	return a.ledger(row)
+	rows, readErr := a.readLedger()
+	if readErr != nil {
+		return errors.Join(err, readErr)
+	}
+	_, retirementErr := a.syncRetirements(rows)
+	return errors.Join(err, retirementErr)
 }
 
 func reviewExcerpt(path string, after float64) (string, int, error) {

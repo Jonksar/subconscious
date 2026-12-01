@@ -16,6 +16,31 @@ not in another, and sub-minds learn that difference from what was taken up where
 the evaluation strengthens or weakens whatever produced them. Repeated often enough, a deliberate response
 becomes automatic.
 
+![Sub-minds sit in the unconscious mind around the main agent. Those whose trigger fits are woken and exchange notes with the main agent's awareness, at whose centre is attention. Others stay asleep, and one whose notes went unused is retired.](mind-system.svg)
+
+## The loop, step by step
+
+```mermaid
+flowchart TB
+  S["<b>Stimulus</b><br/>user prompt · wake word in the work · every N tool calls"]
+  M["<b>Sub-minds</b> (unconscious, in parallel)<br/>existing-work · premise · known-failure · external-fact · your own"]
+  S --> M
+  M -.->|"trigger does not fit"| Q(["stays silent"])
+  M -->|"trigger fits: research"| N["Note"]
+
+  subgraph C["Main agent (conscious mind)"]
+    direction LR
+    AW["<b>Awareness</b><br/>note is in context"] -->|"taken up"| AT["<b>Attention</b><br/>agent acts on it"]
+  end
+
+  N --> AW
+  AT -->|"used"| F["<b>Follow-up</b><br/>the sub-mind reads what the agent did next"]
+  AW -.->|"passed over: ignored"| F
+  F --> R["<b>Record</b> of verdicts per sub-mind"]
+  R -->|"proves useful: persists"| M
+  R -.->|"not useful enough: retires"| X(["Retired: stops waking"])
+```
+
 ## Vocabulary
 
 | Term | In the model | In subconscious |
@@ -33,6 +58,7 @@ becomes automatic.
 | Record | What a sub-mind has learned about its own worth | Its wakes, declines, notes and verdicts, read on its next run |
 | Checking in | Looking on a rhythm instead of waiting to notice | The wake every N steps |
 | Interval | Content that is consistently passed over is presented less often | Each sub-mind's steps between unprompted wakes; widens when those wakes come to nothing, narrows when a note from one is used |
+| Retirement | Content that is consistently passed over stops being presented | A sub-mind that fails its [persistence check](how-it-works.md#persistence) stops waking until revived |
 | Reprogramming | Deliberate, repeated correction changes the automatic response | `subconscious tune`, which rewrites a sub-mind's file from its record |
 
 ## Where the tool follows the model
@@ -44,7 +70,8 @@ becomes automatic.
 - **Importance depends on the situation.** The record is shown overall and for the current working
   directory, so a kind of note that helps in one repository and not another is treated differently in each.
 - **Ignored content fades.** A sub-mind whose notes go unused sees that in its record and is told to lean
-  away from that kind of note.
+  away from that kind of note. Whole sub-minds fade too. A sub-mind that stays below the usage threshold
+  retires until revived.
 
 ## Where it cannot
 

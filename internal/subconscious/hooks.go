@@ -94,7 +94,7 @@ func researchPrompt(event hookEvent) (string, bool) {
 	return prompt, long
 }
 
-func (a app) runHook(name string, in io.Reader, out io.Writer) {
+func (a app) runHook(name string, in io.Reader, out, stderr io.Writer) {
 	data, err := io.ReadAll(in)
 	if err != nil {
 		return
@@ -107,7 +107,10 @@ func (a app) runHook(name string, in io.Reader, out io.Writer) {
 		(name == "tool" && (rawTruthy(event.AgentID) || rawTruthy(event.AgentType))) {
 		return
 	}
-	text := a.processHook(*event, name)
+	text, err := a.processHook(*event, name)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+	}
 	if name == "tool" {
 		if text != "" {
 			eventName := event.Name
@@ -125,10 +128,10 @@ func (a app) runHook(name string, in io.Reader, out io.Writer) {
 	}
 }
 
-func (a app) processHook(event hookEvent, via string) string {
+func (a app) processHook(event hookEvent, via string) (string, error) {
 	lock, err := a.lockState()
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	defer lock.Close()
 	session := safeSession(event.Session)
@@ -156,11 +159,11 @@ func (a app) processHook(event hookEvent, via string) string {
 	}
 	if stateErr == nil {
 		if tool || enabled {
-			a.start(event, tool, enabled, &state, live)
+			err = a.start(event, tool, enabled, &state, live)
 		}
 		_ = a.writeSession(session, state)
 	}
-	return text
+	return text, err
 }
 
 func rawTruthy(data json.RawMessage) bool {
@@ -186,13 +189,13 @@ func (a app) spawnDetached(command, runDir string) (int, error) {
 	return pid, nil
 }
 
-func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, live func() map[string]bool) {
+func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, live func() map[string]bool) error {
 	var prompt string
 	var long bool
 	if !tool {
 		prompt, long = researchPrompt(event)
 		if prompt == "" {
-			return
+			return nil
 		}
 	}
 	match := sync.OnceValue(func() string {
@@ -201,9 +204,13 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		}
 		return strings.ToLower(prompt)
 	})
-	agents, err := activeAgents()
+	retired, err := a.readRetired()
 	if err != nil {
-		return
+		return err
+	}
+	agents, err := loadAgents(retired, false)
+	if err != nil || len(agents) == 0 {
+		return nil
 	}
 	every := defaultInterval()
 	var learned intervals
@@ -270,6 +277,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			}
 		}
 	}
+	return nil
 }
 
 func agentLock(session, agent string) string {

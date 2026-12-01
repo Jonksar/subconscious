@@ -140,19 +140,31 @@ func parseAgentText(text string, requireFrontMatter bool) (agent, error) {
 	return parsed, nil
 }
 
-func activeAgents() ([]agent, error) {
+func loadAgents(retired map[string]bool, includeRetired bool) ([]agent, error) {
 	dir, err := agentsPath()
 	if err != nil {
 		return nil, err
 	}
-	var agents []agent
+	var active, retiredMinds []agent
+	hasValidFile := false
 	entries, _ := os.ReadDir(dir)
 	slices.SortFunc(entries, func(a, b os.DirEntry) int {
 		return strings.Compare(strings.TrimSuffix(a.Name(), ".md"), strings.TrimSuffix(b.Name(), ".md"))
 	})
 	for _, entry := range entries {
+		if !includeRetired && len(active) == 8 {
+			break
+		}
 		name, markdown := strings.CutSuffix(entry.Name(), ".md")
 		if !markdown || !validAgent.MatchString(name) {
+			continue
+		}
+		isRetired := retired[name]
+		if isRetired {
+			if !includeRetired && hasValidFile {
+				continue
+			}
+		} else if len(active) == 8 {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
@@ -168,15 +180,41 @@ func activeAgents() ([]agent, error) {
 			continue
 		}
 		parsed.Name, parsed.Source = name, path
-		agents = append(agents, parsed)
-		if len(agents) == 4 {
-			break
+		hasValidFile = true
+		if !isRetired {
+			active = append(active, parsed)
+		} else if includeRetired {
+			retiredMinds = append(retiredMinds, parsed)
 		}
 	}
-	if len(agents) == 0 {
-		return builtinAgents(), nil
+	if !hasValidFile {
+		for _, mind := range builtinAgents() {
+			if !retired[mind.Name] {
+				active = append(active, mind)
+			} else if includeRetired {
+				retiredMinds = append(retiredMinds, mind)
+			}
+		}
 	}
-	return agents, nil
+	return append(active, retiredMinds...), nil
+}
+
+func (a app) showAgents(out io.Writer) error {
+	rows, err := a.readLedger()
+	if err != nil {
+		return err
+	}
+	statuses := mindStatuses(rows)
+	minds, err := loadAgents(retiredAgents(statuses), true)
+	if err != nil {
+		return err
+	}
+	for _, mind := range minds {
+		if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", mind.Name, mind.Source, statuses[mind.Name]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func initAgents(out io.Writer) error {

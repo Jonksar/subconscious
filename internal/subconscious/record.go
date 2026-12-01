@@ -161,34 +161,38 @@ func (a app) showRecord(out io.Writer, name string) error {
 	if err != nil {
 		return err
 	}
-	agents, err := activeAgents()
+	statuses := mindStatuses(rows)
+	starting := defaultInterval()
+	if name != "" {
+		return printRecord(out, rows, name, learned.current(name, starting), starting, statuses[name])
+	}
+	agents, err := loadAgents(retiredAgents(statuses), true)
 	if err != nil {
 		return err
 	}
 	byName := map[string][]recordJob{}
-	starting := defaultInterval()
 	for _, agent := range agents {
 		byName[agent.Name] = nil
 	}
-	if name != "" {
-		return printRecord(out, rows, name, learned.current(name, starting), starting)
-	}
 	for _, j := range ledgerJobs(rows) {
-		byName[j.agent()] = append(byName[j.agent()], j)
+		name := j.agent()
+		if jobs, ok := byName[name]; ok || name != "research" {
+			byName[name] = append(jobs, j)
+		}
 	}
 	var text strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
-		fmt.Fprintf(&text, "%s: %s, interval %d steps\n", name, countRecord(byName[name]), learned.current(name, starting))
+		fmt.Fprintf(&text, "%s: %s, interval %d steps, %s\n", name, countRecord(byName[name]), learned.current(name, starting), statuses[name])
 	}
 	_, err = io.WriteString(out, text.String())
 	return err
 }
 
-func printRecord(out io.Writer, rows []ledgerRow, name string, current, starting int) error {
+func printRecord(out io.Writer, rows []ledgerRow, name string, current, starting int, status mindStatus) error {
 	jobs := agentRecordJobs(rows, name)
 	counts := countRecord(jobs)
 	var text strings.Builder
-	fmt.Fprintf(&text, "%s\ninterval %d steps (starting %d)\n%s\n", agentName(name), current, starting, counts)
+	fmt.Fprintf(&text, "%s, %s\ninterval %d steps (starting %d)\n%s\n", agentName(name), status, current, starting, counts)
 	byStimulus, byWord := map[string][]recordJob{}, map[string][]recordJob{}
 	for _, j := range jobs {
 		byStimulus[j.stimulus()] = append(byStimulus[j.stimulus()], j)

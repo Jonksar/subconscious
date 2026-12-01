@@ -240,6 +240,7 @@ type ledgerRow struct {
 	Prompt       string          `json:"prompt"`
 	Transcript   string          `json:"transcript"`
 	Verdict      string          `json:"verdict"`
+	RetireCheck  bool            `json:"retirement_check"`
 	InputTokens  *int64          `json:"input_tokens"`
 	CachedTokens int64           `json:"cached_input_tokens"`
 }

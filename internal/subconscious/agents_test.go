@@ -70,8 +70,8 @@ func TestActiveAgentsSkipsInvalidFrontMatter(t *testing.T) {
 	dir := testAgentsDir(t)
 	writeAgentFile(t, dir, "bad.md", "---\nwords: x\n---\nBody.")
 	writeAgentFile(t, dir, "good.md", "---\nwords: FLAKY, test\nwhen: A test fails.\n---\nRead the logs.")
-	agents, err := activeAgents()
+	agents, err := loadAgents(nil, false)
 	if err != nil || len(agents) != 1 || agents[0].Name != "good" || agents[0].Instructions != "Read the logs." || agents[0].When != "A test fails." || !slices.Equal(agents[0].Words, []string{"flaky", "test"}) {
-		t.Fatalf("activeAgents() = %#v, %v", agents, err)
+		t.Fatalf("loadAgents() = %#v, %v", agents, err)
 	}
 }

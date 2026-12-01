@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,12 +17,12 @@ type app struct {
 	tuneCommand   func(model, prompt string) ([]byte, error)
 }
 
-const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,off,on} ..."
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,off,on} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
 	args := os.Args[1:]
-	if len(args) > 0 && (args[0] == "eval" || args[0] == "agents") {
+	if len(args) > 0 && (args[0] == "eval" || (len(args) == 2 && args[0] == "agents" && args[1] == "init")) {
 		os.Exit((app{}).run(args, os.Stdin, os.Stdout, os.Stderr))
 	}
 	state, err := statePath()
@@ -41,7 +42,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 		switch args[0] {
 		case "hook":
 			if len(args) == 2 && (args[1] == "prompt" || args[1] == "tool") {
-				a.runHook(args[1], in, out)
+				a.runHook(args[1], in, out, stderr)
 			}
 			return 0
 		case "worker":
@@ -54,35 +55,16 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 		case "agents":
 			if len(args) == 1 {
-				agents, err := activeAgents()
-				if err != nil {
-					return reportError(stderr, err)
-				}
-				for _, agent := range agents {
-					fmt.Fprintf(out, "%s\t%s\n", agent.Name, agent.Source)
-				}
-				return 0
+				return reportError(stderr, a.showAgents(out))
 			}
 			if len(args) == 2 && args[1] == "init" {
 				return reportError(stderr, initAgents(out))
 			}
 		case "research":
 			if j, ok := researchArgs(args[1:]); ok {
-				agents, err := activeAgents()
+				selected, err := a.researchMind(j.Agent)
 				if err != nil {
 					return reportError(stderr, err)
-				}
-				selected := agents[0]
-				if j.Agent != "" {
-					found := false
-					for _, agent := range agents {
-						if agent.Name == j.Agent {
-							selected, found = agent, true
-						}
-					}
-					if !found {
-						return reportError(stderr, fmt.Errorf("unknown sub-mind %q", j.Agent))
-					}
 				}
 				j.Agent, j.Instructions, j.When = selected.Name, selected.Instructions, selected.When
 				j.Stimulus = "prompt"
@@ -122,6 +104,10 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			if len(args) == 2 || (len(args) == 3 && args[2] == "--apply") {
 				return reportError(stderr, a.tune(out, args[1], len(args) == 3))
 			}
+		case "revive":
+			if len(args) == 2 {
+				return reportError(stderr, a.revive(out, args[1]))
+			}
 		case "off", "on":
 			if len(args) == 1 {
 				return reportError(stderr, a.setDisabled(args[0] == "off"))
@@ -136,11 +122,43 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  review")
 			fmt.Fprintln(out, "  record [NAME]")
 			fmt.Fprintln(out, "  tune NAME [--apply]")
+			fmt.Fprintln(out, "  revive NAME")
 			return 0
 		}
 	}
 	fmt.Fprintln(stderr, usage)
 	return 2
+}
+
+func (a app) researchMind(name string) (agent, error) {
+	lock, err := a.lockState()
+	if err != nil {
+		return agent{}, err
+	}
+	defer lock.Close()
+	rows, err := a.readLedger()
+	if err != nil {
+		return agent{}, err
+	}
+	retired := retiredAgents(mindStatuses(rows))
+	minds, err := loadAgents(retired, name != "")
+	if err != nil {
+		return agent{}, err
+	}
+	if name == "" {
+		if len(minds) == 0 {
+			return agent{}, fmt.Errorf("no active sub-minds")
+		}
+		return minds[0], nil
+	}
+	index := slices.IndexFunc(minds, func(mind agent) bool { return mind.Name == name })
+	if index < 0 {
+		return agent{}, fmt.Errorf("unknown sub-mind %q", name)
+	}
+	if retired[name] {
+		return agent{}, retiredError(name)
+	}
+	return minds[index], nil
 }
 
 func reportError(stderr io.Writer, err error) int {
