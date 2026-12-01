@@ -1,23 +1,22 @@
 package subconscious
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
 
 type app struct {
-	state string
-	spawn func(string) (int, error)
+	state         string
+	spawn         func(string) (int, error)
+	spawnFollowup func(string) (int, error)
+	tuneCommand   func(model, prompt string) ([]byte, error)
 }
 
-const usage = "usage: subconscious {hook,worker,agents,research,eval,log,stats,review,off,on} ..."
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,off,on} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
@@ -34,7 +33,6 @@ func Main() {
 		os.Exit(1)
 	}
 	a := app{state: state}
-	a.spawn = a.spawnWorker
 	os.Exit(a.run(args, os.Stdin, os.Stdout, os.Stderr))
 }
 
@@ -50,6 +48,10 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			if len(args) == 2 {
 				return reportError(stderr, a.runWorker(args[1]))
 			}
+		case "followup":
+			if len(args) == 2 {
+				return reportError(stderr, a.runFollowup(args[1]))
+			}
 		case "agents":
 			if len(args) == 1 {
 				agents, err := activeAgents()
@@ -62,7 +64,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 				return 0
 			}
 			if len(args) == 2 && args[1] == "init" {
-				return reportError(stderr, initAgents())
+				return reportError(stderr, initAgents(out))
 			}
 		case "research":
 			if j, ok := researchArgs(args[1:]); ok {
@@ -79,10 +81,11 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 						}
 					}
 					if !found {
-						return reportError(stderr, fmt.Errorf("unknown agent %q", j.Agent))
+						return reportError(stderr, fmt.Errorf("unknown sub-mind %q", j.Agent))
 					}
 				}
-				j.Agent, j.Instructions = selected.Name, selected.Instructions
+				j.Agent, j.Instructions, j.When = selected.Name, selected.Instructions, selected.When
+				j.Stimulus = "prompt"
 				runs := filepath.Join(a.state, "runs")
 				if err := os.MkdirAll(runs, 0o755); err != nil {
 					return reportError(stderr, err)
@@ -91,7 +94,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 				if err != nil {
 					return reportError(stderr, err)
 				}
-				result := research(j, runDir)
+				result := a.research(j, runDir)
 				return reportError(stderr, printJSON(out, result, " "))
 			}
 		case "eval":
@@ -108,18 +111,31 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 				}
 				return reportError(stderr, a.showStats(out))
 			}
+		case "record":
+			if len(args) == 1 {
+				return reportError(stderr, a.showRecord(out, ""))
+			}
+			if len(args) == 2 && validAgent.MatchString(args[1]) {
+				return reportError(stderr, a.showRecord(out, args[1]))
+			}
+		case "tune":
+			if len(args) == 2 || (len(args) == 3 && args[2] == "--apply") {
+				return reportError(stderr, a.tune(out, args[1], len(args) == 3))
+			}
 		case "off", "on":
 			if len(args) == 1 {
 				return reportError(stderr, a.setDisabled(args[0] == "off"))
 			}
 		case "-h", "--help":
 			fmt.Fprintln(out, usage)
-			fmt.Fprintln(out, "A background Codex researcher for Claude Code sessions.")
+			fmt.Fprintln(out, "Run background research sub-minds for Claude Code sessions.")
 			fmt.Fprintln(out, "  agents [init]")
 			fmt.Fprintln(out, "  research TEXT [--agent NAME] [--cwd DIR]")
 			fmt.Fprintln(out, "  eval FILE")
 			fmt.Fprintln(out, "  stats")
 			fmt.Fprintln(out, "  review")
+			fmt.Fprintln(out, "  record [NAME]")
+			fmt.Fprintln(out, "  tune NAME [--apply]")
 			return 0
 		}
 	}
@@ -214,82 +230,4 @@ func cut(s string, n int) string {
 		n--
 	}
 	return s
-}
-
-var validAgent = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
-
-type agent struct {
-	Name         string
-	Instructions string
-	Source       string
-}
-
-func agentsPath() (string, error) {
-	home, err := os.UserHomeDir()
-	value := os.Getenv("SUBCONSCIOUS_AGENTS")
-	if value == "" {
-		if err != nil {
-			return "", err
-		}
-		value = filepath.Join(home, ".config", "subconscious", "agents")
-	}
-	if value == "~" || strings.HasPrefix(value, "~/") {
-		if err != nil {
-			return "", err
-		}
-		value = filepath.Join(home, strings.TrimPrefix(value[1:], "/"))
-	}
-	if !filepath.IsAbs(value) {
-		return "", errors.New("SUBCONSCIOUS_AGENTS must be an absolute path")
-	}
-	return filepath.Clean(value), nil
-}
-
-func activeAgents() ([]agent, error) {
-	dir, err := agentsPath()
-	if err != nil {
-		return nil, err
-	}
-	var agents []agent
-	entries, _ := os.ReadDir(dir)
-	slices.SortFunc(entries, func(a, b os.DirEntry) int {
-		return strings.Compare(strings.TrimSuffix(a.Name(), ".md"), strings.TrimSuffix(b.Name(), ".md"))
-	})
-	for _, entry := range entries {
-		name, markdown := strings.CutSuffix(entry.Name(), ".md")
-		if !markdown || !validAgent.MatchString(name) {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		instructions, err := os.ReadFile(path)
-		if err == nil && strings.TrimSpace(string(instructions)) != "" {
-			agents = append(agents, agent{name, string(instructions), path})
-			if len(agents) == 4 {
-				break
-			}
-		}
-	}
-	if len(agents) == 0 {
-		return []agent{{"research", taskWhere, "built-in"}}, nil
-	}
-	return agents, nil
-}
-
-func initAgents() error {
-	dir, err := agentsPath()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(filepath.Join(dir, "research.md"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	_, err = file.WriteString(taskWhere)
-	return errors.Join(err, file.Close())
 }
