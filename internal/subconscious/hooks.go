@@ -201,8 +201,12 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		}
 		return strings.ToLower(prompt)
 	})
-	agents, err := activeAgents()
+	retired, err := a.readRetired()
 	if err != nil {
+		return
+	}
+	agents, err := loadAgents(retired, false)
+	if err != nil || len(agents) == 0 {
 		return
 	}
 	every := defaultInterval()

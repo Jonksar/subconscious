@@ -32,6 +32,7 @@ func checkinRows(t *testing.T, path string, rows ...map[string]any) {
 }
 
 func TestStatsReportsWindowedOutcomesAndMeasuredUsage(t *testing.T) {
+	testAgentsDir(t)
 	a := app{state: t.TempDir()}
 	path := filepath.Join(a.state, "ledger.jsonl")
 	recent := float64(time.Now().Add(-24 * time.Hour).Unix())
@@ -67,7 +68,8 @@ func TestStatsReportsWindowedOutcomesAndMeasuredUsage(t *testing.T) {
 		"Input tokens: 400 total, 200.0 per run (50.0% cached; 2 measured runs)\n" +
 		"Delivery: 3 tool, 1 prompt\nExpired notes: 1\nReviews: 1 used, 1 ignored, 1 unclear, 1 not reviewed\n" +
 		"Wakes: 4 prompt, 1 word, 1 turns\nDeclined: 1 (20.0%)\n" +
-		"Verdicts by follow-up: 1 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 1 ignored, 1 unclear\n"
+		"Verdicts by follow-up: 1 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 1 ignored, 1 unclear\n" +
+		"Sub-minds: 0 active, 4 on probation, 0 retired\n"
 	if got := hookRun(t, a, []string{"stats"}, nil); got != want {
 		t.Fatalf("stats = %q, want %q", got, want)
 	}
@@ -90,6 +92,7 @@ func TestStatsCountsEventsInTheirOwnWindow(t *testing.T) {
 }
 
 func TestStatsAggregatesAgentsIncludingLegacyRows(t *testing.T) {
+	testAgentsDir(t)
 	a := app{state: t.TempDir()}
 	recent := float64(time.Now().Add(-time.Hour).Unix())
 	old := recent - 8*86400
@@ -105,7 +108,8 @@ func TestStatsAggregatesAgentsIncludingLegacyRows(t *testing.T) {
 		"Input tokens: 0 total, 0.0 per run (0.0% cached; 0 measured runs)\n" +
 		"Delivery: 1 tool, 1 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, 2 not reviewed\n" +
 		"Wakes: 2 prompt, 0 word, 0 turns\nDeclined: 0 (0.0%)\n" +
-		"Verdicts by follow-up: 0 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 0 ignored, 0 unclear\n"
+		"Verdicts by follow-up: 0 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 0 ignored, 0 unclear\n" +
+		"Sub-minds: 0 active, 4 on probation, 0 retired\n"
 	got := hookRun(t, a, []string{"stats"}, nil)
 	if got != want {
 		t.Fatalf("stats = %q, want %q", got, want)
@@ -113,6 +117,7 @@ func TestStatsAggregatesAgentsIncludingLegacyRows(t *testing.T) {
 }
 
 func TestStatsRatesOnlyRunsStartedInWindow(t *testing.T) {
+	testAgentsDir(t)
 	for _, tc := range []struct {
 		name            string
 		runs, delivered int
@@ -144,7 +149,8 @@ func TestStatsRatesOnlyRunsStartedInWindow(t *testing.T) {
 				"Input tokens: 0 total, 0.0 per run (0.0%% cached; 0 measured runs)\n"+
 				"Delivery: %d tool, 2 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, %d not reviewed\n"+
 				"Wakes: %d prompt, 0 word, 0 turns\nDeclined: 0 (0.0%%)\n"+
-				"Verdicts by follow-up: 0 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 0 ignored, 0 unclear\n",
+				"Verdicts by follow-up: 0 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 0 ignored, 0 unclear\n"+
+				"Sub-minds: 0 active, 4 on probation, 0 retired\n",
 				tc.runs, 2+tc.delivered, tc.rate, tc.delivered, 2+tc.delivered, tc.runs)
 			if got := hookRun(t, a, []string{"stats"}, nil); got != want {
 				t.Fatalf("stats = %q, want %q", got, want)

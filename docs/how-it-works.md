@@ -20,7 +20,8 @@ answer in `runs/<job>/` under the state directory for three days.
 
 Sub-mind files live in `~/.config/subconscious/agents` or the directory set by `SUBCONSCIOUS_AGENTS`.
 Use an absolute or `~/` path. Names use 1 to 32 lowercase letters, digits or hyphens followed by `.md`.
-subconscious loads up to four valid files in alphabetical order.
+You can write any number of files. subconscious loads up to eight non-retired valid files in
+alphabetical order.
 
 ```markdown
 ---
@@ -41,6 +42,33 @@ With no valid files, four built-ins check for existing work, a mistaken premise,
 changed external facts. `subconscious agents init` writes all four as Markdown files and reports the
 files it wrote. It leaves existing files in place. A file named `research.md` loads like any other
 sub-mind.
+
+### Persistence
+
+Each sub-mind starts on probation. Its status comes from the last 30 settled verdicts since its latest
+revival. `used` and `ignored` verdicts count as settled, except notes ignored as `late`. `unclear`
+verdicts do not count. Automatic follow-ups and manual review both count.
+
+- With fewer than 20 settled verdicts, the sub-mind stays on probation.
+- With at least 20 settled verdicts and at least 20% `used`, it persists.
+- With at least 20 settled verdicts and less than 20% `used`, it retires.
+- Revival resets the window and starts probation again.
+
+After each new verdict, subconscious checks the window under the state lock. It takes the verdicts in
+ledger row order. When a sub-mind retires, subconscious writes a `retired` ledger row with the name and
+the used and settled counts. It stays retired until a later `revived` row. Retirement stops prompt, word
+and turns wakes. It keeps the sub-mind's file, notes, record and interval. Pending follow-ups can still
+settle and update the window.
+
+The state directory caches retired names in `retired.json`, such as `{"NAME": true}`. Each retirement
+or revival rewrites the cache under the state lock. Hooks read this cache to check retirement.
+If the file is missing, hooks treat every sub-mind as eligible.
+
+`subconscious agents` lists each sub-mind's status, with retired sub-minds last. `subconscious record
+[NAME]` includes the status with the record. `subconscious tune NAME` can help rescue a sub-mind before
+retirement. Both `tune NAME` and `research --agent NAME` refuse retired sub-minds.
+`subconscious revive NAME` starts a new window for a configured, retired sub-mind. Lists show current
+sub-minds. Use `record NAME` to read the history of a sub-mind that only exists in the ledger.
 
 ## Which prompts are researched
 
@@ -81,7 +109,8 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
   the main agent did next. Both judges record a verdict and reason. A used verdict needs a quote from
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
 - `subconscious stats` shows run and note rates, time, tokens, wakes by stimulus, declines and verdicts
-  by judge.
+  by judge. Historical runs and verdicts still count in these totals. Its sub-mind line separately
+  counts active sub-minds that persist, sub-minds on probation and retired sub-minds.
 - `subconscious record [NAME]` shows each sub-mind's totals and current interval. A named record also
   shows the starting interval and a breakdown by stimulus, word and ignored cause, with recent
   verdicts. Research jobs see a short record from the first verdict, including verdicts for the
@@ -106,7 +135,7 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
 | `SUBCONSCIOUS` | | `off` disables research for that process |
-| `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, learned intervals, notes, run directories and tune backups |
+| `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, retirement cache, learned intervals, notes, run directories and tune backups |
 
 `subconscious research "TEXT"` defaults to the first active sub-mind and current directory. It also
 takes `--agent NAME` and `--cwd DIR`.

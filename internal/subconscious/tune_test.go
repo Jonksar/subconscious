@@ -122,8 +122,8 @@ func TestTuneIncludesLearnedInterval(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.tuneCommand = func(_, prompt string) ([]byte, error) {
-		if !strings.Contains(prompt, "interval 98 steps (starting 50)") {
-			t.Errorf("analysis lacks current and starting intervals")
+		if !strings.Contains(prompt, "cache, probation 10/20\ninterval 98 steps (starting 50)") {
+			t.Errorf("analysis lacks status or intervals")
 		}
 		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
 	}

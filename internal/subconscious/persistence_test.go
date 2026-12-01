@@ -1,0 +1,268 @@
+package subconscious
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func addVerdicts(t *testing.T, a app, name string, used, ignored int) {
+	t.Helper()
+	for i := range used + ignored {
+		verdict := "used"
+		if i >= used {
+			verdict = "ignored"
+		}
+		checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+			map[string]any{"event": "reviewed", "agent": name, "verdict": verdict, "by": "review"})
+	}
+}
+
+func expectRefusal(t *testing.T, a app, want string, args ...string) {
+	t.Helper()
+	var out, stderr bytes.Buffer
+	if code := a.run(args, nil, &out, &stderr); code != 1 || out.Len() != 0 ||
+		!strings.Contains(stderr.String(), want) || strings.Count(stderr.String(), "\n") != 1 {
+		t.Fatalf("%v exited %d, stdout %q, stderr %q, want one line containing %q", args, code, &out, &stderr, want)
+	}
+}
+
+func TestPersistenceWindowUsesLastThirtySettledRowsSinceRevival(t *testing.T) {
+	dir := testAgentsDir(t)
+	writeAgentFile(t, dir, "cache.md", tuneOriginal)
+	a := app{state: t.TempDir()}
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	addVerdicts(t, a, "cache", 0, 30)
+	checkinRows(t, ledger, map[string]any{"event": "revived", "agent": "cache"})
+	addVerdicts(t, a, "cache", 0, 30)
+	checkinRows(t, ledger, map[string]any{"event": "revived", "agent": "cache"})
+	addVerdicts(t, a, "cache", 6, 13)
+	checkinRows(t, ledger,
+		map[string]any{"event": "reviewed", "agent": "cache", "verdict": "ignored", "cause": "late"},
+		map[string]any{"event": "reviewed", "agent": "cache", "verdict": "unclear"},
+		map[string]any{"event": "reviewed", "agent": "other", "verdict": "ignored"},
+	)
+	if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tprobation 19/20\n") {
+		t.Fatalf("agents on probation = %q", got)
+	}
+	addVerdicts(t, a, "cache", 0, 11)
+	if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tpersists 6/30 used\n") {
+		t.Fatalf("agents with full window = %q", got)
+	}
+	addVerdicts(t, a, "cache", 1, 0)
+	if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tpersists 6/30 used\n") {
+		t.Fatalf("agents with rolling window = %q", got)
+	}
+}
+
+func TestRetirementAfterReview(t *testing.T) {
+	for _, tc := range []struct {
+		name, status         string
+		used, settled        int
+		viaFollowup, retired bool
+	}{
+		{"zero of nineteen", "probation 19/20", 0, 19, false, false},
+		{"three of twenty", "retired 3/20 used", 3, 20, false, true},
+		{"four of twenty", "persists 4/20 used", 4, 20, false, false},
+		{"four of twenty-one", "retired 4/21 used", 4, 21, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkinJudge(t, `{"verdict":"ignored","cause":"off-topic","reason":"not relevant"}`)
+			dir := testAgentsDir(t)
+			writeAgentFile(t, dir, "research.md", tuneOriginal)
+			a := app{state: t.TempDir()}
+			addVerdicts(t, a, "research", tc.used, tc.settled-tc.used-1)
+			at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+			checkinTranscript(t, transcript, at.Add(time.Second), "after", "Looked at other work.")
+			checkinDelivered(t, a, "first", at, transcript)
+			if tc.viaFollowup {
+				runDir := filepath.Join(a.state, "runs", "first")
+				checkinRows(t, filepath.Join(runDir, "followup.json"),
+					map[string]any{"job": "first", "agent": "research", "session": "session", "delivered": at.Unix()})
+				hookRun(t, a, []string{"followup", runDir}, nil)
+			} else {
+				hookRun(t, a, []string{"review"}, nil)
+			}
+			if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\t"+tc.status+"\n") {
+				t.Fatalf("agents after verdict = %q, want %q", got, tc.status)
+			}
+			rows := hookEvents(t, a.state, "retired")
+			if !tc.retired {
+				if len(rows) != 0 {
+					t.Fatalf("unexpected retirement: %v", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0]["agent"] != "research" || rows[0]["used"] != float64(tc.used) || rows[0]["settled"] != float64(tc.settled) {
+				t.Fatalf("retirement rows = %v", rows)
+			}
+			cache := filepath.Join(a.state, "retired.json")
+			if got := workerRead(t, cache); strings.TrimSpace(got) != `{"research":true}` {
+				t.Fatalf("retired cache = %q", got)
+			}
+			old := time.Unix(1000, 0)
+			if err := os.Chtimes(cache, old, old); err != nil {
+				t.Fatal(err)
+			}
+			checkinDelivered(t, a, "second", at, transcript)
+			hookRun(t, a, []string{"review"}, nil)
+			if rows := hookEvents(t, a.state, "retired"); len(rows) != 1 {
+				t.Fatalf("duplicate retirement: %v", rows)
+			}
+			if info, err := os.Stat(cache); err != nil || !info.ModTime().Equal(old) {
+				t.Fatalf("retired cache rewritten without a transition: %v, %v", info, err)
+			}
+			want := fmt.Sprintf("\tretired %d/%d used\n", tc.used, tc.settled+1)
+			if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, want) {
+				t.Fatalf("retired sub-mind's status after another verdict = %q, want %q", got, want)
+			}
+			if err := os.Remove(cache); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, a, []string{"review"}, nil)
+			if got := workerRead(t, cache); strings.TrimSpace(got) != `{"research":true}` {
+				t.Fatalf("recovered retirement cache = %q", got)
+			}
+			if rows := hookEvents(t, a.state, "retired"); len(rows) != 1 {
+				t.Fatalf("cache recovery wrote a retirement event: %v", rows)
+			}
+		})
+	}
+}
+
+func TestRetiredSubMindDoesNotWakeButStillFollowsUp(t *testing.T) {
+	h := newHookHarness(t)
+	dir, _ := agentsPath()
+	writeAgentFile(t, dir, "cache.md", tuneOriginal)
+	t.Setenv("SUBCONSCIOUS_EVERY", "25")
+	cache := filepath.Join(h.a.state, "retired.json")
+	if err := os.WriteFile(cache, []byte(`{"cache":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The cache alone must suppress wakes even with no ledger.
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("prompt"))
+	hookRun(t, h.a, []string{"hook", "prompt"}, map[string]any{"session_id": "short", "prompt": "cache"})
+	hookRun(t, h.a, []string{"hook", "tool"}, map[string]any{"session_id": "word", "tool_input": "cache"})
+	for range 25 {
+		hookRun(t, h.a, []string{"hook", "tool"}, map[string]any{"session_id": "tool"})
+	}
+	if got := hookEvents(t, h.a.state, "started"); len(got) != 0 {
+		t.Fatalf("retired sub-mind woke: %v", got)
+	}
+	h.a.spawnFollowup = func(string) (int, error) { return os.Getpid(), nil }
+	if err := os.Mkdir(filepath.Join(h.a.state, "followups"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.a.state, "followups", "tool.json"),
+		[]byte(`[{"job":"delivered","agent":"cache","turns_left":1}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"hook", "tool"}, map[string]any{"session_id": "tool"})
+	if _, err := os.Stat(filepath.Join(h.a.state, "runs", "delivered", "followup.json")); err != nil {
+		t.Fatalf("retired sub-mind's pending follow-up did not start: %v", err)
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
+		map[string]any{"event": "retired", "agent": "cache", "used": 0, "settled": 20})
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("missing-cache"))
+	if got := hookEvents(t, h.a.state, "started"); len(got) != 1 || got[0]["agent"] != "cache" {
+		t.Fatalf("hook with missing cache started %v", got)
+	}
+}
+
+func TestReviveRepairsCacheOnRetryWithoutAnotherEvent(t *testing.T) {
+	dir := testAgentsDir(t)
+	writeAgentFile(t, dir, "cache.md", tuneOriginal)
+	a := app{state: t.TempDir()}
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"event": "retired", "agent": "cache", "used": 3, "settled": 20})
+	cache := filepath.Join(a.state, "retired.json")
+	if err := os.Mkdir(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	expectRefusal(t, a, "retired.json", "revive", "cache")
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cache, []byte(`{"cache":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expectRefusal(t, a, "not retired", "revive", "cache")
+	if got := workerRead(t, cache); strings.TrimSpace(got) != "{}" {
+		t.Fatalf("repaired retirement cache = %q", got)
+	}
+	if rows := hookEvents(t, a.state, "revived"); len(rows) != 1 {
+		t.Fatalf("revived rows = %v", rows)
+	}
+}
+
+func TestReviveAndStatusCommands(t *testing.T) {
+	dir := testAgentsDir(t)
+	for _, name := range []string{"aa", "bb", "cc"} {
+		writeAgentFile(t, dir, name+".md", tuneOriginal)
+	}
+	a := app{state: t.TempDir()}
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", "/usr/bin/false")
+	addVerdicts(t, a, "aa", 3, 17)
+	addVerdicts(t, a, "cc", 4, 16)
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"event": "retired", "agent": "aa", "used": 3, "settled": 20},
+		map[string]any{"event": "retired", "agent": "research", "used": 0, "settled": 20})
+	cache := filepath.Join(a.state, "retired.json")
+	if err := os.WriteFile(cache, []byte(`{"aa":true,"research":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("bb\t%s/bb.md\tprobation 0/20\ncc\t%s/cc.md\tpersists 4/20 used\naa\t%s/aa.md\tretired 3/20 used\n", dir, dir, dir)
+	if got := hookRun(t, a, []string{"agents"}, nil); got != want {
+		t.Fatalf("agents = %q, want %q", got, want)
+	}
+	if got := hookRun(t, a, []string{"record"}, nil); !strings.Contains(got, ", retired 3/20 used\n") || strings.Contains(got, "research:") {
+		t.Fatalf("record = %q", got)
+	}
+	if got := hookRun(t, a, []string{"record", "aa"}, nil); !strings.HasPrefix(got, "aa, retired 3/20 used\n") {
+		t.Fatalf("record aa = %q", got)
+	}
+	if got := hookRun(t, a, []string{"stats"}, nil); !strings.Contains(got, "Sub-minds: 1 active, 1 on probation, 1 retired\n") {
+		t.Fatalf("stats = %q", got)
+	}
+	expectRefusal(t, a, "retired", "research", "Investigate the cache.", "--agent", "aa")
+	expectRefusal(t, a, "subconscious revive", "tune", "aa")
+	expectRefusal(t, a, "not retired", "revive", "bb")
+	expectRefusal(t, a, "unknown sub-mind", "revive", "research")
+	expectRefusal(t, a, "unknown sub-mind", "revive", "missing")
+	if got := hookRun(t, a, []string{"revive", "aa"}, nil); got != "aa, probation 0/20\n" {
+		t.Fatalf("revive aa = %q", got)
+	}
+	expectRefusal(t, a, "not retired", "revive", "aa")
+	if rows := hookEvents(t, a.state, "revived"); len(rows) != 1 || rows[0]["agent"] != "aa" {
+		t.Fatalf("revived rows = %v", rows)
+	}
+	if got := workerRead(t, cache); strings.TrimSpace(got) != `{"research":true}` {
+		t.Fatalf("revived cache = %q", got)
+	}
+	if got := hookRun(t, a, []string{"record", "aa"}, nil); !strings.HasPrefix(got, "aa, probation 0/20\n") {
+		t.Fatalf("revived record = %q", got)
+	}
+}
+
+func TestRetiredFilesDoNotTakeAnActiveSlot(t *testing.T) {
+	dir := testAgentsDir(t)
+	a := app{state: t.TempDir()}
+	for i := range 10 {
+		writeAgentFile(t, dir, fmt.Sprintf("mind-%d.md", i), "Read the project history.")
+	}
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"event": "retired", "agent": "mind-0", "used": 0, "settled": 20})
+	got := hookRun(t, a, []string{"agents"}, nil)
+	if strings.Count(got, "\tprobation 0/20\n") != 8 || !strings.Contains(got, "mind-8\t") ||
+		strings.Contains(got, "mind-9\t") || !strings.Contains(got, "\nmind-0\t") {
+		t.Fatalf("agents with eight active files = %q", got)
+	}
+}

@@ -35,6 +35,14 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if !validAgent.MatchString(name) {
 		return fmt.Errorf("invalid sub-mind name %q", name)
 	}
+	rows, err := a.readLedger()
+	if err != nil {
+		return err
+	}
+	status := mindStatuses(rows)[name]
+	if status.retired {
+		return retiredError(name)
+	}
 	dir, err := agentsPath()
 	if err != nil {
 		return err
@@ -63,10 +71,6 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if err != nil {
 		return err
 	}
-	rows, err := a.readLedger()
-	if err != nil {
-		return err
-	}
 	jobs := agentRecordJobs(rows, name)
 	judged := 0
 	for _, j := range jobs {
@@ -85,7 +89,7 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	var prompt bytes.Buffer
 	prompt.WriteString(tuneInstructions)
 	fmt.Fprintf(&prompt, "\n## Current file\n%s\n## Record\n", original)
-	if err := printRecord(&prompt, rows, name, learned.current(name, starting), starting); err != nil {
+	if err := printRecord(&prompt, rows, name, learned.current(name, starting), starting, status); err != nil {
 		return err
 	}
 	a.tuneEvidence(&prompt, jobs)
@@ -120,6 +124,13 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 		return err
 	}
 	defer lock.Close()
+	rows, err = a.readLedger()
+	if err != nil {
+		return err
+	}
+	if mindStatuses(rows)[name].retired {
+		return retiredError(name)
+	}
 	currentTarget, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err

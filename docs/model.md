@@ -33,6 +33,7 @@ becomes automatic.
 | Record | What a sub-mind has learned about its own worth | Its wakes, declines, notes and verdicts, read on its next run |
 | Checking in | Looking on a rhythm instead of waiting to notice | The wake every N steps |
 | Interval | Content that is consistently passed over is presented less often | Each sub-mind's steps between unprompted wakes; widens when those wakes come to nothing, narrows when a note from one is used |
+| Retirement | Content that is consistently passed over stops being presented | A sub-mind whose notes are used less than one time in five over its last 20 to 30 settled verdicts stops waking until revived |
 | Reprogramming | Deliberate, repeated correction changes the automatic response | `subconscious tune`, which rewrites a sub-mind's file from its record |
 
 ## Where the tool follows the model
@@ -44,7 +45,8 @@ becomes automatic.
 - **Importance depends on the situation.** The record is shown overall and for the current working
   directory, so a kind of note that helps in one repository and not another is treated differently in each.
 - **Ignored content fades.** A sub-mind whose notes go unused sees that in its record and is told to lean
-  away from that kind of note.
+  away from that kind of note. Whole sub-minds fade too. A sub-mind that stays below the usage threshold
+  retires until revived.
 
 ## Where it cannot
 

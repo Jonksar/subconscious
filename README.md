@@ -17,6 +17,11 @@ a stretch of tool calls can wake one. Sub-minds search your project, the web and
 [Hindsight memory](https://github.com/vectorize-io/hindsight). They send a short note only when a
 finding could change what the main agent does.
 
+**Only useful sub-minds persist.** Write as many as you like. Each starts on probation, and after each of
+its notes it checks whether the main agent acted on it. Once 20 notes are judged, a sub-mind whose notes
+were used less than one time in five retires itself and stops waking. The ones that stay are the ones that
+change what the agent does.
+
 ![Two terminal sessions side by side. Without subconscious the agent adds a Redis cache and commits it. With subconscious the agent also reports that the team rejected Redis earlier and says to check before opening a pull request.](docs/demo.gif)
 
 The clip replays two real sessions, sped up: the same model, repository and prompts, with and without
@@ -68,7 +73,7 @@ to `~/.claude/settings.json`:
 }
 ```
 
-## Sub-minds
+## Sub-minds and how they persist
 
 Each sub-mind is a Markdown file in `~/.config/subconscious/agents`. The trigger says when to research.
 Words can wake the sub-mind during work or on a short prompt. The body says what to research.
@@ -81,15 +86,34 @@ when: The request depends on the current behaviour of an external API.
 Check the API version in the project and read the current official documentation.
 ```
 
+A sub-mind has to keep earning its place:
+
+| Status | When | What it does |
+|---|---|---|
+| Probation | Fewer than 20 settled verdicts | Runs normally |
+| Persists | 20 or more settled verdicts, at least 20% used | Runs normally |
+| Retired | 20 or more settled verdicts, under 20% used | Stops waking; its file and record stay |
+
+- **Verdicts come from the sub-mind itself.** Ten main-agent tool calls after a note is delivered, the
+  sub-mind reads what the agent did next and records `used`, `ignored` or `unclear`. `subconscious review`
+  adds verdicts too.
+- **Only fair verdicts count.** A settled verdict is `used`, or `ignored` for a reason other than arriving
+  `late`. `unclear` and `late` say nothing about whether the research was worth doing, so they are left out.
+- **Recent work decides.** The rate is taken over the last 30 settled verdicts.
+- **A struggling sub-mind can be rescued.** `subconscious tune NAME` rewrites its trigger and instructions
+  from its record before it retires.
+- **A retired one can return.** `subconscious revive NAME` puts it back on probation with a fresh window.
+
 With no valid files, four built-in sub-minds run. `subconscious agents init` writes them for you to edit.
-Up to four files load. Plain Markdown files still work. Notes carry the sub-mind's name, and the
-follow-up checks whether the main agent used the note. [How it works](docs/how-it-works.md#sub-minds)
+You can write any number of files. Up to eight non-retired files load, and up to four jobs run in parallel
+by default. Plain Markdown files still work. Notes carry the sub-mind's name, and the follow-up checks
+whether the main agent used the note. [How it works](docs/how-it-works.md#sub-minds)
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `subconscious agents [init]` | List active sub-minds or write the four built-in files |
+| `subconscious agents [init]` | List sub-minds with probation, persists or retired status, or write the four built-in files |
 | `subconscious log [-n N]` | Show recent jobs and their outcomes |
 | `subconscious research "TEXT"` | Run a sub-mind in the foreground and print its outcome |
 | `subconscious off` / `on` | Stop or resume starting research |
@@ -97,6 +121,7 @@ follow-up checks whether the main agent used the note. [How it works](docs/how-i
 | `subconscious review` | Judge recent notes against what the main agent did next |
 | `subconscious record [NAME]` | Show the ledger record for one or all sub-minds |
 | `subconscious tune NAME [--apply]` | Propose edits to a sub-mind file and optionally apply them |
+| `subconscious revive NAME` | Reset a sub-mind's window and start probation again |
 | `subconscious eval FILE` | Run an eval set against the decision bar |
 
 Settings and limits are in [How it works](docs/how-it-works.md#settings).

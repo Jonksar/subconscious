@@ -33,7 +33,7 @@ func TestRecordJoinsOutcomesAndKeepsHistoricalAgents(t *testing.T) {
 	if err := a.showRecord(&out, "history"); err != nil {
 		t.Fatal(err)
 	}
-	want := "history\ninterval 50 steps (starting 50)\n" +
+	want := "history, probation 0/20\ninterval 50 steps (starting 50)\n" +
 		"wakes 2, declines 1, notes 1, delivered 1, used 0, ignored 1, unclear 0\n" +
 		"stimulus prompt: wakes 1, declines 0, notes 1, delivered 1, used 0, ignored 1, unclear 0\n" +
 		"stimulus word: wakes 1, declines 1, notes 0, delivered 0, used 0, ignored 0, unclear 0\n" +
@@ -48,10 +48,9 @@ func TestRecordJoinsOutcomesAndKeepsHistoricalAgents(t *testing.T) {
 	if err := a.showRecord(&out, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"active: wakes 0, declines 0, notes 0, delivered 0, used 0, ignored 0, unclear 0, interval 50 steps\n", "history: wakes 2, declines 1, notes 1, delivered 1, used 0, ignored 1, unclear 0, interval 50 steps\n", "research: wakes 1, declines 0, notes 1, delivered 0, used 0, ignored 0, unclear 0, interval 50 steps\n"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("record summary %q lacks %q", &out, want)
-		}
+	want = "active: wakes 0, declines 0, notes 0, delivered 0, used 0, ignored 0, unclear 0, interval 50 steps, probation 0/20\n"
+	if out.String() != want {
+		t.Fatalf("record summary = %q, want %q", &out, want)
 	}
 }
 
@@ -65,7 +64,7 @@ func TestRecordShowsLearnedAndStartingInterval(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, want string }{
 		{"cache", "interval 98 steps (starting 50)"},
-		{"", "interval 98 steps\n"},
+		{"", "interval 98 steps, probation 0/20\n"},
 	} {
 		var out bytes.Buffer
 		if err := a.showRecord(&out, tc.name); err != nil || !strings.Contains(out.String(), tc.want) {
