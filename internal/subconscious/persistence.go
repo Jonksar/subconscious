@@ -1,9 +1,11 @@
 package subconscious
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 )
@@ -12,6 +14,7 @@ const (
 	probationVerdicts = 20
 	verdictWindow     = 30
 	retiredFile       = "retired.json"
+	retiredReadyFile  = ".retired-cache-ready"
 )
 
 type mindStatus struct {
@@ -70,26 +73,61 @@ func retiredAgents(statuses map[string]mindStatus) map[string]bool {
 }
 
 func (a app) readRetired() (map[string]bool, error) {
+	marker := filepath.Join(a.state, retiredReadyFile)
+	var ready bool
+	err := readJSON(marker, &ready)
+	required := err == nil
+	if required && !ready {
+		return nil, fmt.Errorf("%s: retirement cache publication is incomplete; run subconscious review", marker)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s: %w; run subconscious review", marker, err)
+	}
 	var retired map[string]bool
-	err := readJSONOptional(filepath.Join(a.state, retiredFile), &retired)
-	return retired, err
+	path := filepath.Join(a.state, retiredFile)
+	err = readJSON(path, &retired)
+	if !required && errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w; run subconscious review", path, err)
+	}
+	if retired == nil {
+		return nil, fmt.Errorf("%s: expected retired names; run subconscious review", path)
+	}
+	return retired, nil
 }
 
-// Repair a cache whose replacement failed after the ledger append.
 // The caller holds the state lock.
 func (a app) syncRetired(retired map[string]bool) error {
-	if cached, err := a.readRetired(); err == nil && maps.Equal(cached, retired) {
-		return nil
+	if cached, err := a.readRetired(); err == nil && cached != nil && maps.Equal(cached, retired) {
+		if _, err := os.Stat(filepath.Join(a.state, retiredReadyFile)); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), true)
 	}
-	return writeJSONAtomic(filepath.Join(a.state, retiredFile), retired)
+	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
+		return err
+	}
+	return a.publishRetired(retired)
+}
+
+func (a app) publishRetired(retired map[string]bool) error {
+	if err := writeJSONAtomic(filepath.Join(a.state, retiredFile), retired); err != nil {
+		return err
+	}
+	return writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), true)
 }
 
 // The caller holds the state lock through the ledger append and cache replacement.
 func (a app) changeRetirement(row map[string]any, retired map[string]bool) error {
+	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
+		return err
+	}
 	if err := a.ledger(row); err != nil {
 		return err
 	}
-	return writeJSONAtomic(filepath.Join(a.state, retiredFile), retired)
+	return a.publishRetired(retired)
 }
 
 func (a app) retireIfNeeded(name string) error {

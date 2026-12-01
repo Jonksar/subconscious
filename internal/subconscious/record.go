@@ -176,7 +176,7 @@ func (a app) showRecord(out io.Writer, name string) error {
 	}
 	for _, j := range ledgerJobs(rows) {
 		name := j.agent()
-		if jobs, ok := byName[name]; ok {
+		if jobs, ok := byName[name]; ok || name != "research" {
 			byName[name] = append(jobs, j)
 		}
 	}

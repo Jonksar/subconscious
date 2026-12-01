@@ -42,7 +42,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 		switch args[0] {
 		case "hook":
 			if len(args) == 2 && (args[1] == "prompt" || args[1] == "tool") {
-				a.runHook(args[1], in, out)
+				a.runHook(args[1], in, out, stderr)
 			}
 			return 0
 		case "worker":

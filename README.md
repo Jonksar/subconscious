@@ -2,13 +2,19 @@
 
 ![subconscious. Research in the background. Speaks only when it matters. A developer works at a laptop above ground while a researcher reads in a library below, and an orange thread carries one note back up to the laptop.](docs/banner.jpg)
 
-[How it works](docs/how-it-works.md) • [The model behind it](docs/model.md) • [Evals](evals/README.md) • [Contributing](CONTRIBUTING.md)
+[How it works](docs/how-it-works.md) • [The model behind it](docs/model.md) • [Results](#results) • [Evals](evals/README.md) • [Prior art](docs/prior-art.md) • [Contributing](CONTRIBUTING.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 </div>
 
 ---
+
+## Only sub-minds that prove useful keep running
+
+subconscious runs read-only research sub-minds beside Claude Code. After at least 20 settled verdicts, a
+sub-mind retires if fewer than 20% of its last 30 settled verdicts since revival are used. Unclear and late
+verdicts do not count.
 
 ## The problem
 
@@ -41,7 +47,11 @@ Notes that changed the work in real use:
 
 ![Two terminal sessions side by side. Without subconscious the agent adds a Redis cache and commits it. With subconscious the agent also reports that the team rejected Redis earlier and says to check before opening a pull request.](docs/demo.gif)
 
-## Only sub-minds that prove useful keep running
+The clip replays two real sessions, sped up: the same model, repository and prompts, with and without
+subconscious. The memory is a demo bank holding four made-up team facts.
+[How the clip was made](docs/demo/README.md).
+
+## Sub-minds
 
 ![The main agent's steps run through the centre. Sub-minds whose trigger fits the current step are woken and send a note in; the rest stay asleep, and retired ones sit at the edge.](docs/mind-system.svg)
 
@@ -57,9 +67,8 @@ Check the API version in the project and read the current official documentation
 ```
 
 After sending a note, the sub-mind watches the agent's next ten tool calls and records whether the note
-changed what the agent did. Once 20 of its notes are judged, a sub-mind with fewer than 20% used retires
-itself and stops waking; `subconscious revive NAME` brings it back. Write as many as you like: the ones that
-stay are the ones that change the work.
+changed what the agent did. `subconscious revive NAME` brings a retired sub-mind back. Write as many as you
+like: the ones that stay are the ones that change the work.
 
 Four sub-minds are built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Once you add a
 file of your own, only files run; `subconscious agents init` writes the four built-ins as files so you keep
@@ -93,18 +102,39 @@ to `~/.claude/settings.json`:
 | Command | What it does |
 |---|---|
 | `subconscious agents [init]` | List sub-minds and their status, or write the built-ins to edit |
+| `subconscious log [-n N]` | Show recent jobs and their outcomes |
+| `subconscious research "TEXT"` | Run a sub-mind in the foreground and print its outcome |
 | `subconscious stats` | Runs, notes, cost and verdicts for the last seven days |
+| `subconscious review` | Judge recent notes against what the main agent did next |
+| `subconscious record [NAME]` | Show the ledger record for one or all sub-minds |
 | `subconscious tune NAME [--apply]` | Rewrite a struggling sub-mind from its record |
+| `subconscious revive NAME` | Bring a retired sub-mind back |
+| `subconscious eval FILE` | Run an eval set against the decision bar |
 | `subconscious off` / `on` | Stop or resume research |
 
 Every command and setting is in [How it works](docs/how-it-works.md).
 
 ## Results
 
-On the author's machine to 2026-12-01, a model reading what the agent did next judged 146 notes: 52 changed
-the work (about one in three), and that judge leans towards "used". 42% of research runs sent a note at
-all. A run takes about 30 seconds in the background and about 114,000 input tokens, 70% cached, on the Codex
-plan. The speak-or-stay-silent eval scores 23 of 24. [Evals](evals/README.md)
+It helps when the answer is in your own history, and does little for facts the model already knows.
+
+| Measure | Result | Reproduce |
+|---|---|---|
+| Speak-or-stay-silent decision, 24 cases | 23 correct; 1 false alarm in 14 silent cases; 0 misses in 10 note cases | `subconscious eval evals/gate.jsonl` |
+| Notes judged used | 13 of 40 reviewed (33%); 23 ignored, 4 unclear | `subconscious review`, then `subconscious stats` |
+| Runs that sent a note | 43 of 74 runs (58%) | `subconscious stats` |
+| Cost per run | about 99,000 input tokens, 63% cached; median 32 s | `subconscious stats` |
+
+- **Self-reported.** Author's machine, week to 2026-11-27, `gpt-6-luna`. Evals used medium effort;
+  usage includes early low-effort runs. Not independently reproduced.
+- **Measured before sub-minds could read project files.** The usage figures are from the single built-in
+  sub-mind without project access. They have not been re-measured since.
+- **The judge is a model.** `review` decides used or ignored from what the agent did next, and it errs
+  towards "used".
+- **Where it showed no gain.** On a request built on a retired public API, Claude Sonnet and Haiku both got
+  it right without subconscious.
+
+The eval set, its fields and the public benchmarks we considered are in [`evals/README.md`](evals/README.md).
 
 ## Before you leave it on
 

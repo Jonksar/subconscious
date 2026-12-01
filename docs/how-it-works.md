@@ -61,14 +61,18 @@ and turns wakes. It keeps the sub-mind's file, notes, record and interval. Pendi
 settle and update the window.
 
 The state directory caches retired names in `retired.json`, such as `{"NAME": true}`. Each retirement
-or revival rewrites the cache under the state lock. Hooks read this cache to check retirement.
-If the file is missing, hooks treat every sub-mind as eligible.
+or revival marks `.retired-cache-ready` false before appending the ledger event, then replaces the
+cache and marks it true under the state lock. Hooks read only the cache and its readiness marker.
+An incomplete publication, a missing marked cache or corrupt cache stops new wakes and reports an
+error on stderr. Run `subconscious review` to rebuild it from the ledger. An older state directory
+without the marker or cache keeps every sub-mind eligible until its first review or transition.
 
 `subconscious agents` lists each sub-mind's status, with retired sub-minds last. `subconscious record
 [NAME]` includes the status with the record. `subconscious tune NAME` can help rescue a sub-mind before
 retirement. Both `tune NAME` and `research --agent NAME` refuse retired sub-minds.
-`subconscious revive NAME` starts a new window for a configured, retired sub-mind. Lists show current
-sub-minds. Use `record NAME` to read the history of a sub-mind that only exists in the ledger.
+`subconscious revive NAME` starts a new window for a configured, retired sub-mind. `agents` lists current
+sub-minds. `record` also includes historical sub-minds, except the old default `research` unless it is
+configured. Use `record NAME` to read any sub-mind's history.
 
 ## Which prompts are researched
 

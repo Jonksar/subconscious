@@ -213,6 +213,20 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 			if tc.retiredFails && !strings.Contains(stderr.String(), "retired.json") {
 				t.Fatalf("retirement cache error lost: %q", &stderr)
 			}
+			if tc.retiredFails {
+				a.spawn = func(string) (int, error) {
+					t.Fatal("retired sub-mind woke after cache publication failed")
+					return 0, nil
+				}
+				hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("failed-publication"))
+				if err := os.Remove(filepath.Join(a.state, "retired.json")); err != nil {
+					t.Fatal(err)
+				}
+				hookRun(t, a, []string{"review"}, nil)
+				if got := workerRead(t, filepath.Join(a.state, "retired.json")); strings.TrimSpace(got) != `{"research":true}` {
+					t.Fatalf("repaired failed publication = %q", got)
+				}
+			}
 			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != wantSettled {
 				t.Fatalf("durable verdicts = %v, want %d", rows, wantSettled)
 			}
@@ -264,14 +278,136 @@ func TestRetiredSubMindDoesNotWakeButStillFollowsUp(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(h.a.state, "runs", "delivered", "followup.json")); err != nil {
 		t.Fatalf("retired sub-mind's pending follow-up did not start: %v", err)
 	}
+	checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
+		map[string]any{"event": "retired", "agent": "cache", "used": 0, "settled": 20})
+	hookRun(t, h.a, []string{"review"}, nil)
 	if err := os.Remove(cache); err != nil {
 		t.Fatal(err)
 	}
-	checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
-		map[string]any{"event": "retired", "agent": "cache", "used": 0, "settled": 20})
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("missing-cache"))
-	if got := hookEvents(t, h.a.state, "started"); len(got) != 1 || got[0]["agent"] != "cache" {
+	if got := hookEvents(t, h.a.state, "started"); len(got) != 0 {
 		t.Fatalf("hook with missing cache started %v", got)
+	}
+}
+
+func TestRetirementCacheFaultsBlockWakesUntilReview(t *testing.T) {
+	for _, tc := range []struct {
+		name, cache, marker string
+		revived             bool
+	}{
+		{"interrupted retirement", `{}`, `false`, false},
+		{"interrupted revival", `{"cache":true}`, `false`, true},
+		{"missing cache", "", `true`, false},
+		{"corrupt cache", `{`, `true`, false},
+		{"null cache", `null`, `true`, false},
+		{"corrupt marker", `{"cache":true}`, `{`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHookHarness(t)
+			dir, _ := agentsPath()
+			writeAgentFile(t, dir, "cache.md", tuneOriginal)
+			t.Setenv("SUBCONSCIOUS_EVERY", "25")
+			checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
+				map[string]any{"event": "retired", "agent": "cache", "used": 0, "settled": 20})
+			hookRun(t, h.a, []string{"review"}, nil)
+			if tc.revived {
+				hookRun(t, h.a, []string{"revive", "cache"}, nil)
+			}
+			cache := filepath.Join(h.a.state, "retired.json")
+			if tc.cache == "" {
+				if err := os.Remove(cache); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(cache, []byte(tc.cache), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(h.a.state, ".retired-cache-ready"), []byte(tc.marker), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, stimulus := range []struct {
+				via, event string
+				repeat     int
+			}{
+				{"prompt", fmt.Sprintf(`{"session_id":"prompt","prompt":%q}`, hookPrompt), 1},
+				{"prompt", `{"session_id":"short","prompt":"cache"}`, 1},
+				{"tool", `{"session_id":"word","tool_input":"cache"}`, 1},
+				{"tool", `{"session_id":"turns"}`, 25},
+			} {
+				for range stimulus.repeat {
+					var out, stderr bytes.Buffer
+					code := h.a.run([]string{"hook", stimulus.via}, strings.NewReader(stimulus.event), &out, &stderr)
+					if code != 0 || out.Len() != 0 || !strings.Contains(stderr.String(), "subconscious review") || strings.Count(stderr.String(), "\n") != 1 {
+						t.Fatalf("faulted %s hook exited %d, stdout %q, stderr %q", stimulus.via, code, &out, &stderr)
+					}
+				}
+			}
+			if len(h.calls) != 0 {
+				t.Fatalf("faulted cache started %v", h.calls)
+			}
+			hookRun(t, h.a, []string{"review"}, nil)
+			hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("repaired"))
+			wantStarted := 0
+			if tc.revived {
+				wantStarted = 1
+			}
+			if len(h.calls) != wantStarted || len(hookEvents(t, h.a.state, "retired")) != 1 || len(hookEvents(t, h.a.state, "revived")) != wantStarted {
+				t.Fatalf("repair started %v or changed retirement history", h.calls)
+			}
+		})
+	}
+}
+
+func TestLegacyLedgerWithoutRetirementCacheStillWakes(t *testing.T) {
+	for _, stimulus := range []struct {
+		name, via string
+		event     map[string]any
+		repeat    int
+	}{
+		{"prompt", "prompt", hookTestEvent("prompt"), 1},
+		{"short prompt word", "prompt", map[string]any{"session_id": "short", "prompt": "cache"}, 1},
+		{"tool word", "tool", map[string]any{"session_id": "word", "tool_input": "cache"}, 1},
+		{"turns", "tool", map[string]any{"session_id": "turns"}, 25},
+	} {
+		t.Run(stimulus.name, func(t *testing.T) {
+			h := newHookHarness(t)
+			dir, _ := agentsPath()
+			writeAgentFile(t, dir, "cache.md", tuneOriginal)
+			t.Setenv("SUBCONSCIOUS_EVERY", "25")
+			addVerdicts(t, h.a, "cache", 0, 20)
+			for range stimulus.repeat {
+				hookRun(t, h.a, []string{"hook", stimulus.via}, stimulus.event)
+			}
+			if len(h.calls) != 1 {
+				t.Fatalf("legacy %s wake started %v", stimulus.name, h.calls)
+			}
+		})
+	}
+}
+
+func TestRetirementCacheFailureStillDeliversAndFollowsUp(t *testing.T) {
+	h := newHookHarness(t)
+	h.a.spawnFollowup = func(string) (int, error) { return os.Getpid(), nil }
+	if err := os.WriteFile(filepath.Join(h.a.state, "retired.json"), []byte(`{`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(h.a.state, "followups"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.a.state, "followups", "session.json"),
+		[]byte(`[{"job":"delivered","agent":"cache","turns_left":1}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hookPlant(t, h.a.state, "session", "ready", time.Second)
+	var out, stderr bytes.Buffer
+	code := h.a.run([]string{"hook", "tool"}, strings.NewReader(`{"session_id":"session"}`), &out, &stderr)
+	if code != 0 || !strings.Contains(hookToolText(t, out.String()), hookNote) || !strings.Contains(stderr.String(), "retired.json") {
+		t.Fatalf("faulted hook exited %d, stdout %q, stderr %q", code, &out, &stderr)
+	}
+	if _, err := os.Stat(filepath.Join(h.a.state, "runs", "delivered", "followup.json")); err != nil {
+		t.Fatalf("cache failure prevented pending follow-up: %v", err)
+	}
+	if len(h.calls) != 0 {
+		t.Fatalf("cache failure started new wakes: %v", h.calls)
 	}
 }
 
