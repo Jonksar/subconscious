@@ -544,7 +544,7 @@ func TestRetirementCacheFailureStillDeliversAndFollowsUp(t *testing.T) {
 	}
 }
 
-func TestReviveRepairsCacheOnRetryWithoutAnotherEvent(t *testing.T) {
+func TestReviveRepairsCacheBeforeChangingRetirement(t *testing.T) {
 	dir := testAgentsDir(t)
 	writeAgentFile(t, dir, "cache.md", tuneOriginal)
 	a := app{state: t.TempDir()}
@@ -555,18 +555,92 @@ func TestReviveRepairsCacheOnRetryWithoutAnotherEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectRefusal(t, a, "retired.json", "revive", "cache")
+	if rows := hookEvents(t, a.state, "revived"); len(rows) != 0 {
+		t.Fatalf("failed reconciliation published revival: %v", rows)
+	}
 	if err := os.Remove(cache); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(cache, []byte(`{"cache":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	hookRun(t, a, []string{"revive", "cache"}, nil)
 	expectRefusal(t, a, "not retired", "revive", "cache")
 	if got := workerRead(t, cache); strings.TrimSpace(got) != "{}" {
 		t.Fatalf("repaired retirement cache = %q", got)
 	}
 	if rows := hookEvents(t, a.state, "revived"); len(rows) != 1 {
 		t.Fatalf("revived rows = %v", rows)
+	}
+}
+
+func TestReviveReconcilesEveryPendingRetirement(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, cache string
+	}{
+		{"pending target", "cache", `{"other":true}`},
+		{"other retired target", "other", `{"cache":true}`},
+		{"unmarked target", "legacy", `{"cache":true,"other":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHookHarness(t)
+			dir, _ := agentsPath()
+			for _, name := range []string{"cache", "other", "legacy"} {
+				writeAgentFile(t, dir, name+".md", tuneOriginal)
+			}
+			addVerdicts(t, h.a, "cache", 3, 16)
+			addVerdicts(t, h.a, "legacy", 0, 20)
+			checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
+				map[string]any{"event": "reviewed", "agent": "cache", "verdict": "ignored", "retirement_check": true},
+				map[string]any{"event": "retired", "agent": "other", "used": 0, "settled": 20})
+			marker := filepath.Join(h.a.state, ".retired-cache-ready")
+			if err := os.Mkdir(marker, 0700); err != nil {
+				t.Fatal(err)
+			}
+			expectRefusal(t, h.a, ".retired-cache-ready", "revive", tc.target)
+			if len(hookEvents(t, h.a.state, "retired")) != 1 || len(hookEvents(t, h.a.state, "revived")) != 0 {
+				t.Fatal("failed reconciliation changed retirement history")
+			}
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(marker, []byte("false"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(h.a.state, "retired.json"), []byte(`{"other":true}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.target == "legacy" {
+				expectRefusal(t, h.a, "not retired", "revive", tc.target)
+			} else if got := hookRun(t, h.a, []string{"revive", tc.target}, nil); got != tc.target+", probation 0/20\n" {
+				t.Fatalf("revive output = %q", got)
+			}
+			hookRun(t, h.a, []string{"review"}, nil)
+			hookRun(t, h.a, []string{"review"}, nil)
+			expectRefusal(t, h.a, "not retired", "revive", tc.target)
+			rows := hookEvents(t, h.a.state, "retired")
+			if len(rows) != 2 || rows[1]["agent"] != "cache" || rows[1]["used"] != float64(3) || rows[1]["settled"] != float64(20) {
+				t.Fatalf("reconciled retirements = %v", rows)
+			}
+			if got := strings.TrimSpace(workerRead(t, filepath.Join(h.a.state, "retired.json"))); got != tc.cache {
+				t.Fatalf("revived cache = %q, want %s", got, tc.cache)
+			}
+			hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("after-revival"))
+			started := map[string]bool{}
+			for _, row := range hookEvents(t, h.a.state, "started") {
+				started[row["agent"].(string)] = true
+			}
+			if !started["legacy"] || started["cache"] != (tc.target == "cache") || started["other"] != (tc.target == "other") {
+				t.Fatalf("wakes after revival = %v", started)
+			}
+			wantRevived := 1
+			if tc.target == "legacy" {
+				wantRevived = 0
+			}
+			if len(hookEvents(t, h.a.state, "revived")) != wantRevived {
+				t.Fatal("revival duplicated or revived an unmarked mind")
+			}
+		})
 	}
 }
 

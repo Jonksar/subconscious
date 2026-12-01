@@ -151,7 +151,7 @@ func (a app) reviewNotes(out io.Writer) error {
 	}
 	rows, err := a.readLedger()
 	if err == nil {
-		err = a.syncRetirements(rows)
+		_, err = a.syncRetirements(rows)
 	}
 	stateLock.Close()
 	if err != nil {
@@ -304,7 +304,8 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 	if readErr != nil {
 		return errors.Join(err, readErr)
 	}
-	return errors.Join(err, a.syncRetirements(rows))
+	_, retirementErr := a.syncRetirements(rows)
+	return errors.Join(err, retirementErr)
 }
 
 func reviewExcerpt(path string, after float64) (string, int, error) {

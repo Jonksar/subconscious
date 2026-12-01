@@ -142,7 +142,7 @@ func (a app) changeRetirement(row map[string]any, retired map[string]bool) error
 	return a.publishRetired(retired)
 }
 
-func (a app) syncRetirements(rows []ledgerRow) error {
+func (a app) syncRetirements(rows []ledgerRow) (map[string]bool, error) {
 	statuses := mindStatuses(rows)
 	retired := retiredAgents(statuses)
 	for name, status := range statuses {
@@ -153,10 +153,13 @@ func (a app) syncRetirements(rows []ledgerRow) error {
 		if err := a.changeRetirement(map[string]any{
 			"event": "retired", "agent": name, "used": status.retireUsed, "settled": status.retireSettled,
 		}, retired); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return a.syncRetired(retired)
+	if err := a.syncRetired(retired); err != nil {
+		return nil, err
+	}
+	return retired, nil
 }
 
 func (a app) revive(out io.Writer, name string) error {
@@ -169,7 +172,10 @@ func (a app) revive(out io.Writer, name string) error {
 	if err != nil {
 		return err
 	}
-	retired := retiredAgents(mindStatuses(rows))
+	retired, err := a.syncRetirements(rows)
+	if err != nil {
+		return err
+	}
 	minds, err := loadAgents(retired, true)
 	if err != nil {
 		return err
@@ -178,9 +184,6 @@ func (a app) revive(out io.Writer, name string) error {
 		return fmt.Errorf("unknown sub-mind %q", name)
 	}
 	if !retired[name] {
-		if err := a.syncRetired(retired); err != nil {
-			return err
-		}
 		return fmt.Errorf("sub-mind %q is not retired", name)
 	}
 	delete(retired, name)
