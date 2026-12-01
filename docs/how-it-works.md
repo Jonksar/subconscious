@@ -61,11 +61,13 @@ and turns wakes. It keeps the sub-mind's file, notes, record and interval. Pendi
 settle and update the window.
 New verdict rows carry `retirement_check` to mark the window. `subconscious review` retries an
 unfinished retirement using the counts at the first qualifying marked verdict, even if later
-verdicts improve the window. Older verdict rows alone do not trigger retirement.
+verdicts improve the window. A pending retirement already blocks research and tuning and appears
+retired in status output. Older verdict rows alone do not trigger retirement.
 
-The state directory caches retired names in `retired.json`, such as `{"NAME": true}`. Each retirement
-or revival marks `.retired-cache-ready` false before appending the ledger event, then replaces the
-cache and marks it true under the state lock. Hooks read only the cache and its readiness marker.
+The state directory caches retired names in `retired.json`, such as `{"NAME": true}`. Every new verdict
+and revival marks `.retired-cache-ready` false before appending its ledger event. Reconciliation
+appends all pending retirement events before publishing the complete cache and marking it true under
+the state lock. Hooks read only the cache and its readiness marker.
 An incomplete publication, a missing marked cache or corrupt cache stops new wakes and reports an
 error on stderr. Run `subconscious review` to rebuild it from the ledger. An older state directory
 without the marker or cache keeps every sub-mind eligible until its first review or transition.

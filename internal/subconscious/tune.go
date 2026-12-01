@@ -40,7 +40,7 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 		return err
 	}
 	status := mindStatuses(rows)[name]
-	if status.retired {
+	if status.isRetired() {
 		return retiredError(name)
 	}
 	dir, err := agentsPath()
@@ -128,7 +128,7 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if err != nil {
 		return err
 	}
-	if mindStatuses(rows)[name].retired {
+	if mindStatuses(rows)[name].isRetired() {
 		return retiredError(name)
 	}
 	currentTarget, err := filepath.EvalSymlinks(path)

@@ -23,9 +23,11 @@ type mindStatus struct {
 	retireUsed, retireSettled int
 }
 
+func (s mindStatus) isRetired() bool { return s.retired || s.retireSettled > 0 }
+
 func (s mindStatus) String() string {
 	switch {
-	case s.retired:
+	case s.isRetired():
 		return fmt.Sprintf("retired %d/%d used", s.used, s.settled)
 	case s.settled < probationVerdicts:
 		return fmt.Sprintf("probation %d/%d", s.settled, probationVerdicts)
@@ -77,7 +79,7 @@ func mindStatuses(rows []ledgerRow) map[string]mindStatus {
 func retiredAgents(statuses map[string]mindStatus) map[string]bool {
 	retired := map[string]bool{}
 	for name, status := range statuses {
-		if status.retired {
+		if status.isRetired() {
 			retired[name] = true
 		}
 	}
@@ -112,9 +114,11 @@ func (a app) readRetired() (map[string]bool, error) {
 
 // The caller holds the state lock.
 func (a app) syncRetired(retired map[string]bool) error {
-	if cached, err := a.readRetired(); err == nil && cached != nil && maps.Equal(cached, retired) {
-		if _, err := os.Stat(filepath.Join(a.state, retiredReadyFile)); !errors.Is(err, os.ErrNotExist) {
-			return err
+	var cached map[string]bool
+	if err := readJSON(filepath.Join(a.state, retiredFile), &cached); err == nil && cached != nil && maps.Equal(cached, retired) {
+		var ready bool
+		if readJSON(filepath.Join(a.state, retiredReadyFile), &ready) == nil && ready {
+			return nil
 		}
 		return writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), true)
 	}
@@ -149,10 +153,12 @@ func (a app) syncRetirements(rows []ledgerRow) (map[string]bool, error) {
 		if status.retired || status.retireSettled == 0 {
 			continue
 		}
-		retired[name] = true
-		if err := a.changeRetirement(map[string]any{
+		if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
+			return nil, err
+		}
+		if err := a.ledger(map[string]any{
 			"event": "retired", "agent": name, "used": status.retireUsed, "settled": status.retireSettled,
-		}, retired); err != nil {
+		}); err != nil {
 			return nil, err
 		}
 	}

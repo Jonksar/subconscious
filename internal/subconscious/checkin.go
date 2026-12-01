@@ -28,7 +28,7 @@ func (a app) showStats(out io.Writer) error {
 	for _, mind := range minds {
 		status := statuses[mind.Name]
 		switch {
-		case status.retired:
+		case status.isRetired():
 			retired++
 		case status.settled < probationVerdicts:
 			probation++
@@ -290,6 +290,9 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 	defer lock.Close()
 	if start.Agent != "" {
 		agent = start.Agent
+	}
+	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
+		return err
 	}
 	row := map[string]any{"event": "reviewed", "job": start.Job, "agent": agent, "by": by,
 		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence,

@@ -313,6 +313,24 @@ func TestTuneApplyRechecksResolvedAgentsDirectory(t *testing.T) {
 	}
 }
 
+func TestTuneApplyRefusesPendingRetirementDuringGeneration(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	a.tuneCommand = func(string, string) ([]byte, error) {
+		addVerdicts(t, a, "cache", 0, 29)
+		checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{
+			"event": "reviewed", "agent": "cache", "verdict": "ignored", "retirement_check": true,
+		})
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+	}
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"tune", "cache", "--apply"}, nil, &out, &stderr); code != 1 || !strings.Contains(stderr.String(), "retired") {
+		t.Fatalf("tune apply exited %d, stderr %q", code, &stderr)
+	}
+	if got := workerRead(t, path); got != tuneOriginal || len(hookEvents(t, a.state, "tuned")) != 0 {
+		t.Fatalf("pending retirement changed file: %q", got)
+	}
+}
+
 func TestTuneCommandIsIsolated(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "claude")

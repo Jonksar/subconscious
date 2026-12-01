@@ -271,27 +271,18 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 				if rows := hookEvents(t, a.state, "retired"); len(rows) != 0 {
 					t.Fatalf("marker failure appended retirement: %v", rows)
 				}
-				t.Setenv("FAKE_ANSWER", `{"verdict":"used","cause":"","evidence":"Looked at other work.","reason":"used later"}`)
-				for i := range 2 {
-					id := fmt.Sprintf("later-%d", i)
-					checkinDelivered(t, a, id, at, transcript)
-					runDir := filepath.Join(a.state, "runs", id)
-					checkinRows(t, filepath.Join(runDir, "followup.json"),
-						map[string]any{"job": id, "agent": "research", "session": "session", "delivered": at.Unix()})
-					expectRefusal(t, a, ".retired-cache-ready", "followup", runDir)
-				}
-				if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tpersists 5/22 used\n") {
-					t.Fatalf("current window after later verdicts = %q", got)
+				if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 3/20 used\n") {
+					t.Fatalf("pending retirement window = %q", got)
 				}
 				if err := os.Remove(filepath.Join(a.state, ".retired-cache-ready")); err != nil {
 					t.Fatal(err)
 				}
 				hookRun(t, a, []string{"review"}, nil)
 				hookRun(t, a, []string{"review"}, nil)
-				if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 22 {
+				if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 20 {
 					t.Fatalf("repair judged another verdict: %v", rows)
 				}
-				if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 5/22 used\n") {
+				if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 3/20 used\n") {
 					t.Fatalf("retired current window = %q", got)
 				}
 				wantRetired = 1
@@ -343,6 +334,23 @@ func TestReviewRecoversRetirementAfterRetiredRowAppendFails(t *testing.T) {
 		}
 	}
 	expectRefusal(t, h.a, "ledger.jsonl", "review")
+	if err := os.WriteFile(filepath.Join(h.a.state, "retired.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.a.state, ".retired-cache-ready"), []byte("true"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := hookRun(t, h.a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 5/22 used\n") {
+		t.Fatalf("pending retirement status = %q", got)
+	}
+	if got := hookRun(t, h.a, []string{"record", "cache"}, nil); !strings.HasPrefix(got, "cache, retired 5/22 used\n") {
+		t.Fatalf("pending retirement record = %q", got)
+	}
+	if got := hookRun(t, h.a, []string{"stats"}, nil); !strings.Contains(got, "Sub-minds: 0 active, 0 on probation, 1 retired\n") {
+		t.Fatalf("pending retirement stats = %q", got)
+	}
+	expectRefusal(t, h.a, "retired", "research", "Investigate cache", "--agent", "cache")
+	expectRefusal(t, h.a, "retired", "tune", "cache")
 	if err := os.Chmod(ledger, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -371,6 +379,78 @@ func TestReviewRecoversRetirementAfterRetiredRowAppendFails(t *testing.T) {
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("revived"))
 	if len(h.calls) != 1 || len(hookEvents(t, h.a.state, "retired")) != 1 {
 		t.Fatalf("revival repair started %v or retired again", h.calls)
+	}
+}
+
+func TestVerdictRequiresInvalidatingReadableRetirementCache(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("read-only directories do not reject root writes")
+	}
+	for _, turns := range []bool{false, true} {
+		t.Run(fmt.Sprintf("turns=%v", turns), func(t *testing.T) {
+			checkinJudge(t, `{"verdict":"ignored","cause":"off-topic","reason":"not used"}`)
+			a := app{state: t.TempDir()}
+			addVerdicts(t, a, "research", 3, 16)
+			hookRun(t, a, []string{"review"}, nil)
+			at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+			checkinTranscript(t, transcript, at.Add(time.Second), "after", "Looked at other work.")
+			checkinDelivered(t, a, "job", at, transcript)
+			if turns {
+				checkinRows(t, filepath.Join(a.state, "runs", "job", "job.json"), map[string]any{"stimulus": "turns"})
+			}
+			t.Setenv("ORIGINAL_JUDGE", os.Getenv("SUBCONSCIOUS_CODEX_BIN"))
+			t.Setenv("BLOCK_STATE", a.state)
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `"$ORIGINAL_JUDGE" "$@"
+chmod 0500 "$BLOCK_STATE"`))
+			t.Cleanup(func() { _ = os.Chmod(a.state, 0700) })
+			expectRefusal(t, a, "permission denied", "review")
+			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 19 {
+				t.Fatalf("verdict bypassed invalidation: %v", rows)
+			}
+			if got := strings.TrimSpace(workerRead(t, filepath.Join(a.state, ".retired-cache-ready"))); got != "true" {
+				t.Fatalf("readable old marker = %q", got)
+			}
+			if got := strings.TrimSpace(workerRead(t, filepath.Join(a.state, "retired.json"))); got != "{}" {
+				t.Fatalf("old retirement cache = %q", got)
+			}
+		})
+	}
+}
+
+func TestRetirementBatchAppendsEveryEventBeforePublishingCache(t *testing.T) {
+	h := newHookHarness(t)
+	dir, _ := agentsPath()
+	for _, name := range []string{"cache", "other"} {
+		writeAgentFile(t, dir, name+".md", tuneOriginal)
+		addVerdicts(t, h.a, name, 0, 19)
+		checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"), map[string]any{
+			"event": "reviewed", "agent": name, "verdict": "ignored", "retirement_check": true,
+		})
+	}
+	cache := filepath.Join(h.a.state, "retired.json")
+	if err := os.Mkdir(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	expectRefusal(t, h.a, "retired.json", "review")
+	if rows := hookEvents(t, h.a.state, "retired"); len(rows) != 2 {
+		t.Fatalf("batch published before all retirement events: %v", rows)
+	}
+	if got := strings.TrimSpace(workerRead(t, filepath.Join(h.a.state, ".retired-cache-ready"))); got != "false" {
+		t.Fatalf("failed batch became ready: %q", got)
+	}
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("failed-batch"))
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"review"}, nil)
+	hookRun(t, h.a, []string{"review"}, nil)
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("repaired-batch"))
+	if got := strings.TrimSpace(workerRead(t, cache)); got != `{"cache":true,"other":true}` {
+		t.Fatalf("repaired batch cache = %q", got)
+	}
+	if len(h.calls) != 0 || len(hookEvents(t, h.a.state, "retired")) != 2 {
+		t.Fatalf("batch started %v or duplicated retirement events", h.calls)
 	}
 }
 
