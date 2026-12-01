@@ -299,10 +299,7 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 	} else {
 		err = a.ledger(row)
 	}
-	if err != nil {
-		return err
-	}
-	return a.retireIfNeeded(agentName(agent))
+	return errors.Join(err, a.retireIfNeeded(agentName(agent)))
 }
 
 func reviewExcerpt(path string, after float64) (string, int, error) {

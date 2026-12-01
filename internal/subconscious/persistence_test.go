@@ -2,10 +2,12 @@ package subconscious
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -130,6 +132,102 @@ func TestRetirementAfterReview(t *testing.T) {
 			}
 			if rows := hookEvents(t, a.state, "retired"); len(rows) != 1 {
 				t.Fatalf("cache recovery wrote a retirement event: %v", rows)
+			}
+		})
+	}
+}
+
+func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer                        string
+		followup, appendFails, retiredFails bool
+	}{
+		{"review used", "used", false, false, false},
+		{"followup ignored", "ignored", true, false, false},
+		{"both caches fail", "ignored", false, false, true},
+		{"append fails", "ignored", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkinJudge(t, fmt.Sprintf(`{"verdict":%q,"cause":"off-topic","evidence":"Looked at other work.","reason":"judged"}`, tc.answer))
+			dir := testAgentsDir(t)
+			writeAgentFile(t, dir, "research.md", tuneOriginal)
+			a := app{state: t.TempDir()}
+			addVerdicts(t, a, "research", 0, 19)
+			at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+			checkinTranscript(t, transcript, at.Add(time.Second), "after", "Looked at other work.")
+			checkinDelivered(t, a, "job", at, transcript)
+			runDir := filepath.Join(a.state, "runs", "job")
+			checkinRows(t, filepath.Join(runDir, "job.json"), map[string]any{"stimulus": "turns"})
+			args := []string{"review"}
+			if tc.followup {
+				checkinRows(t, filepath.Join(runDir, "followup.json"),
+					map[string]any{"job": "job", "agent": "research", "session": "session", "delivered": at.Unix()})
+				args = []string{"followup", runDir}
+			}
+			done := make(chan error, 1)
+			wantSettled, wantRetired, wantError := 20, 1, "intervals.json"
+			if tc.appendFails {
+				if os.Geteuid() == 0 {
+					t.Skip("read-only files do not reject root appends")
+				}
+				if err := os.Chmod(filepath.Join(a.state, "ledger.jsonl"), 0400); err != nil {
+					t.Fatal(err)
+				}
+				wantSettled, wantRetired, wantError = 19, 0, "ledger.jsonl"
+				done <- nil
+			} else {
+				path := filepath.Join(a.state, "intervals.json")
+				if err := syscall.Mkfifo(path, 0600); err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					file, err := os.OpenFile(path, os.O_WRONLY, 0)
+					if err != nil {
+						done <- err
+						return
+					}
+					if err = os.Remove(path); err == nil {
+						err = os.Mkdir(path, 0700)
+					}
+					if err == nil && tc.retiredFails {
+						cache := filepath.Join(a.state, "retired.json")
+						if err = os.Remove(cache); err == nil || errors.Is(err, os.ErrNotExist) {
+							err = os.Mkdir(cache, 0700)
+						}
+					}
+					if err == nil {
+						_, err = file.WriteString("{}")
+					}
+					done <- errors.Join(err, file.Close())
+				}()
+			}
+			var out, stderr bytes.Buffer
+			code := a.run(args, nil, &out, &stderr)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if code != 1 || !strings.Contains(stderr.String(), wantError) || out.Len() != 0 {
+				t.Fatalf("%v exited %d, stdout %q, stderr %q, want %s error", args, code, &out, &stderr, wantError)
+			}
+			if tc.retiredFails && !strings.Contains(stderr.String(), "retired.json") {
+				t.Fatalf("retirement cache error lost: %q", &stderr)
+			}
+			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != wantSettled {
+				t.Fatalf("durable verdicts = %v, want %d", rows, wantSettled)
+			}
+			rows := hookEvents(t, a.state, "retired")
+			if len(rows) != wantRetired {
+				t.Fatalf("retirements = %v, want %d", rows, wantRetired)
+			}
+			if wantRetired == 1 {
+				wantUsed := float64(0)
+				if tc.answer == "used" {
+					wantUsed = 1
+				}
+				if rows[0]["agent"] != "research" || rows[0]["used"] != wantUsed || rows[0]["settled"] != float64(20) {
+					t.Fatalf("retirement = %v, want research with %g/20 used", rows[0], wantUsed)
+				}
 			}
 		})
 	}
