@@ -22,6 +22,31 @@ its notes it checks whether the main agent acted on it. Once 20 notes are judged
 were used less than one time in five retires itself and stops waking. The ones that stay are the ones that
 change what the agent does.
 
+```mermaid
+flowchart TB
+  S["<b>Stimulus</b><br/>user prompt · wake word in the work · every N tool calls"]
+  M["<b>Sub-minds</b> (unconscious, in parallel)<br/>existing-work · premise · known-failure · external-fact · your own"]
+  S --> M
+  M -.->|"trigger does not fit"| Q(["stays silent"])
+  M -->|"trigger fits: research"| N["Note"]
+
+  subgraph C["Main agent (conscious mind)"]
+    direction LR
+    AW["<b>Awareness</b><br/>note is in context"] -->|"taken up"| AT["<b>Attention</b><br/>agent acts on it"]
+  end
+
+  N --> AW
+  AT -->|"used"| F["<b>Follow-up</b><br/>the sub-mind reads what the agent did next"]
+  AW -.->|"passed over: ignored"| F
+  F --> R["<b>Record</b> of verdicts per sub-mind"]
+  R -->|"used 1 in 5 or more: persists"| M
+  R -.->|"used under 1 in 5: retires"| X(["Retired: stops waking"])
+```
+
+The shape follows the mind-system model in Culadasa's *The Mind Illuminated*: sub-minds work out of sight,
+push what they find into awareness, and learn from whether attention takes it up.
+[The model and its vocabulary](docs/model.md)
+
 ![Two terminal sessions side by side. Without subconscious the agent adds a Redis cache and commits it. With subconscious the agent also reports that the team rejected Redis earlier and says to check before opening a pull request.](docs/demo.gif)
 
 The clip replays two real sessions, sped up: the same model, repository and prompts, with and without
