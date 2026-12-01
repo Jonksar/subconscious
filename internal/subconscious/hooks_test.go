@@ -214,7 +214,7 @@ case "$(cat)" in
   *"Find a fact upstream."*) fact='Upstream fact.' ;;
   *) exit 1 ;;
 esac
-printf '{"useful":true,"note":"%s","sources":[]}' "$fact" > "$2"`))
+printf '{"repeats":false,"useful":true,"kind":"premise","claim":"%s","action":"check the source.","sources":[]}' "$fact" > "$2"`))
 	event := hookTestEvent("s1")
 	event["cwd"] = project
 	hookRun(t, h.a, []string{"hook", "prompt"}, event)
@@ -375,11 +375,20 @@ func TestHookRecoversOrphanClaimsWithoutRedelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.terminal != "" {
-				if err := h.a.ledger(map[string]any{"event": tc.terminal, "job": job, "via": "tool"}); err != nil {
-					t.Fatal(err)
-				}
+				checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
+					map[string]any{"event": tc.terminal, "job": job, "via": "tool"})
 			}
 			output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1"))
+			if !tc.live && !tc.corrupt {
+				if output != "" {
+					t.Fatalf("hook delivered an unreconciled claim: %q", output)
+				}
+				if len(h.calls) != 1 {
+					t.Fatalf("claim recovery starts = %v", h.calls)
+				}
+				hookRun(t, h.a, []string{"recover-notes", h.a.state}, nil)
+				output = hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1"))
+			}
 			if strings.Contains(output, hookNote) != tc.wantDelivery {
 				t.Fatalf("claim delivery = %q; want delivery %v", output, tc.wantDelivery)
 			}

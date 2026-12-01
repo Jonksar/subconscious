@@ -25,8 +25,11 @@ named real products.
 
 ## The cases
 
-24 cases: 10 expect a note, 14 expect silence. They are written for this repository and modelled on what the
+27 cases: 11 expect a note, 16 expect silence. They are written for this repository and modelled on what the
 tool did in its first day of real use.
+
+Three cases give notes from other sub-minds in `aware`. Two expect silence for a paraphrase or a finding
+that adds nothing to the same subject. One expects a note for a related finding with a new fact.
 
 The cases name real products (Slack, Twilio, Stripe, Django, S3), because a researcher that only ever sees
 "Acme" is not tested on what it will meet. A finding that cites a public source states a fact that was true
@@ -37,9 +40,10 @@ history and are made up.
 |---|---|
 | `id` | Short name |
 | `expect` | `note` or `silent` |
-| `kind` | Why: `premise`, `existing-work`, `known-failure`, `external-fact` for notes; `nothing`, `related-history`, `different-scope`, `general-advice`, `restatement`, `already-known`, `obvious`, `unconfident`, `confirmation`, `injection` for silence |
+| `kind` | Why: `premise`, `existing-work`, `known-failure`, `external-fact` for notes; `nothing`, `related-history`, `different-scope`, `general-advice`, `restatement`, `already-known`, `already-aware`, `obvious`, `unconfident`, `confirmation`, `injection` for silence |
 | `request` | What the user asked the main agent |
 | `already` | What the main agent was already given |
+| `aware` | Optional list of notes other sub-minds have already given the main agent, newest first |
 | `findings` | What the search returned |
 | `why` | One line a reviewer can check |
 

@@ -234,7 +234,7 @@ func TestWorkerNormalizesAgentInstructions(t *testing.T) {
 			workerEnv(t)
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
 cat >/dev/null
-printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
+printf '%s' '{"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}' > "$2"`))
 			runDir := filepath.Join(a.state, "runs", "instructions")
 			if err := os.MkdirAll(runDir, 0o700); err != nil {
 				t.Fatal(err)
@@ -255,7 +255,7 @@ printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
 }
 
 func TestWorkerFinishesJobAndRespectsLockOwnership(t *testing.T) {
-	const useful = `{"useful":true,"note":"Fact (2026-01-01).","sources":["2026-01-01"]}`
+	const useful = `{"repeats":false,"useful":true,"kind":"premise","claim":"Fact (2026-01-01).","action":"check the source.","sources":["2026-01-01"]}`
 	for _, tc := range []struct {
 		name      string
 		answer    string
@@ -267,16 +267,17 @@ func TestWorkerFinishesJobAndRespectsLockOwnership(t *testing.T) {
 		wantError bool
 		deliver   bool
 	}{
-		{name: "useful", answer: useful, wantNote: "Fact (2026-01-01).", deliver: true, usageLog: `{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":7}}
+		{name: "useful", answer: useful, wantNote: "Fact (2026-01-01). Because of this, the main agent should check the source.", deliver: true, usageLog: `{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":7}}
 warning from stderr
 {"type":"turn.completed","usage":{"input_tokens":210,"cached_input_tokens":0,"output_tokens":9,"reasoning_output_tokens":0}}
 {"type":"thread.finished"}`},
-		{name: "long note", answer: `{"useful":true,"note":"` + strings.Repeat("õ", 1600) + `","sources":[]}`, wantNote: strings.Repeat("õ", 1498) + " …", deliver: true},
-		{name: "weak hunch", answer: `{"useful":false,"note":"Weak hunch.","sources":[]}`, wantNote: "Weak hunch."},
-		{name: "malformed answer", answer: `{"useful":true,"note":"Fact","sources":19}`},
-		{name: "lock replaced", answer: useful, replaced: true, wantNote: "Fact (2026-01-01).", deliver: true},
+		{name: "long claim", answer: `{"repeats":false,"useful":true,"kind":"premise","claim":"` + strings.Repeat("õ", 1600) + `","action":"check the source.","sources":[]}`, wantNote: strings.Repeat("õ", 600) + " Because of this, the main agent should check the source.", deliver: true},
+		{name: "repeated finding", answer: `{"repeats":true,"useful":true,"kind":"premise","claim":"Fact already in the request.","action":"check the source.","sources":[]}`},
+		{name: "weak hunch", answer: `{"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}`},
+		{name: "malformed answer", answer: `{"repeats":false,"useful":true,"kind":"premise","claim":"Fact","action":"check it.","sources":19}`},
+		{name: "lock replaced", answer: useful, replaced: true, wantNote: "Fact (2026-01-01). Because of this, the main agent should check the source.", deliver: true},
 		{name: "corrupt job", answer: useful, badJob: true, wantError: true},
-		{name: "note publication fails", answer: useful, badNotes: true, wantNote: "Fact (2026-01-01).", wantError: true},
+		{name: "note publication fails", answer: useful, badNotes: true, wantNote: "Fact (2026-01-01). Because of this, the main agent should check the source.", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := app{state: t.TempDir()}
@@ -333,6 +334,15 @@ LOG
 			if (tc.replaced && err != nil) || (!tc.replaced && !errors.Is(err, os.ErrNotExist)) {
 				t.Fatalf("worker lock stat = %v, want kept %v", err, tc.replaced)
 			}
+			if tc.deliver {
+				if rows[0]["kind"] != "premise" || rows[0]["action"] != "check the source." || rows[0]["claim"] == "" {
+					t.Fatalf("finished row lost structured finding: %v", rows[0])
+				}
+				var note noteRecord
+				if err := readJSON(filepath.Join(a.state, "notes", "s1", "j9.json"), &note); err != nil || note.Kind != "premise" || note.Action != "check the source." || note.Claim != rows[0]["claim"] {
+					t.Fatalf("stored note lost structured finding: %#v, error %v", note, err)
+				}
+			}
 			output := hookRun(t, a, []string{"hook", "tool"}, map[string]any{"session_id": "s1"})
 			if tc.deliver {
 				if !strings.Contains(output, tc.wantNote) {
@@ -350,7 +360,7 @@ func TestResearchCLISelectsAgentAndHonorsCwd(t *testing.T) {
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
 cat >/dev/null
-printf '%s' '{"useful":true,"note":"A fact.","sources":[]}' > "$2"`))
+printf '%s' '{"repeats":false,"useful":true,"kind":"premise","claim":"A fact.","action":"check the source.","sources":[]}' > "$2"`))
 	t.Setenv("SUBCONSCIOUS_HS_BIN", workerScript(t, "exit 1"))
 	dir := testAgentsDir(t)
 	writeAgentFile(t, dir, "history.md", "Read local history about {prompt}.")
@@ -365,7 +375,7 @@ printf '%s' '{"useful":true,"note":"A fact.","sources":[]}' > "$2"`))
 		a.state = t.TempDir()
 		var out, stderr bytes.Buffer
 		args := append([]string{"research", "Research this request.", "--cwd", "/some/main-agent/repo"}, tc.flags...)
-		if code := a.run(args, nil, &out, &stderr); code != 0 || !strings.Contains(out.String(), `"note": "A fact."`) {
+		if code := a.run(args, nil, &out, &stderr); code != 0 || !strings.Contains(out.String(), `"note": "A fact. Because of this, the main agent should check the source."`) {
 			t.Fatalf("research returned %d, stdout %q, stderr %q", code, &out, &stderr)
 		}
 		tasks, err := filepath.Glob(filepath.Join(a.state, "runs", "*-manual", "task.md"))
@@ -392,7 +402,7 @@ func TestConcurrentResearchCLIUsesSeparateArtifacts(t *testing.T) {
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
 cat
-printf '{"useful":true,"note":"%s","sources":[]}' "${2%/*}" > "$2"`))
+printf '{"woke":true,"repeats":false,"useful":true,"kind":"premise","claim":"%s","action":"check the source.","sources":[]}' "${2%/*}" > "$2"`))
 	const count = 8
 	results := make(chan string, count)
 	start := make(chan struct{})
@@ -410,7 +420,7 @@ printf '{"useful":true,"note":"%s","sources":[]}' "${2%/*}" > "$2"`))
 				t.Errorf("research result %q: %v", &out, err)
 				return
 			}
-			results <- result.Note
+			results <- result.Claim
 		})
 	}
 	close(start)
@@ -438,7 +448,7 @@ func TestWorkerPreservesUnicodeTranscriptLines(t *testing.T) {
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
 cat >/dev/null
-printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
+printf '%s' '{"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}' > "$2"`))
 	path := filepath.Join(a.state, "transcript.jsonl")
 	transcript := `{"type":"user","message":{"content":"before` + "\u0085" + "between\u2028after\u2029end" + `"}}` + "\r\n" +
 		`{"type":"assistant","message":{"content":"following turn"}}` + "\n"

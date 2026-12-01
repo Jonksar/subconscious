@@ -107,7 +107,7 @@ func TestRecordResearchIncludesFirstVerdict(t *testing.T) {
 			)
 			workerEnv(t)
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
-printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
+printf '%s' '{"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}' > "$2"`))
 			runDir := filepath.Join(a.state, "runs", "current")
 			if err := os.MkdirAll(runDir, 0700); err != nil {
 				t.Fatal(err)

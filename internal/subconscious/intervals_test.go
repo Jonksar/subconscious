@@ -33,13 +33,13 @@ func TestWorkerLearnsFromTurnsOutcomes(t *testing.T) {
 		name, stimulus, script, every string
 		want                          int
 	}{
-		{"declined rounds up", "turns", `printf '%s' '{"woke":false,"useful":false,"note":"","sources":[]}' > "$2"`, "51", 77},
-		{"silent clamps high", "turns", `printf '%s' '{"woke":true,"useful":false,"note":"","sources":[]}' > "$2"`, "800", 1000},
+		{"declined rounds up", "turns", `printf '%s' '{"woke":false,"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}' > "$2"`, "51", 77},
+		{"silent clamps high", "turns", `printf '%s' '{"woke":true,"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}' > "$2"`, "800", 1000},
 		{"failed", "turns", "exit 1", "50", 0},
 		{"invalid answer", "turns", `printf 'not json' > "$2"`, "50", 0},
 		{"timed out", "turns", "while :; do :; done", "50", 0},
-		{"note awaits verdict", "turns", `printf '%s' '{"woke":true,"useful":true,"note":"Found evidence.","sources":[]}' > "$2"`, "50", 0},
-		{"word wake", "word", `printf '%s' '{"woke":false,"useful":false,"note":"","sources":[]}' > "$2"`, "50", 0},
+		{"note awaits verdict", "turns", `printf '%s' '{"woke":true,"repeats":false,"useful":true,"kind":"premise","claim":"Found evidence.","action":"check the source.","sources":[]}' > "$2"`, "50", 0},
+		{"word wake", "word", `printf '%s' '{"woke":false,"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}' > "$2"`, "50", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			workerEnv(t)

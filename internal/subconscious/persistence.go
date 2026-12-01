@@ -36,6 +36,10 @@ func (s mindStatus) String() string {
 	}
 }
 
+func settledVerdict(row ledgerRow) bool {
+	return row.Verdict == "used" || (row.Verdict == "ignored" && row.Cause != "late")
+}
+
 func mindStatuses(rows []ledgerRow) map[string]mindStatus {
 	statuses := map[string]mindStatus{}
 	windows := map[string][]bool{}
@@ -52,7 +56,7 @@ func mindStatuses(rows []ledgerRow) map[string]mindStatus {
 			delete(windows, name)
 		case "reviewed":
 			status := statuses[name]
-			if row.Verdict == "used" || (row.Verdict == "ignored" && row.Cause != "late") {
+			if settledVerdict(row) {
 				window := windows[name]
 				if len(window) == verdictWindow {
 					if window[0] {

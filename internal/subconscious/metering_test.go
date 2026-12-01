@@ -31,7 +31,7 @@ func TestResearchCLIPreservesOutputWhenMeteringCannotAppend(t *testing.T) {
 done
 cat >/dev/null
 chmod 0400 "$METER_LEDGER"
-printf '%s' '{"useful":true,"note":"Preserved research finding.","sources":[]}' > "$output"`))
+printf '%s' '{"repeats":false,"useful":true,"kind":"existing-work","claim":"Preserved research finding.","action":"reuse it","sources":[]}' > "$output"`))
 			var out, stderr bytes.Buffer
 			if code := a.run([]string{"research", "Investigate cache expiry behavior."}, nil, &out, &stderr); code != 0 {
 				t.Fatalf("exit %d: %s", code, &stderr)
