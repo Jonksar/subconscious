@@ -43,8 +43,8 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 		{name: "research override", files: []string{"research.md"}, want: []string{"research"}},
 		{name: "invalid", files: []string{"ReadMe.md", "under_score.md", "two.words.md",
 			strings.Repeat("a", 33) + ".md", "valid.txt", ".md", "empty.md", "dir.md/"}},
-		{name: "cap and sort by name", files: []string{"z.md", "research.md", "b.md", "a-2.md", "a.md"},
-			want: []string{"a", "a-2", "b", "research"}},
+		{name: "cap and sort by name", files: []string{"z.md", "research.md", "b.md", "a-2.md", "a.md", "c.md", "d.md", "e.md", "f.md"},
+			want: []string{"a", "a-2", "b", "c"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := testAgentsDir(t)
@@ -65,7 +65,7 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 					writeAgentFile(t, dir, file, "Read the project history.")
 				}
 			}
-			want := []string{"research\tbuilt-in"}
+			want := []string{"existing-work\tbuilt-in", "premise\tbuilt-in", "known-failure\tbuilt-in", "external-fact\tbuilt-in"}
 			if len(tc.want) != 0 {
 				want = nil
 				for _, name := range tc.want {
@@ -88,22 +88,39 @@ func TestAgentsInitUsesDefaultDirectoryAndRefusesOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(home, ".config", "subconscious", "agents")
-	path := filepath.Join(dir, "research.md")
-	hookRun(t, app{}, []string{"agents", "init"}, nil)
-	if body := workerRead(t, path); !strings.Contains(body, "Hindsight") || !strings.Contains(body, "web") {
-		t.Fatalf("research.md does not contain the built-in directions: %q", body)
+	names := []string{"existing-work", "premise", "known-failure", "external-fact"}
+	output := hookRun(t, app{}, []string{"agents", "init"}, nil)
+	for _, name := range names {
+		path := filepath.Join(dir, name+".md")
+		body := workerRead(t, path)
+		if !strings.HasPrefix(body, "---\nwords:") || !strings.Contains(body, "Hindsight") || !strings.Contains(body, "web") {
+			t.Fatalf("%s does not contain front matter and built-in directions: %q", name, body)
+		}
+		if !strings.Contains(output, path) {
+			t.Fatalf("init did not report %s: %q", path, output)
+		}
 	}
-	if got := hookRun(t, app{}, []string{"agents"}, nil); got != "research\t"+path+"\n" {
-		t.Fatalf("agents after init = %q", got)
+	want := "existing-work\t" + filepath.Join(dir, "existing-work.md") + "\n" +
+		"external-fact\t" + filepath.Join(dir, "external-fact.md") + "\n" +
+		"known-failure\t" + filepath.Join(dir, "known-failure.md") + "\n" +
+		"premise\t" + filepath.Join(dir, "premise.md") + "\n"
+	if got := hookRun(t, app{}, []string{"agents"}, nil); got != want {
+		t.Fatalf("agents after init = %q, want %q", got, want)
 	}
 	const custom = "Read the changelog."
-	writeAgentFile(t, dir, "research.md", custom)
-	var stderr bytes.Buffer
-	if code := (app{}).run([]string{"agents", "init"}, nil, io.Discard, &stderr); code == 0 || stderr.Len() == 0 {
+	writeAgentFile(t, dir, "existing-work.md", custom)
+	if err := os.Remove(filepath.Join(dir, "premise.md")); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := (app{}).run([]string{"agents", "init"}, nil, &out, &stderr); code == 0 || stderr.Len() == 0 {
 		t.Fatalf("second init exited %d, stderr %q", code, &stderr)
 	}
-	if body := workerRead(t, path); body != custom {
-		t.Fatalf("second init overwrote research.md: %q", body)
+	if body := workerRead(t, filepath.Join(dir, "existing-work.md")); body != custom {
+		t.Fatalf("second init overwrote existing-work.md: %q", body)
+	}
+	if got := out.String(); got != filepath.Join(dir, "premise.md")+"\n" {
+		t.Fatalf("second init successful writes = %q", got)
 	}
 }
 

@@ -1,0 +1,396 @@
+package subconscious
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+const tuneOriginal = "---\nwords: cache, retry\nwhen: A request involves cache behavior.\n---\nLook for cache limits in public docs.\n"
+const tuneRevised = "---\nwords: cache\nwhen: A request changes cache behavior.\n---\nLook for cache limits in public docs.\n"
+
+func tuneFixture(t *testing.T, verdicts int) (app, string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("SUBCONSCIOUS_AGENTS", dir)
+	path := filepath.Join(dir, "cache.md")
+	if err := os.WriteFile(path, []byte(tuneOriginal), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	a := app{state: t.TempDir()}
+	for i := 0; i < verdicts; i++ {
+		checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+			map[string]any{"at": i + 1, "event": "started", "job": fmt.Sprint(i), "agent": "cache", "prompt": "request about cache", "word": "cache"},
+			map[string]any{"at": i + 2, "event": "finished", "job": fmt.Sprint(i), "agent": "cache", "note": "a source finding", "useful": true},
+			map[string]any{"at": i + 3, "event": "reviewed", "job": fmt.Sprint(i), "agent": "cache", "verdict": "used", "reason": "the finding was applied"},
+		)
+	}
+	return a, path
+}
+
+func TestTuneRequiresEnoughVerdicts(t *testing.T) {
+	a, path := tuneFixture(t, 9)
+	a.tuneCommand = func(string, string) ([]byte, error) {
+		t.Fatal("ran model with insufficient evidence")
+		return nil, nil
+	}
+	if err := a.tune(&bytes.Buffer{}, "cache", true); err == nil || !strings.Contains(err.Error(), "10") {
+		t.Fatalf("error = %v", err)
+	}
+	if got := workerRead(t, path); got != tuneOriginal {
+		t.Fatalf("file changed: %q", got)
+	}
+}
+
+func TestTuneRejectsInvalidAnswers(t *testing.T) {
+	for _, answer := range []string{
+		tuneRevised,
+		"<<<FILE\n" + tuneRevised + "FILE>>>\n",
+		"<<<FILE\n---\nwords: cache\nwhen: Worthwhile.\n---\nFILE>>>\nChanges:\n- empty body",
+		"<<<FILE\n" + tuneRevised + "FILE>>>\nNo changes section\n",
+		"<<<FILE\n" + tuneRevised + "FILE>>> trailing\nChanges:\n- bad marker",
+	} {
+		t.Run(answer, func(t *testing.T) {
+			a, path := tuneFixture(t, 10)
+			a.tuneCommand = func(string, string) ([]byte, error) { return []byte(answer), nil }
+			if err := a.tune(&bytes.Buffer{}, "cache", true); err == nil {
+				t.Fatal("invalid answer accepted")
+			}
+			if got := workerRead(t, path); got != tuneOriginal {
+				t.Fatalf("file changed: %q", got)
+			}
+		})
+	}
+}
+
+func TestTuneDryRunAndApply(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		t.Run(fmt.Sprint(apply), func(t *testing.T) {
+			a, path := tuneFixture(t, 10)
+			before := workerRead(t, filepath.Join(a.state, "ledger.jsonl"))
+			a.tuneCommand = func(model, prompt string) ([]byte, error) {
+				for _, want := range []string{tuneOriginal, "cache", "request about cache", "a source finding", "the finding was applied", "Changes:"} {
+					if !strings.Contains(prompt, want) {
+						t.Errorf("prompt lacks %q", want)
+					}
+				}
+				return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n- Narrowed when using rows 0 and 1.\n"), nil
+			}
+			var out bytes.Buffer
+			if err := a.tune(&out, "cache", apply); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "-words: cache, retry\n") || !strings.Contains(out.String(), "+words: cache\n") || !strings.Contains(out.String(), "Changes:\n") {
+				t.Fatalf("output = %q", &out)
+			}
+			want := tuneOriginal
+			if apply {
+				want = tuneRevised
+			}
+			if got := workerRead(t, path); got != want {
+				t.Fatalf("file = %q, want %q", got, want)
+			}
+			files, err := filepath.Glob(filepath.Join(a.state, "tuned", "cache-*.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if apply {
+				if len(files) != 1 || workerRead(t, files[0]) != tuneOriginal || len(hookEvents(t, a.state, "tuned")) != 1 {
+					t.Fatalf("backup files = %v, events = %v", files, hookEvents(t, a.state, "tuned"))
+				}
+				info, _ := os.Stat(path)
+				if info.Mode().Perm() != 0o640 {
+					t.Fatalf("permissions = %v", info.Mode())
+				}
+			} else if len(files) != 0 || workerRead(t, filepath.Join(a.state, "ledger.jsonl")) != before {
+				t.Fatal("dry run mutated state")
+			}
+		})
+	}
+}
+
+func TestTuneIncludesLearnedInterval(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	t.Setenv("SUBCONSCIOUS_EVERY", "50")
+	if err := writeJSON(filepath.Join(a.state, "intervals.json"), map[string]int{"cache": 98}); err != nil {
+		t.Fatal(err)
+	}
+	a.tuneCommand = func(_, prompt string) ([]byte, error) {
+		if !strings.Contains(prompt, "interval 98 steps (starting 50)") {
+			t.Errorf("analysis lacks current and starting intervals")
+		}
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+	}
+	if err := a.tune(&bytes.Buffer{}, "cache", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := workerRead(t, path); got != tuneRevised {
+		t.Fatalf("file = %q, want %q", got, tuneRevised)
+	}
+}
+
+func TestTuneModelFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, explicit        string
+		commandFails, invalid bool
+		want                  []string
+		wantErr               bool
+	}{
+		{"default", "", false, false, []string{"claude-fable-5-2"}, false},
+		{"fallback", "", true, false, []string{"claude-fable-5-2", "claude-opus-5-5"}, false},
+		{"retired override ignored", "gpt-6-luna", true, false, []string{"claude-fable-5-2", "claude-opus-5-5"}, false},
+		{"invalid response", "", false, true, []string{"claude-fable-5-2"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := tuneFixture(t, 10)
+			t.Setenv("SUBCONSCIOUS_TUNE_MODEL", tc.explicit)
+			var calls []string
+			a.tuneCommand = func(model, prompt string) ([]byte, error) {
+				calls = append(calls, model)
+				if tc.commandFails && len(calls) == 1 {
+					return nil, errors.New("command failed")
+				}
+				if tc.invalid {
+					return []byte("invalid"), nil
+				}
+				return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n- Based on rows 0 and 1.\n"), nil
+			}
+			err := a.tune(&bytes.Buffer{}, "cache", false)
+			if (err != nil) != tc.wantErr || !reflect.DeepEqual(calls, tc.want) {
+				t.Fatalf("calls %v, err %v", calls, err)
+			}
+		})
+	}
+}
+
+func TestTunePreservesConcurrentEditsAndBackupCollisions(t *testing.T) {
+	for _, kind := range []string{"concurrent edit", "backup collision"} {
+		t.Run(kind, func(t *testing.T) {
+			a, path := tuneFixture(t, 10)
+			want := tuneOriginal
+			a.tuneCommand = func(string, string) ([]byte, error) {
+				if kind == "concurrent edit" {
+					want = "another editor's revision\n"
+					if err := os.WriteFile(path, []byte(want), 0o640); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					dir := filepath.Join(a.state, "tuned")
+					if err := os.Mkdir(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					for _, at := range []time.Time{time.Now(), time.Now().Add(time.Second)} {
+						backup := filepath.Join(dir, "cache-"+at.Format("20060102-150405")+".md")
+						if err := os.WriteFile(backup, []byte("previous backup"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n- Based on rows 0 and 1.\n"), nil
+			}
+			if err := a.tune(&bytes.Buffer{}, "cache", true); err == nil {
+				t.Fatal("unsafe apply succeeded")
+			}
+			if got := workerRead(t, path); got != want {
+				t.Fatalf("file = %q, want %q", got, want)
+			}
+			if events := hookEvents(t, a.state, "tuned"); len(events) != 0 {
+				t.Fatalf("tuned events = %v", events)
+			}
+			if kind == "backup collision" {
+				files, _ := filepath.Glob(filepath.Join(a.state, "tuned", "*.md"))
+				for _, file := range files {
+					if workerRead(t, file) != "previous backup" {
+						t.Fatalf("overwrote backup %s", file)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestTuneApplyFollowsExistingSymlink(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	target := filepath.Join(filepath.Dir(path), "source.md")
+	linkedDir := filepath.Join(t.TempDir(), "agents")
+	if err := os.Symlink(filepath.Dir(path), linkedDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_AGENTS", linkedDir)
+	if err := os.Rename(path, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	a.tuneCommand = func(string, string) ([]byte, error) {
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n- Based on rows 0 and 1.\n"), nil
+	}
+	if err := a.tune(&bytes.Buffer{}, "cache", true); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink replaced: %v, %v", info, err)
+	}
+	if got := workerRead(t, target); got != tuneRevised {
+		t.Fatalf("target = %q", got)
+	}
+}
+
+func TestTuneApplyRefusesSymlinkOutsideAgents(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		t.Run(fmt.Sprint(apply), func(t *testing.T) {
+			a, path := tuneFixture(t, 10)
+			outside := filepath.Dir(path) + "-sibling"
+			if err := os.Mkdir(outside, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(outside) })
+			target := filepath.Join(outside, "cache.md")
+			if err := os.Rename(path, target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+			a.tuneCommand = func(string, string) ([]byte, error) {
+				return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+			}
+			args := []string{"tune", "cache"}
+			if apply {
+				args = append(args, "--apply")
+			}
+			var out, stderr bytes.Buffer
+			code := a.run(args, strings.NewReader(""), &out, &stderr)
+			if apply {
+				if code != 1 || strings.Count(stderr.String(), "\n") != 1 || !strings.Contains(stderr.String(), "outside") {
+					t.Fatalf("apply exit %d, stderr %q, want one-line outside-directory refusal", code, &stderr)
+				}
+			} else if code != 0 {
+				t.Fatalf("dry run exit %d, stderr %q", code, &stderr)
+			}
+			if got := workerRead(t, target); got != tuneOriginal {
+				t.Fatalf("outside target changed: %q", got)
+			}
+			if files, err := os.ReadDir(filepath.Join(a.state, "tuned")); !os.IsNotExist(err) || len(files) != 0 {
+				t.Fatalf("unexpected tune backups: %v, %v", files, err)
+			}
+		})
+	}
+}
+
+func TestTuneApplyRechecksResolvedAgentsDirectory(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	link := filepath.Join(t.TempDir(), "agents")
+	if err := os.Symlink(filepath.Dir(path), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_AGENTS", link)
+	a.tuneCommand = func(string, string) ([]byte, error) {
+		other := t.TempDir()
+		if err := os.Symlink(path, filepath.Join(other, "cache.md")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other, link); err != nil {
+			t.Fatal(err)
+		}
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+	}
+	if err := a.tune(&bytes.Buffer{}, "cache", true); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("apply error = %v, want outside-directory refusal after directory changes", err)
+	}
+	if got := workerRead(t, path); got != tuneOriginal {
+		t.Fatalf("original target changed: %q", got)
+	}
+}
+
+func TestTuneCommandIsIsolated(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	t.Setenv("PATH", dir)
+	t.Setenv("SUBCONSCIOUS", "on")
+	script := "#!/bin/sh\n[ \"$SUBCONSCIOUS\" = off ] || exit 1\n[ \"$SUBCONSCIOUS_CHILD\" = 1 ] || exit 2\n[ \"$#\" = 8 ] || exit 3\n[ \"$1\" = -p ] && [ \"$2\" = --model ] && [ \"$3\" = chosen ] || exit 4\n[ \"$4\" = --tools ] && [ \"$5\" = \"\" ] || exit 5\n[ \"$6\" = --no-session-persistence ] && [ \"$7\" = --output-format ] && [ \"$8\" = text ] || exit 6\nIFS= read -r prompt\nprintf '%s' \"$prompt\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := runTuneClaude("chosen", "evidence\n")
+	if err != nil || string(got) != "evidence" {
+		t.Fatalf("command output %q, err %v", got, err)
+	}
+}
+
+func TestTuneEvidenceIsBoundedAndUsesLedgerFirst(t *testing.T) {
+	a, _ := tuneFixture(t, 0)
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	for i := 0; i < 45; i++ {
+		id := fmt.Sprintf("judged-%02d", i)
+		checkinRows(t, ledger,
+			map[string]any{"at": i, "event": "started", "job": id, "agent": "cache", "prompt": strings.Repeat("õ", 700), "stimulus": "word", "word": "cache"},
+			map[string]any{"at": i + 1, "event": "finished", "job": id, "note": strings.Repeat("ö", 1000)},
+			map[string]any{"at": i + 2, "event": "reviewed", "job": id, "verdict": "ignored", "cause": "off-topic", "evidence": "observed behavior", "reason": "kept working"},
+		)
+	}
+	for i := 0; i < 25; i++ {
+		for _, woke := range []bool{false, true} {
+			id := fmt.Sprintf("silent-%t-%02d", woke, i)
+			checkinRows(t, ledger,
+				map[string]any{"at": i, "event": "started", "job": id, "agent": "cache", "prompt": strings.Repeat("ü", 350)},
+				map[string]any{"at": i + 1, "event": "finished", "job": id, "woke": woke, "reason": "gate decision", "note": "draft that was never sent"},
+			)
+		}
+	}
+	saved := filepath.Join(a.state, "runs", "judged-44", "job.json")
+	if err := os.MkdirAll(filepath.Dir(saved), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	checkinRows(t, saved, map[string]any{"prompt": "SHOULD_NOT_REPLACE_LEDGER"})
+	a.tuneCommand = func(_ string, prompt string) ([]byte, error) {
+		if strings.Count(prompt, "(judged)\n") != 40 || strings.Count(prompt, "(declined)\n") != 20 || strings.Count(prompt, "(no note)\n") != 20 {
+			t.Fatalf("evidence counts are wrong: judged %d, declined %d, silent %d", strings.Count(prompt, "(judged)\n"), strings.Count(prompt, "(declined)\n"), strings.Count(prompt, "(no note)\n"))
+		}
+		for _, text := range []string{strings.Repeat("õ", 601), strings.Repeat("ö", 901), strings.Repeat("ü", 301), "SHOULD_NOT_REPLACE_LEDGER", "Row judged-04 (judged)"} {
+			if strings.Contains(prompt, text) {
+				t.Errorf("prompt contains excluded evidence %q", text)
+			}
+		}
+		for _, text := range []string{strings.Repeat("õ", 600), strings.Repeat("ö", 900), strings.Repeat("ü", 300), "stimulus: word", "cause: off-topic", "evidence: observed behavior"} {
+			if !strings.Contains(prompt, text) {
+				t.Errorf("prompt lacks %q", text)
+			}
+		}
+		if strings.Index(prompt, "Row judged-44") > strings.Index(prompt, "Row judged-43") {
+			t.Error("judged notes are not newest first")
+		}
+		if strings.LastIndex(prompt, "(judged)\n") > strings.Index(prompt, "(declined)\n") ||
+			strings.LastIndex(prompt, "(declined)\n") > strings.Index(prompt, "(no note)\n") {
+			t.Error("evidence is not grouped by outcome")
+		}
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n- Based on rows judged-44 and judged-43.\n"), nil
+	}
+	if err := a.tune(&bytes.Buffer{}, "cache", false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTuneAcceptsNoSuggestedChanges(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	a.tuneCommand = func(_, _ string) ([]byte, error) {
+		return []byte("<<<FILE\n" + tuneOriginal + "FILE>>>\nChanges:\n"), nil
+	}
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"tune", "cache"}, strings.NewReader(""), &out, &stderr); code != 0 {
+		t.Fatalf("tune exited %d: %s", code, &stderr)
+	}
+	if strings.Contains(out.String(), "@@") || !strings.Contains(out.String(), "Changes:") || workerRead(t, path) != tuneOriginal {
+		t.Fatalf("unchanged proposal returned %q", &out)
+	}
+}

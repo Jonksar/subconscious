@@ -24,7 +24,7 @@ type hookHarness struct {
 func newHookHarness(t *testing.T) *hookHarness {
 	t.Helper()
 	testAgentsDir(t)
-	for _, name := range []string{childEnv, "SUBCONSCIOUS", "SUBCONSCIOUS_SKIP_PREFIXES"} {
+	for _, name := range []string{childEnv, "SUBCONSCIOUS", "SUBCONSCIOUS_SKIP_PREFIXES", "SUBCONSCIOUS_EVERY", "SUBCONSCIOUS_FOLLOWUP"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "")
@@ -134,6 +134,7 @@ func TestHookPromptEligibility(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHookHarness(t)
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 			event := hookTestEvent("s1")
 			event["prompt"], event["cwd"] = tc.prompt, tc.cwd
 			event["transcript_path"] = "/sessions/s1.jsonl"
@@ -252,6 +253,7 @@ printf '{"useful":true,"note":"%s","sources":[]}' "$fact" > "$2"`))
 
 func TestHookDeadWorkerLockDoesNotBlock(t *testing.T) {
 	h := newHookHarness(t)
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 	hookWriteLock(t, h.a.state, "s1", 999999, 0)
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
 	if len(h.calls) != 1 {
@@ -291,6 +293,7 @@ func TestHookResearcherChildSkipsHooks(t *testing.T) {
 
 func TestHookOffStopsResearchAndKeepsDelivery(t *testing.T) {
 	h := newHookHarness(t)
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 	hookRun(t, h.a, []string{"off"}, nil)
 	hookPlant(t, h.a.state, "s1", "j1", 0)
 	if output := hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1")); !strings.Contains(output, hookNote) {
@@ -496,6 +499,7 @@ func TestHookToolWithNothingReadyPrintsNothing(t *testing.T) {
 
 func TestHookDeliverySurvivesFailedStartAndLockIsReleased(t *testing.T) {
 	h := newHookHarness(t)
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 	hookPlant(t, h.a.state, "s1", "j1", 0)
 	h.a.spawn = func(string) (int, error) { return 0, errors.New("spawn failed") }
 	if output := hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1")); !strings.Contains(output, hookNote) {
@@ -540,6 +544,7 @@ func TestHookLockExpiryFollowsResearchTimeout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHookHarness(t)
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 			t.Setenv("SUBCONSCIOUS_TIMEOUT", tc.timeout)
 			hookWriteLock(t, h.a.state, "s1", os.Getpid(), tc.age)
 			hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
@@ -576,7 +581,7 @@ func TestHookCleanupOldNoteDirectories(t *testing.T) {
 	}
 }
 
-func TestHookToolMissingSessionDirectoryDoesNoOtherWork(t *testing.T) {
+func TestHookToolWithoutNotesCountsTurnsAndPrintsNothing(t *testing.T) {
 	h := newHookHarness(t)
 	oldPath := hookPlant(t, h.a.state, "old-session", "old", 0)
 	oldTime := time.Now().Add(-noteTTL - time.Minute)
@@ -586,6 +591,10 @@ func TestHookToolMissingSessionDirectoryDoesNoOtherWork(t *testing.T) {
 	lock := hookWriteLock(t, h.a.state, "dead-session", 999999, 0)
 	if output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
 		t.Fatalf("empty tool output = %q", output)
+	}
+	state, err := h.a.readSession("s1")
+	if err != nil || state.Turns["existing-work"] != 1 {
+		t.Fatalf("turns with no notes = %v, error %v", state.Turns, err)
 	}
 	for _, path := range []string{oldPath, lock} {
 		if _, err := os.Stat(path); err != nil {

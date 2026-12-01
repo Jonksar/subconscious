@@ -12,9 +12,10 @@
 
 ## What is subconscious?
 
-subconscious runs read-only research agents behind Claude Code. On eligible prompts they search your
-project, your [Hindsight](https://github.com/vectorize-io/hindsight) memory and the web, and send
-the session one short note only when they find something that would change what it does.
+subconscious runs read-only research sub-minds behind Claude Code. A prompt, a word in the work or
+a stretch of tool calls can wake one. Sub-minds search your project, the web and your team's
+[Hindsight memory](https://github.com/vectorize-io/hindsight). They send a short note only when a
+finding could change what the main agent does.
 
 ![Two terminal sessions side by side. Without subconscious the agent adds a Redis cache and commits it. With subconscious the agent also reports that the team rejected Redis earlier and says to check before opening a pull request.](docs/demo.gif)
 
@@ -35,8 +36,8 @@ It helps when the answer is in your own history, and does little for facts the m
 
 - **Self-reported.** Author's machine, week to 2026-11-27, `gpt-6-luna`. Evals used medium effort;
   usage includes early low-effort runs. Not independently reproduced.
-- **Measured before agents could read project files.** The usage figures are from the single built-in agent
-  without project access. They have not been re-measured since.
+- **Measured before sub-minds could read project files.** The usage figures are from the single built-in
+  sub-mind without project access. They have not been re-measured since.
 - **The judge is a model.** `review` decides used or ignored from what the agent did next, and it errs
   towards "used".
 - **Where it showed no gain.** On a request built on a retired public API, Claude Sonnet and Haiku both got
@@ -67,43 +68,48 @@ to `~/.claude/settings.json`:
 }
 ```
 
-## Agents
+## Sub-minds
 
-Each agent is a Markdown file in `~/.config/subconscious/agents`. The file says what to research; up to four
-can run per eligible prompt, and notes carry their agent's name.
+Each sub-mind is a Markdown file in `~/.config/subconscious/agents`. The trigger says when to research.
+Words can wake the sub-mind during work or on a short prompt. The body says what to research.
 
 ```markdown
-Research the libraries and APIs mentioned in the request.
-Check the project's installed versions and upstream documentation for relevant constraints.
+---
+words: deprecated, breaking change
+when: The request depends on the current behaviour of an external API.
+---
+Check the API version in the project and read the current official documentation.
 ```
 
-With no files, one built-in agent named `research` runs. `subconscious agents init` writes it to
-`research.md` so you can edit it. The bar for what is worth sending is the same for every agent and is not
-configurable. Details are in [How it works](docs/how-it-works.md#agents).
+With no valid files, four built-in sub-minds run. `subconscious agents init` writes them for you to edit.
+Up to four files load. Plain Markdown files still work. Notes carry the sub-mind's name, and the
+follow-up checks whether the main agent used the note. [How it works](docs/how-it-works.md#sub-minds)
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `subconscious agents [init]` | List the agents in use, or write the built-in one to a file |
-| `subconscious log [-n N]` | Recent jobs with outcome and note, including notes judged not useful |
-| `subconscious research "TEXT"` | Run an agent in the foreground and print its outcome |
+| `subconscious agents [init]` | List active sub-minds or write the four built-in files |
+| `subconscious log [-n N]` | Show recent jobs and their outcomes |
+| `subconscious research "TEXT"` | Run a sub-mind in the foreground and print its outcome |
 | `subconscious off` / `on` | Stop or resume starting research |
-| `subconscious stats` | Runs, note rate, time and tokens for the last seven days |
-| `subconscious review` | Judge recent notes against what the agent did next |
+| `subconscious stats` | Show runs, note rate, time, tokens and verdicts for the last seven days |
+| `subconscious review` | Judge recent notes against what the main agent did next |
+| `subconscious record [NAME]` | Show the ledger record for one or all sub-minds |
+| `subconscious tune NAME [--apply]` | Propose edits to a sub-mind file and optionally apply them |
 | `subconscious eval FILE` | Run an eval set against the decision bar |
 
 Settings and limits are in [How it works](docs/how-it-works.md#settings).
 
 ## Before you leave it on
 
-- **Agents read your project.** Each job runs in the session's directory in a read-only sandbox and can run
+- **Sub-minds read your project.** Each job runs in the session's directory in a read-only sandbox and can run
   read-only commands.
-- **Web queries leave the machine.** Agents are told to search on public terms only. That is an instruction
+- **Web queries leave the machine.** Sub-minds are told to search on public terms only. That is an instruction
   to a model, not a filter.
 - **Web text reaches the main agent.** A note is framed as context and capped at 1500 characters, but a page
   can still mislead an agent into passing on something false.
-- **Every job uses your Codex plan.** Cost grows with the number of agent files, and there is no daily limit.
+- **Every job uses your Codex plan.** Cost grows with the number of sub-minds, and there is no daily limit.
 
 ## License
 

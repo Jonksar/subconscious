@@ -37,7 +37,8 @@ func TestStatsReportsWindowedOutcomesAndMeasuredUsage(t *testing.T) {
 	recent := float64(time.Now().Add(-24 * time.Hour).Unix())
 	old := float64(time.Now().Add(-8 * 24 * time.Hour).Unix())
 	for i := 0; i < 6; i++ {
-		checkinRows(t, path, map[string]any{"at": recent, "event": "started", "job": fmt.Sprint(i)})
+		stimulus := []string{"word", "turns", "", "", "", ""}[i]
+		checkinRows(t, path, map[string]any{"at": recent, "event": "started", "job": fmt.Sprint(i), "stimulus": stimulus})
 	}
 	for i, seconds := range []int{10, 20, 30, 40} {
 		row := map[string]any{"at": recent, "event": "finished", "job": fmt.Sprint(i), "seconds": seconds}
@@ -52,9 +53,11 @@ func TestStatsReportsWindowedOutcomesAndMeasuredUsage(t *testing.T) {
 		checkinRows(t, path, map[string]any{"at": recent, "event": "delivered", "job": fmt.Sprint(i), "via": via})
 	}
 	for i, verdict := range []string{"used", "ignored", "unclear"} {
-		checkinRows(t, path, map[string]any{"at": recent, "event": "reviewed", "job": fmt.Sprint(i), "verdict": verdict})
+		by := []string{"followup", "review", ""}[i]
+		checkinRows(t, path, map[string]any{"at": recent, "event": "reviewed", "job": fmt.Sprint(i), "verdict": verdict, "by": by})
 	}
 	checkinRows(t, path,
+		map[string]any{"at": recent, "event": "finished", "job": "4", "woke": false},
 		map[string]any{"at": recent, "event": "expired", "job": "expired"},
 		map[string]any{"at": old, "event": "started", "job": "old"},
 		map[string]any{"at": old, "event": "finished", "job": "old", "seconds": 100, "input_tokens": 1000},
@@ -62,7 +65,9 @@ func TestStatsReportsWindowedOutcomesAndMeasuredUsage(t *testing.T) {
 	)
 	want := "Runs: 6\nNotes sent: 4 (66.7%)\nMedian research seconds: 25.0\n" +
 		"Input tokens: 400 total, 200.0 per run (50.0% cached; 2 measured runs)\n" +
-		"Delivery: 3 tool, 1 prompt\nExpired notes: 1\nReviews: 1 used, 1 ignored, 1 unclear, 1 not reviewed\n"
+		"Delivery: 3 tool, 1 prompt\nExpired notes: 1\nReviews: 1 used, 1 ignored, 1 unclear, 1 not reviewed\n" +
+		"Wakes: 4 prompt, 1 word, 1 turns\nDeclined: 1 (20.0%)\n" +
+		"Verdicts by follow-up: 1 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 1 ignored, 1 unclear\n"
 	if got := hookRun(t, a, []string{"stats"}, nil); got != want {
 		t.Fatalf("stats = %q, want %q", got, want)
 	}
@@ -98,7 +103,9 @@ func TestStatsAggregatesAgentsIncludingLegacyRows(t *testing.T) {
 	)
 	want := "Runs: 2\nNotes sent: 2 (50.0%)\nMedian research seconds: 0.0\n" +
 		"Input tokens: 0 total, 0.0 per run (0.0% cached; 0 measured runs)\n" +
-		"Delivery: 1 tool, 1 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, 2 not reviewed\n"
+		"Delivery: 1 tool, 1 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, 2 not reviewed\n" +
+		"Wakes: 2 prompt, 0 word, 0 turns\nDeclined: 0 (0.0%)\n" +
+		"Verdicts by follow-up: 0 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 0 ignored, 0 unclear\n"
 	got := hookRun(t, a, []string{"stats"}, nil)
 	if got != want {
 		t.Fatalf("stats = %q, want %q", got, want)
@@ -135,8 +142,10 @@ func TestStatsRatesOnlyRunsStartedInWindow(t *testing.T) {
 			}
 			want := fmt.Sprintf("Runs: %d\nNotes sent: %d (%s%%)\nMedian research seconds: 0.0\n"+
 				"Input tokens: 0 total, 0.0 per run (0.0%% cached; 0 measured runs)\n"+
-				"Delivery: %d tool, 2 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, %d not reviewed\n",
-				tc.runs, 2+tc.delivered, tc.rate, tc.delivered, 2+tc.delivered)
+				"Delivery: %d tool, 2 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, %d not reviewed\n"+
+				"Wakes: %d prompt, 0 word, 0 turns\nDeclined: 0 (0.0%%)\n"+
+				"Verdicts by follow-up: 0 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 0 ignored, 0 unclear\n",
+				tc.runs, 2+tc.delivered, tc.rate, tc.delivered, 2+tc.delivered, tc.runs)
 			if got := hookRun(t, a, []string{"stats"}, nil); got != want {
 				t.Fatalf("stats = %q, want %q", got, want)
 			}
@@ -240,7 +249,7 @@ printf '%s' "$FAKE_ANSWER" > "$output"`))
 }
 
 func TestReviewJudgesDeliveredEvidenceInAnIsolatedChild(t *testing.T) {
-	dir := checkinJudge(t, `{"verdict":"used","reason":"applied the finding"}`)
+	dir := checkinJudge(t, `{"verdict":"used","cause":"","evidence":"following assistant response","reason":"applied the finding"}`)
 	t.Setenv("SUBCONSCIOUS", "off")
 	a := app{state: t.TempDir()}
 	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
@@ -260,7 +269,8 @@ func TestReviewJudgesDeliveredEvidenceInAnIsolatedChild(t *testing.T) {
 	}
 	events := hookEvents(t, a.state, "reviewed")
 	if len(events) != 1 || events[0]["job"] != "job" || events[0]["agent"] != "research" ||
-		events[0]["verdict"] != "used" || events[0]["reason"] != "applied the finding" {
+		events[0]["verdict"] != "used" || events[0]["reason"] != "applied the finding" ||
+		events[0]["by"] != "review" || events[0]["evidence"] != "following assistant response" {
 		t.Fatalf("reviewed events = %v", events)
 	}
 	task := workerRead(t, filepath.Join(dir, "task"))
@@ -291,7 +301,7 @@ func TestReviewJudgesDeliveredEvidenceInAnIsolatedChild(t *testing.T) {
 }
 
 func TestReviewBoundsTheDeliveredExcerptInUnicodeCharacters(t *testing.T) {
-	dir := checkinJudge(t, `{"verdict":"used","reason":"supported"}`)
+	dir := checkinJudge(t, `{"verdict":"used","cause":"","evidence":"õõ","reason":"supported"}`)
 	a := app{state: t.TempDir()}
 	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -390,7 +400,7 @@ func TestConcurrentReviewsJudgeEachNoteOnce(t *testing.T) {
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
 sleep 0.05
-printf '%s' '{"verdict":"used","reason":"supported"}' > "$2"`))
+printf '%s' '{"verdict":"used","cause":"","evidence":"post-delivery response","reason":"supported"}' > "$2"`))
 	a := app{state: t.TempDir()}
 	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")

@@ -61,12 +61,50 @@ func writeJSON(path string, value any) error {
 	return os.WriteFile(path, data.Bytes(), 0666)
 }
 
+func writeJSONAtomic(path string, value any) error {
+	var data bytes.Buffer
+	if err := encodeJSON(&data, value); err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data.Bytes(), keepTempPermissions)
+}
+
+// Keep CreateTemp's 0600 permissions as restricted by the process umask.
+const keepTempPermissions os.FileMode = ^os.FileMode(0)
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".subconscious-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if perm != keepTempPermissions {
+		if err := tmp.Chmod(perm); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	_, writeErr := tmp.Write(data)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 func readJSON(path string, value any) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	return json.Unmarshal(data, value)
+}
+
+func readJSONOptional(path string, value any) error {
+	err := readJSON(path, value)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func appendJSON(path string, value any) error {
@@ -148,6 +186,8 @@ func lockPID(path string) (int, error) {
 	return strconv.Atoi(strings.TrimSpace(string(data)))
 }
 
+func parallelLimit() int { return envInt("SUBCONSCIOUS_MAX_PARALLEL", 4) }
+
 func (a app) liveLocks() map[string]bool {
 	dir := filepath.Join(a.state, "running")
 	entries, _ := os.ReadDir(dir)
@@ -176,6 +216,17 @@ func (a app) liveLocks() map[string]bool {
 }
 
 type ledgerRow struct {
+	Cwd          string          `json:"cwd"`
+	When         string          `json:"when"`
+	Stimulus     string          `json:"stimulus"`
+	Steps        int             `json:"steps"`
+	Interval     int             `json:"interval"`
+	Word         string          `json:"word"`
+	Woke         *bool           `json:"woke"`
+	By           string          `json:"by"`
+	Cause        string          `json:"cause"`
+	Evidence     string          `json:"evidence"`
+	Reason       string          `json:"reason"`
 	Agent        string          `json:"agent"`
 	At           float64         `json:"at"`
 	Event        string          `json:"event"`
@@ -283,6 +334,17 @@ func (a app) pruneRuns() {
 			_ = os.RemoveAll(filepath.Join(root, dir.Name()))
 		}
 	}
+	root = filepath.Join(a.state, "sessions")
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > runTTL {
+			_ = os.Remove(filepath.Join(root, entry.Name()))
+		}
+	}
 }
 
 func agentName(name string) string {
@@ -290,4 +352,11 @@ func agentName(name string) string {
 		return "research"
 	}
 	return name
+}
+
+func stimulusName(stimulus string) string {
+	if stimulus == "" {
+		return "prompt"
+	}
+	return stimulus
 }
