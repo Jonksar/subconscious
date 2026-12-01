@@ -255,7 +255,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			continue
 		}
 		request := prompt
-		if wake != "prompt" {
+		if tool {
 			request = recent()
 		}
 		j := job{Session: session, Agent: mind.Name, Instructions: mind.Instructions, When: mind.When,

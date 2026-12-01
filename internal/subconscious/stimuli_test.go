@@ -124,6 +124,51 @@ func TestWordBoundaries(t *testing.T) {
 	}
 }
 
+func TestHookWakeKeepsTriggeringContext(t *testing.T) {
+	for _, tc := range []struct {
+		name, via, stimulus, request string
+		turns                        int
+	}{
+		{"prompt word", "prompt", "word", "is ioutil deprecated?", 1},
+		{"tool word", "tool", "word", "Inspecting existing API usage.", 1},
+		{"turns", "tool", "turns", "Inspecting existing API usage.", 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workerEnv(t)
+			h := newHookHarness(t)
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "apis.md", "---\nwords: deprecated\n---\nCheck API docs.")
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
+printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
+			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+			checkinRows(t, transcript, map[string]any{"type": "user", "message": map[string]any{"content": "Review the existing API usage."}})
+			checkinTranscript(t, transcript, time.Now(), "one", "Inspecting existing API usage.")
+			event := hookTestEvent("s")
+			event["prompt"], event["transcript_path"] = "is ioutil deprecated?", transcript
+			if tc.name == "tool word" {
+				event["tool_response"] = "ioutil is deprecated"
+			}
+			for range tc.turns {
+				hookRun(t, h.a, []string{"hook", tc.via}, event)
+			}
+			rows := hookEvents(t, h.a.state, "started")
+			if len(rows) != 1 || rows[0]["stimulus"] != tc.stimulus {
+				t.Fatalf("started = %v, want one %s wake", rows, tc.stimulus)
+			}
+			runDir := filepath.Join(h.a.state, "runs", rows[0]["job"].(string))
+			hookRun(t, h.a, []string{"worker", runDir}, nil)
+			task := workerRead(t, filepath.Join(runDir, "task.md"))
+			request, conversation, ok := strings.Cut(task, "## Recent conversation, oldest first")
+			if !ok || !strings.Contains(request, "<request>\n"+tc.request+"\n</request>") {
+				t.Fatalf("research request lacks %q: %s", tc.request, request)
+			}
+			if !strings.Contains(conversation, "user: Review the existing API usage.") ||
+				!strings.Contains(conversation, "assistant: Inspecting existing API usage.") {
+				t.Fatalf("research lost conversation: %s", conversation)
+			}
+		})
+	}
+}
+
 func TestHookWordUsesRecentWorkOncePerSession(t *testing.T) {
 	h := newHookHarness(t)
 	dir := os.Getenv("SUBCONSCIOUS_AGENTS")

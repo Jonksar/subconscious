@@ -62,7 +62,9 @@ timeouts, `unclear` verdicts and notes ignored as `late` leave it unchanged. Eac
 interval once. Adjusted values stay between 25 and 1000 tool calls and are stored in `intervals.json`
 in the state directory.
 
-Word and turns jobs get the most recent 15 main-agent assistant messages, up to 6,000 characters.
+Word jobs started by a prompt hook get that prompt as the request and retain the transcript as recent
+conversation. Tool-hook word and turns jobs get the most recent 15 main-agent assistant messages as
+the request, up to 6,000 characters.
 Gate worktrees and the researcher's own thread are skipped. Each session can run one job per sub-mind
 at a time. Four jobs can run across sessions by default. Follow-ups share those slots.
 
