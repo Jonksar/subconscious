@@ -18,9 +18,9 @@ const (
 )
 
 type mindStatus struct {
-	used, settled int
-	retired       bool
-	retireCheck   bool
+	used, settled             int
+	retired                   bool
+	retireUsed, retireSettled int
 }
 
 func (s mindStatus) String() string {
@@ -36,27 +36,37 @@ func (s mindStatus) String() string {
 
 func mindStatuses(rows []ledgerRow) map[string]mindStatus {
 	statuses := map[string]mindStatus{}
-	closed := map[string]bool{}
-	for _, row := range slices.Backward(rows) {
+	windows := map[string][]bool{}
+	for _, row := range rows {
 		name := row.Agent
-		if closed[name] {
-			continue
-		}
 		switch row.Event {
 		case "retired":
 			status := statuses[name]
 			status.retired = true
+			status.retireUsed, status.retireSettled = 0, 0
 			statuses[name] = status
 		case "revived":
-			closed[name] = true
+			delete(statuses, name)
+			delete(windows, name)
 		case "reviewed":
 			status := statuses[name]
-			status.retireCheck = status.retireCheck || row.RetireCheck
-			if status.settled < verdictWindow && (row.Verdict == "used" || (row.Verdict == "ignored" && row.Cause != "late")) {
-				status.settled++
+			if row.Verdict == "used" || (row.Verdict == "ignored" && row.Cause != "late") {
+				window := windows[name]
+				if len(window) == verdictWindow {
+					if window[0] {
+						status.used--
+					}
+					window = window[1:]
+				}
+				window = append(window, row.Verdict == "used")
+				windows[name] = window
+				status.settled = len(window)
 				if row.Verdict == "used" {
 					status.used++
 				}
+			}
+			if row.RetireCheck && !status.retired && status.retireSettled == 0 && status.settled >= probationVerdicts && status.used*5 < status.settled {
+				status.retireUsed, status.retireSettled = status.used, status.settled
 			}
 			statuses[name] = status
 		}
@@ -136,12 +146,12 @@ func (a app) syncRetirements(rows []ledgerRow) error {
 	statuses := mindStatuses(rows)
 	retired := retiredAgents(statuses)
 	for name, status := range statuses {
-		if !status.retireCheck || status.retired || status.settled < probationVerdicts || status.used*5 >= status.settled {
+		if status.retired || status.retireSettled == 0 {
 			continue
 		}
 		retired[name] = true
 		if err := a.changeRetirement(map[string]any{
-			"event": "retired", "agent": name, "used": status.used, "settled": status.settled,
+			"event": "retired", "agent": name, "used": status.retireUsed, "settled": status.retireSettled,
 		}, retired); err != nil {
 			return err
 		}

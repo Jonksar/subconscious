@@ -60,7 +60,8 @@ the used and settled counts. It stays retired until a later `revived` row. Retir
 and turns wakes. It keeps the sub-mind's file, notes, record and interval. Pending follow-ups can still
 settle and update the window.
 New verdict rows carry `retirement_check` to mark the window. `subconscious review` retries an
-unfinished retirement from those saved verdicts. Older verdict rows alone do not trigger retirement.
+unfinished retirement using the counts at the first qualifying marked verdict, even if later
+verdicts improve the window. Older verdict rows alone do not trigger retirement.
 
 The state directory caches retired names in `retired.json`, such as `{"NAME": true}`. Each retirement
 or revival marks `.retired-cache-ready` false before appending the ledger event, then replaces the

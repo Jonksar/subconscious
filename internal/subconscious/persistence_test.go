@@ -39,6 +39,7 @@ func TestPersistenceWindowUsesLastThirtySettledRowsSinceRevival(t *testing.T) {
 	a := app{state: t.TempDir()}
 	ledger := filepath.Join(a.state, "ledger.jsonl")
 	addVerdicts(t, a, "cache", 0, 30)
+	checkinRows(t, ledger, map[string]any{"event": "reviewed", "agent": "cache", "verdict": "ignored", "retirement_check": true})
 	checkinRows(t, ledger, map[string]any{"event": "revived", "agent": "cache"})
 	addVerdicts(t, a, "cache", 0, 30)
 	checkinRows(t, ledger, map[string]any{"event": "revived", "agent": "cache"})
@@ -58,6 +59,23 @@ func TestPersistenceWindowUsesLastThirtySettledRowsSinceRevival(t *testing.T) {
 	addVerdicts(t, a, "cache", 1, 0)
 	if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tpersists 6/30 used\n") {
 		t.Fatalf("agents with rolling window = %q", got)
+	}
+	hookRun(t, a, []string{"review"}, nil)
+	if rows := hookEvents(t, a.state, "retired"); len(rows) != 0 {
+		t.Fatalf("revival kept an old pending retirement: %v", rows)
+	}
+	checkinRows(t, ledger, map[string]any{"event": "reviewed", "agent": "cache", "verdict": "ignored", "retirement_check": true})
+	for range 10 {
+		checkinRows(t, ledger, map[string]any{"event": "reviewed", "agent": "cache", "verdict": "used", "retirement_check": true})
+	}
+	hookRun(t, a, []string{"review"}, nil)
+	hookRun(t, a, []string{"review"}, nil)
+	rows := hookEvents(t, a.state, "retired")
+	if len(rows) != 1 || rows[0]["used"] != float64(5) || rows[0]["settled"] != float64(30) {
+		t.Fatalf("rolling retirement = %v, want first crossing 5/30", rows)
+	}
+	if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 11/30 used\n") {
+		t.Fatalf("retired rolling current window = %q", got)
 	}
 }
 
@@ -154,7 +172,11 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 			dir := testAgentsDir(t)
 			writeAgentFile(t, dir, "research.md", tuneOriginal)
 			a := app{state: t.TempDir()}
-			addVerdicts(t, a, "research", 0, 19)
+			initialUsed := 0
+			if tc.markerFails {
+				initialUsed = 3
+			}
+			addVerdicts(t, a, "research", initialUsed, 19-initialUsed)
 			at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
 			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
 			checkinTranscript(t, transcript, at.Add(time.Second), "after", "Looked at other work.")
@@ -249,13 +271,28 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 				if rows := hookEvents(t, a.state, "retired"); len(rows) != 0 {
 					t.Fatalf("marker failure appended retirement: %v", rows)
 				}
+				t.Setenv("FAKE_ANSWER", `{"verdict":"used","cause":"","evidence":"Looked at other work.","reason":"used later"}`)
+				for i := range 2 {
+					id := fmt.Sprintf("later-%d", i)
+					checkinDelivered(t, a, id, at, transcript)
+					runDir := filepath.Join(a.state, "runs", id)
+					checkinRows(t, filepath.Join(runDir, "followup.json"),
+						map[string]any{"job": id, "agent": "research", "session": "session", "delivered": at.Unix()})
+					expectRefusal(t, a, ".retired-cache-ready", "followup", runDir)
+				}
+				if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tpersists 5/22 used\n") {
+					t.Fatalf("current window after later verdicts = %q", got)
+				}
 				if err := os.Remove(filepath.Join(a.state, ".retired-cache-ready")); err != nil {
 					t.Fatal(err)
 				}
 				hookRun(t, a, []string{"review"}, nil)
 				hookRun(t, a, []string{"review"}, nil)
-				if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 20 {
+				if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 22 {
 					t.Fatalf("repair judged another verdict: %v", rows)
+				}
+				if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 5/22 used\n") {
+					t.Fatalf("retired current window = %q", got)
 				}
 				wantRetired = 1
 			}
@@ -264,7 +301,7 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 				t.Fatalf("retirements = %v, want %d", rows, wantRetired)
 			}
 			if wantRetired == 1 {
-				wantUsed := float64(0)
+				wantUsed := float64(initialUsed)
 				if tc.answer == "used" {
 					wantUsed = 1
 				}
@@ -283,11 +320,16 @@ func TestReviewRecoversRetirementAfterRetiredRowAppendFails(t *testing.T) {
 	h := newHookHarness(t)
 	dir, _ := agentsPath()
 	writeAgentFile(t, dir, "cache.md", tuneOriginal)
-	addVerdicts(t, h.a, "cache", 0, 19)
+	addVerdicts(t, h.a, "cache", 3, 16)
 	ledger := filepath.Join(h.a.state, "ledger.jsonl")
 	checkinRows(t, ledger, map[string]any{
 		"event": "reviewed", "agent": "cache", "job": "settled", "verdict": "ignored", "retirement_check": true,
 	})
+	later, err := os.OpenFile(ledger, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer later.Close()
 	if err := os.Chmod(ledger, 0400); err != nil {
 		t.Fatal(err)
 	}
@@ -295,17 +337,26 @@ func TestReviewRecoversRetirementAfterRetiredRowAppendFails(t *testing.T) {
 	if rows := hookEvents(t, h.a.state, "retired"); len(rows) != 0 {
 		t.Fatalf("failed append published retirement: %v", rows)
 	}
+	for range 2 {
+		if err := encodeJSON(later, map[string]any{"event": "reviewed", "agent": "cache", "verdict": "used", "retirement_check": true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectRefusal(t, h.a, "ledger.jsonl", "review")
 	if err := os.Chmod(ledger, 0600); err != nil {
 		t.Fatal(err)
 	}
 	hookRun(t, h.a, []string{"review"}, nil)
 	hookRun(t, h.a, []string{"review"}, nil)
 	rows := hookEvents(t, h.a.state, "retired")
-	if len(rows) != 1 || rows[0]["agent"] != "cache" || rows[0]["used"] != float64(0) || rows[0]["settled"] != float64(20) {
-		t.Fatalf("recovered retirement = %v, want cache 0/20 once", rows)
+	if len(rows) != 1 || rows[0]["agent"] != "cache" || rows[0]["used"] != float64(3) || rows[0]["settled"] != float64(20) {
+		t.Fatalf("recovered retirement = %v, want cache 3/20 once", rows)
 	}
-	if rows := hookEvents(t, h.a.state, "reviewed"); len(rows) != 20 {
+	if rows := hookEvents(t, h.a.state, "reviewed"); len(rows) != 22 {
 		t.Fatalf("retirement repair changed verdicts: %v", rows)
+	}
+	if got := hookRun(t, h.a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 5/22 used\n") {
+		t.Fatalf("retired current window = %q", got)
 	}
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("retired"))
 	if len(h.calls) != 0 {
