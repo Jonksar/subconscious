@@ -37,8 +37,8 @@ flowchart TB
   AT -->|"used"| F["<b>Follow-up</b><br/>the sub-mind reads what the agent did next"]
   AW -.->|"passed over: ignored"| F
   F --> R["<b>Record</b> of verdicts per sub-mind"]
-  R -->|"used 1 in 5 or more: persists"| M
-  R -.->|"used under 1 in 5: retires"| X(["Retired: stops waking"])
+  R -->|"proves useful: persists"| M
+  R -.->|"not useful enough: retires"| X(["Retired: stops waking"])
 ```
 
 ## Vocabulary
@@ -58,7 +58,7 @@ flowchart TB
 | Record | What a sub-mind has learned about its own worth | Its wakes, declines, notes and verdicts, read on its next run |
 | Checking in | Looking on a rhythm instead of waiting to notice | The wake every N steps |
 | Interval | Content that is consistently passed over is presented less often | Each sub-mind's steps between unprompted wakes; widens when those wakes come to nothing, narrows when a note from one is used |
-| Retirement | Content that is consistently passed over stops being presented | A sub-mind whose notes are used less than one time in five over its last 20 to 30 settled verdicts stops waking until revived |
+| Retirement | Content that is consistently passed over stops being presented | A sub-mind that fails its [persistence check](how-it-works.md#persistence) stops waking until revived |
 | Reprogramming | Deliberate, repeated correction changes the automatic response | `subconscious tune`, which rewrites a sub-mind's file from its record |
 
 ## Where the tool follows the model

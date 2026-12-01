@@ -64,13 +64,13 @@ unfinished retirement using the counts at the first qualifying marked verdict, e
 verdicts improve the window. A pending retirement already blocks research and tuning and appears
 retired in status output. Older verdict rows alone do not trigger retirement.
 
-The state directory caches retired names in `retired.json`, such as `{"NAME": true}`. Every new verdict
-and revival marks `.retired-cache-ready` false before appending its ledger event. Reconciliation
-appends all pending retirement events before publishing the complete cache and marking it true under
-the state lock. Hooks read only the cache and its readiness marker.
+The ledger is the source of retirement state. The state directory caches retired names in `retired.json`,
+such as `{"NAME": true}`. Every new verdict and revival marks `.retired-cache-ready` false before appending
+its ledger event. Reconciliation appends all pending retirement events before publishing the complete
+cache and marking it true under the state lock. Hooks read only the cache and its readiness marker.
 An incomplete publication, a missing marked cache or corrupt cache stops new wakes and reports an
 error on stderr. Run `subconscious review` to rebuild it from the ledger. An older state directory
-without the marker or cache keeps every sub-mind eligible until its first review or transition.
+with neither the marker nor the cache keeps every sub-mind eligible until its first review or transition.
 
 `subconscious agents` lists each sub-mind's status, with retired sub-minds last. `subconscious record
 [NAME]` includes the status with the record. `subconscious tune NAME` can help rescue a sub-mind before
@@ -81,14 +81,14 @@ configured. Use `record NAME` to read any sub-mind's history.
 
 ## Which prompts are researched
 
-- A user prompt resets every sub-mind's tool call counter. A `prompt` stimulus wakes all sub-minds
-  and needs at least 40 characters and five words. Bare slash commands, leading tagged blocks and
+- A user prompt resets each eligible sub-mind's tool call counter. A `prompt` stimulus wakes all eligible
+  sub-minds and needs at least 40 characters and five words. Bare slash commands, leading tagged blocks and
   automation prefixes such as `issue-watch report` are skipped. Add prefixes with
   `SUBCONSCIOUS_SKIP_PREFIXES`, one per line.
 - A `word` stimulus wakes a sub-mind when a literal word or phrase appears in a tool name, input or
   response. A short prompt can also wake it this way if it passes the other prompt rules. Letters
   and digits mark the edges of a match. Each word wakes its sub-mind at most once per session.
-- Each main-agent tool call increments every sub-mind's counter. A sub-mind wakes with a `turns`
+- Each main-agent tool call increments each eligible sub-mind's counter. A sub-mind wakes with a `turns`
   stimulus when its counter reaches its current interval, and its own counter resets when the job
   starts. A due turns wake takes precedence over a word match for that sub-mind.
 

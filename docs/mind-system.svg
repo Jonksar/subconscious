@@ -115,7 +115,7 @@
     <circle class="asleep" cx="72" cy="802" r="9"/>
     <text class="ink" x="96" y="806">Asleep: its trigger does not fit this step.</text>
     <circle class="retired" cx="72" cy="828" r="9"/>
-    <text class="ink" x="96" y="832">Retired: under one note in five was used. It no longer wakes.</text>
+    <text class="ink" x="96" y="832">Retired: its notes went unused too often. It wakes again only after revival.</text>
     <circle class="aware" cx="520" cy="802" r="7"/>
     <text class="ink" x="534" y="806">a note reaches awareness</text>
     <circle class="attend" cx="520" cy="828" r="7"/>

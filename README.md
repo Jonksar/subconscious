@@ -12,9 +12,10 @@
 
 ## Only sub-minds that prove useful keep running
 
-subconscious runs read-only research sub-minds beside Claude Code. After at least 20 settled verdicts, a
-sub-mind retires if fewer than 20% of its last 30 settled verdicts since revival are used. Unclear and late
-verdicts do not count.
+subconscious runs read-only research sub-minds beside Claude Code. Each starts on probation. After at least
+20 settled verdicts, a sub-mind retires if fewer than 20% of its last 30 settled verdicts since its latest
+revival are used. Settled verdicts are `used`, or `ignored` with a cause other than `late`. `unclear` does
+not count.
 
 ## The problem
 
@@ -67,8 +68,8 @@ Check the API version in the project and read the current official documentation
 ```
 
 After sending a note, the sub-mind watches the agent's next ten tool calls and records whether the note
-changed what the agent did. `subconscious revive NAME` brings a retired sub-mind back. Write as many as you
-like: the ones that stay are the ones that change the work.
+changed what the agent did. `subconscious revive NAME` brings a retired sub-mind back on probation. Write as
+many as you like: the ones that stay are the ones that change the work.
 
 Four sub-minds are built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Once you add a
 file of your own, only files run; `subconscious agents init` writes the four built-ins as files so you keep
