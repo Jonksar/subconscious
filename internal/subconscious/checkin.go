@@ -268,7 +268,7 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence}
 	wider := answer.Verdict == "ignored" && answer.Cause != "late"
 	if start.Stimulus == "turns" && (wider || answer.Verdict == "used") {
-		return a.ledgerInterval(row, agent, start.Job, start.Steps, wider)
+		return a.ledgerInterval(row, agent, start.Job, wider)
 	}
 	return a.ledger(row)
 }
@@ -389,7 +389,7 @@ func judgeNote(start ledgerRow, note, excerpt string) (verdict, error) {
 }
 
 func guardVerdict(answer verdict, excerpt string) verdict {
-	normalize := func(text string) string { return strings.ToLower(strings.Join(strings.Fields(text), " ")) }
+	normalize := func(text string) string { return strings.Join(strings.Fields(text), " ") }
 	if answer.Verdict == "used" {
 		evidence := normalize(answer.Evidence)
 		switch {

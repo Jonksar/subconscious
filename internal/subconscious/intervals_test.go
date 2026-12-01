@@ -126,7 +126,7 @@ func TestLedgerIntervalReadsRecoveryLedgerOnce(t *testing.T) {
 		_, err = fmt.Fprintln(writer, `{"event":"reviewed","job":"job","agent":"history","interval":75}`)
 		done <- err
 	}()
-	err := a.ledgerInterval(map[string]any{"event": "reviewed", "job": "job", "agent": "history"}, "history", "job", 50, true)
+	err := a.ledgerInterval(map[string]any{"event": "reviewed", "job": "job", "agent": "history"}, "history", "job", true)
 	if writerErr := <-done; writerErr != nil {
 		t.Fatal(writerErr)
 	}
@@ -187,10 +187,13 @@ func TestTurnsVerdictAdjustsIntervalOnce(t *testing.T) {
 	}{
 		{verdict{Verdict: "used"}, "51", 0, 38},
 		{verdict{Verdict: "used"}, "30", 0, 25},
-		{verdict{Verdict: "used"}, "10", 0, 10},
-		{verdict{Verdict: "used"}, "24", 0, 24},
-		{verdict{Verdict: "ignored", Cause: "off-topic"}, "10", 0, 25},
+		{verdict{Verdict: "used"}, "10", 0, 25},
+		{verdict{Verdict: "used"}, "24", 0, 25},
+		{verdict{Verdict: "ignored", Cause: "off-topic"}, "10", 0, 38},
 		{verdict{Verdict: "used"}, "50", 75, 56},
+		{verdict{Verdict: "used"}, "50", 10, 25},
+		{verdict{Verdict: "used"}, "50", 2000, 750},
+		{verdict{Verdict: "ignored", Cause: "off-topic"}, "2000", 0, 1000},
 		{verdict{Verdict: "ignored", Cause: "off-topic"}, "50", 0, 75},
 		{verdict{Verdict: "ignored", Cause: "late"}, "50", 0, 0},
 		{verdict{Verdict: "unclear"}, "50", 0, 0},

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -21,7 +20,6 @@ type agent struct {
 	Source       string
 	Words        []string
 	When         string
-	Every        int
 }
 
 func builtinAgents() []agent {
@@ -130,12 +128,6 @@ func parseAgentText(text string, requireFrontMatter bool) (agent, error) {
 					return agent{}, errors.New("when must be one line of at most 400 characters")
 				}
 				hasWhen, parsed.When = true, value
-			case "every":
-				every, err := strconv.Atoi(value)
-				if err != nil || every < 10 || every > 1000 {
-					return agent{}, errors.New("every must be an integer from 10 to 1000")
-				}
-				parsed.Every = every
 			}
 		}
 	}
@@ -177,7 +169,7 @@ func activeAgents() ([]agent, error) {
 		}
 		parsed.Name, parsed.Source = name, path
 		agents = append(agents, parsed)
-		if len(agents) == 8 {
+		if len(agents) == 4 {
 			break
 		}
 	}

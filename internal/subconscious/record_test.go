@@ -57,13 +57,14 @@ func TestRecordJoinsOutcomesAndKeepsHistoricalAgents(t *testing.T) {
 
 func TestRecordShowsLearnedAndStartingInterval(t *testing.T) {
 	dir := testAgentsDir(t)
-	writeAgentFile(t, dir, "cache.md", "---\nevery: 65\n---\nRead documentation.")
+	t.Setenv("SUBCONSCIOUS_EVERY", "50")
+	writeAgentFile(t, dir, "cache.md", "Read documentation.")
 	a := app{state: t.TempDir()}
 	if err := writeJSON(filepath.Join(a.state, "intervals.json"), map[string]int{"cache": 98}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, want string }{
-		{"cache", "interval 98 steps (starting 65)"},
+		{"cache", "interval 98 steps (starting 50)"},
 		{"", "interval 98 steps\n"},
 	} {
 		var out bytes.Buffer
@@ -73,7 +74,7 @@ func TestRecordShowsLearnedAndStartingInterval(t *testing.T) {
 	}
 }
 
-func TestRecordResearchThresholdAndProjectThreshold(t *testing.T) {
+func TestRecordResearchIncludesFirstVerdict(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		judged     int
@@ -81,9 +82,10 @@ func TestRecordResearchThresholdAndProjectThreshold(t *testing.T) {
 		wantEmpty  bool
 		wantScoped bool
 	}{
-		{"too little history", 4, 4, true, false},
-		{"global history", 5, 2, false, false},
-		{"project history", 5, 3, false, true},
+		{"no verdicts", 0, 0, true, false},
+		{"first global verdict", 1, 0, false, false},
+		{"first project verdict", 1, 1, false, true},
+		{"global and project history", 5, 2, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := app{state: t.TempDir()}
@@ -132,16 +134,19 @@ printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
 			if tc.wantEmpty {
 				return
 			}
-			if !strings.HasPrefix(got, "notes 5, used 0, ignored 5, unclear 0\nignored causes: already-known 5\n") {
+			if !strings.HasPrefix(got, fmt.Sprintf("notes %d, used 0, ignored %d, unclear 0\nignored causes: already-known %d\n", tc.judged, tc.judged, tc.judged)) {
 				t.Errorf("research totals = %q", got)
 			}
 			if strings.Contains(got, "cwd /project\n") != tc.wantScoped {
-				t.Errorf("research project threshold = %q", got)
+				t.Errorf("research project record = %q", got)
 			}
-			if tc.wantScoped && !strings.Contains(got, "cwd /project\nnotes 3, used 0, ignored 3, unclear 0\nignored causes: already-known 3\n") {
+			if tc.wantScoped && !strings.Contains(got, fmt.Sprintf("cwd /project\nnotes %d, used 0, ignored %d, unclear 0\nignored causes: already-known %d\n", tc.project, tc.project, tc.project)) {
 				t.Errorf("research scoped totals = %q", got)
 			}
-			if strings.Index(got, "reason 4") > strings.Index(got, "reason 3") {
+			if !strings.Contains(got, fmt.Sprintf("ignored/already-known: reason %d\n", tc.judged-1)) {
+				t.Errorf("research omitted the latest verdict: %q", got)
+			}
+			if tc.judged > 1 && strings.Index(got, fmt.Sprint("reason ", tc.judged-1)) > strings.Index(got, fmt.Sprint("reason ", tc.judged-2)) {
 				t.Errorf("research reasons are not newest first: %q", got)
 			}
 		})

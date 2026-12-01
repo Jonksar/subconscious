@@ -191,7 +191,7 @@ func TestHookParallelCapAcrossSessions(t *testing.T) {
 	for _, session := range []string{"s1", "s2", "s3"} {
 		hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent(session))
 	}
-	if len(h.calls) != 8 {
+	if len(h.calls) != 4 {
 		t.Fatalf("spawned %d workers", len(h.calls))
 	}
 }

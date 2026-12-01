@@ -166,22 +166,19 @@ func (a app) showRecord(out io.Writer, name string) error {
 		return err
 	}
 	byName := map[string][]recordJob{}
-	starting := intervals{}
-	fallback := defaultInterval()
+	starting := defaultInterval()
 	for _, agent := range agents {
 		byName[agent.Name] = nil
-		starting[agent.Name] = agent.startingInterval(fallback)
 	}
 	if name != "" {
-		start := starting.current(name, fallback)
-		return printRecord(out, rows, name, learned.current(name, start), start)
+		return printRecord(out, rows, name, learned.current(name, starting), starting)
 	}
 	for _, j := range ledgerJobs(rows) {
 		byName[j.agent()] = append(byName[j.agent()], j)
 	}
 	var text strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
-		fmt.Fprintf(&text, "%s: %s, interval %d steps\n", name, countRecord(byName[name]), learned.current(name, starting.current(name, fallback)))
+		fmt.Fprintf(&text, "%s: %s, interval %d steps\n", name, countRecord(byName[name]), learned.current(name, starting))
 	}
 	_, err = io.WriteString(out, text.String())
 	return err
@@ -253,7 +250,7 @@ func recordReasons(jobs []recordJob) string {
 func researchRecord(rows []ledgerRow, name, cwd string) string {
 	jobs := agentRecordJobs(rows, name)
 	counts := countRecord(jobs)
-	if counts.used+counts.ignored+counts.unclear < 5 {
+	if counts.used+counts.ignored+counts.unclear == 0 {
 		return ""
 	}
 	var text strings.Builder
@@ -266,7 +263,7 @@ func researchRecord(rows []ledgerRow, name, cwd string) string {
 			}
 		}
 		counts := countRecord(local)
-		if counts.used+counts.ignored+counts.unclear >= 3 {
+		if counts.used+counts.ignored+counts.unclear > 0 {
 			fmt.Fprintf(&text, "cwd %s\n%s", strings.Join(strings.Fields(cwd), " "), counts.research())
 		}
 	}

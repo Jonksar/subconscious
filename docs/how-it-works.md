@@ -20,23 +20,22 @@ answer in `runs/<job>/` under the state directory for three days.
 
 Sub-mind files live in `~/.config/subconscious/agents` or the directory set by `SUBCONSCIOUS_AGENTS`.
 Use an absolute or `~/` path. Names use 1 to 32 lowercase letters, digits or hyphens followed by `.md`.
-subconscious loads up to eight valid files in alphabetical order.
+subconscious loads up to four valid files in alphabetical order.
 
 ```markdown
 ---
 words: deprecated, breaking change
 when: The request depends on the current behaviour of an external API.
-every: 60
 ---
 Check the API version in the project and read the current official documentation.
 ```
 
 The optional front matter starts on the first line and ends at the next `---` line. `words` accepts
 up to 20 comma-separated literal terms of 2 to 40 characters each. Matching ignores case. `when` is
-the sub-mind's trigger, one sentence of up to 400 characters. `every` is the starting number of
-main-agent tool calls between turns wakes. It accepts an integer from 10 to 1000 and defaults to
-`SUBCONSCIOUS_EVERY`. Put the research instructions in the body. A plain Markdown file uses the
-default interval and has no trigger or words.
+the sub-mind's trigger, one sentence of up to 400 characters. Put the research instructions in the
+body. All sub-minds start at 50 main-agent tool calls between turns wakes by default, configurable
+with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. A plain Markdown file uses the default interval
+and has no trigger or words.
 
 With no valid files, four built-ins check for existing work, a mistaken premise, known failures and
 changed external facts. `subconscious agents init` writes all four as Markdown files and reports the
@@ -65,29 +64,30 @@ in the state directory.
 
 Word and turns jobs get the most recent 15 main-agent assistant messages, up to 6,000 characters.
 Gate worktrees and the researcher's own thread are skipped. Each session can run one job per sub-mind
-at a time. Eight jobs can run across sessions by default. Follow-ups share those slots.
+at a time. Four jobs can run across sessions by default. Follow-ups share those slots.
 
 `subconscious off` stops new research. Ready notes can still be delivered and followed up.
 `subconscious on` resumes research.
 
 ## Checking that it earns its cost
 
-- A follow-up runs after 10 subsequent main-agent tool calls by default. When a session goes quiet,
-  another hook can start its follow-up two hours after delivery. Pending entries live in
-  `followups/<session>.json`, which is removed when its queue empties. Hooks sweep those files at most
-  once a minute across sessions and start up to three quiet follow-ups per call. A follow-up can retry
-  once when the transcript is short or the verdict is unclear.
+- A follow-up runs after 10 subsequent main-agent tool calls in the delivery session by default.
+  Pending entries live in `followups/<session>.json`, which is removed when its queue empties. Quiet
+  sessions wait for more tool calls; their notes remain available for manual review. A follow-up can
+  retry once when the transcript is short or the verdict is unclear.
 - `subconscious review` manually judges up to 20 delivered notes from the past seven days against what
   the main agent did next. Both judges record a verdict and reason. A used verdict needs a quote from
-  the transcript. An ignored verdict has a cause.
+  the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
 - `subconscious stats` shows run and note rates, time, tokens, wakes by stimulus, declines and verdicts
   by judge.
 - `subconscious record [NAME]` shows each sub-mind's totals and current interval. A named record also
   shows the starting interval and a breakdown by stimulus, word and ignored cause, with recent
-  verdicts. Research jobs see a short record after five verdicts.
+  verdicts. Research jobs see a short record from the first verdict, including verdicts for the
+  current working directory.
 - `subconscious tune NAME` uses the `claude` CLI to propose file edits after ten verdicts. It prints a
-  diff and the reasons for the changes. Its analysis includes the current interval and preserves the
-  original `every` setting. Add `--apply` to back up the old file under `tuned/` and write the new one.
+  diff and the reasons for the changes. Its analysis includes the current interval. It uses
+  `claude-fable-5-2`, retrying a failed call with `claude-opus-5-5`. Add `--apply` to back up the old
+  file under `tuned/` and write the new one.
 - `subconscious eval FILE` runs the decision bar in a closed run with search, memory, shell and hooks
   disabled. It uses no sub-mind files or record.
 
@@ -99,10 +99,9 @@ at a time. Eight jobs can run across sessions by default. Follow-ups share those
 | `SUBCONSCIOUS_EFFORT` | `medium` | Reasoning effort |
 | `SUBCONSCIOUS_AGENTS` | `~/.config/subconscious/agents` | Directory of sub-mind Markdown files |
 | `SUBCONSCIOUS_TIMEOUT` | `300` | Seconds before a Codex job is abandoned |
-| `SUBCONSCIOUS_MAX_PARALLEL` | `8` | Research and follow-up jobs at once across all sessions |
-| `SUBCONSCIOUS_EVERY` | `50` | Default starting interval in main-agent tool calls. Zero or less disables turns wakes for all sub-minds. |
+| `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Research and follow-up jobs at once across all sessions |
+| `SUBCONSCIOUS_EVERY` | `50` | Default starting interval in main-agent tool calls, clamped to 25–1000. |
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |
-| `SUBCONSCIOUS_TUNE_MODEL` | `claude-fable-5-2` | Claude model for tune. If unset, a failed call retries with `claude-opus-5-5`. |
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
 | `SUBCONSCIOUS` | | `off` disables research for that process |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, learned intervals, notes, run directories and tune backups |

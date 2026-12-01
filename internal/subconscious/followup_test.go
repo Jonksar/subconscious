@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -173,33 +172,31 @@ func TestFollowupSchedulesAfterLaterToolCalls(t *testing.T) {
 	}
 }
 
-func TestFollowupSweepsQuietSessionsAtMostThree(t *testing.T) {
+func TestFollowupWaitsForDeliverySessionToolCalls(t *testing.T) {
 	h := newHookHarness(t)
 	var started []string
 	h.a.spawnFollowup = func(path string) (int, error) {
 		started = append(started, filepath.Base(path))
 		return os.Getpid(), nil
 	}
-	for i := range 5 {
-		id := fmt.Sprint(i)
-		age := 3 * time.Hour
-		if i == 4 {
-			age = time.Hour
-		}
-		pending := []followup{{Job: id, Agent: "research", Delivered: nowSeconds() - age.Seconds(), TurnsLeft: 10}}
-		if err := h.a.writeFollowups("quiet-"+id, pending); err != nil {
-			t.Fatal(err)
-		}
+	pending := []followup{{Job: "job", Agent: "research", Delivered: nowSeconds() - (3 * time.Hour).Seconds(), TurnsLeft: 10}}
+	if err := h.a.writeFollowups("quiet", pending); err != nil {
+		t.Fatal(err)
 	}
-	for i, want := range []string{"0,1,2", "0,1,2", "0,1,2,3"} {
-		if i == 2 {
-			if err := writeJSON(filepath.Join(h.a.state, "followups-sweep.json"), nowSeconds()-61); err != nil {
-				t.Fatal(err)
-			}
+	for _, call := range []struct{ session, kind string }{{"busy", "prompt"}, {"busy", "tool"}, {"quiet", "prompt"}} {
+		hookRun(t, h.a, []string{"hook", call.kind}, map[string]string{"session_id": call.session, "prompt": "/clear"})
+	}
+	if queued, err := h.a.readFollowups("quiet"); err != nil || len(queued) != 1 || queued[0].TurnsLeft != 10 || len(started) != 0 {
+		t.Fatalf("quiet queue = %+v, started = %v, error %v", queued, started, err)
+	}
+	for i := 1; i <= 10; i++ {
+		hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("quiet"))
+		want := 0
+		if i == 10 {
+			want = 1
 		}
-		hookRun(t, h.a, []string{"hook", "prompt"}, map[string]string{"session_id": "busy", "prompt": "/clear"})
-		if got := strings.Join(started, ","); got != want {
-			t.Fatalf("sweep started %s, want %s", got, want)
+		if len(started) != want {
+			t.Fatalf("tool call %d started %v, want %d follow-ups", i, started, want)
 		}
 	}
 }
@@ -388,7 +385,8 @@ func TestVerdictGuards(t *testing.T) {
 		{"used", "invented quote", "", "unclear", ""},
 		{"ignored", "irrelevant quote", "other", "ignored", "unseen"},
 		{"ignored", "", "late", "ignored", "late"},
-		{"used", "USED\t the fix", "", "used", ""},
+		{"used", "USED\t the fix", "", "unclear", ""},
+		{"used", "used\t the fix", "", "used", ""},
 	} {
 		t.Run(tc.given+"/"+tc.evidence+"/"+tc.cause, func(t *testing.T) {
 			got := guardVerdict(verdict{Verdict: tc.given, Evidence: tc.evidence, Cause: tc.cause}, "I used\n the fix today.")
@@ -416,9 +414,11 @@ func TestFollowupAndReviewPublishOneVerdict(t *testing.T) {
 	if err := h.a.writeFollowups("session", pending); err != nil {
 		t.Fatal(err)
 	}
-	hookRun(t, h.a, []string{"hook", "prompt"}, map[string]string{"session_id": "busy", "prompt": "/clear"})
+	for range 10 {
+		hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("session"))
+	}
 	if runDir == "" {
-		t.Fatal("quiet follow-up was not scheduled")
+		t.Fatal("follow-up was not scheduled after ten tool calls")
 	}
 	results := make(chan error, 2)
 	go func() { results <- h.a.reviewNotes(io.Discard) }()

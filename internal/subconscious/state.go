@@ -186,7 +186,7 @@ func lockPID(path string) (int, error) {
 	return strconv.Atoi(strings.TrimSpace(string(data)))
 }
 
-func parallelLimit() int { return envInt("SUBCONSCIOUS_MAX_PARALLEL", 8) }
+func parallelLimit() int { return envInt("SUBCONSCIOUS_MAX_PARALLEL", 4) }
 
 func (a app) liveLocks() map[string]bool {
 	dir := filepath.Join(a.state, "running")

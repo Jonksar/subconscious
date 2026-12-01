@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-const sweepLimit = 3
-
 type followupWork struct {
 	followup
 	Session string `json:"session"`
@@ -38,57 +36,24 @@ func (a app) writeFollowups(session string, pending []followup) error {
 	return writeJSONAtomic(path, pending)
 }
 
-func (a app) scheduleFollowups(session string, pending *[]followup, tool bool, now float64, live func() map[string]bool) bool {
-	if followupTurns() <= 0 {
+func (a app) scheduleFollowups(session string, pending *[]followup, tool bool, live func() map[string]bool) bool {
+	if !tool || pending == nil || followupTurns() <= 0 {
 		return false
 	}
-	swept := 0
-	schedule := func(id string, pending *[]followup, tool bool) bool {
-		changed := false
-		keep := (*pending)[:0]
-		for _, f := range *pending {
-			if tool && f.TurnsLeft > 0 {
-				f.TurnsLeft--
-				changed = true
-			}
-			due := tool && f.TurnsLeft <= 0
-			quiet := now-f.Delivered > noteTTL.Seconds() && swept < sweepLimit
-			if (due || quiet) && a.startFollowup(id, f, live) {
-				if !due {
-					swept++
-				}
-				changed = true
-				continue
-			}
-			keep = append(keep, f)
+	changed := false
+	keep := (*pending)[:0]
+	for _, f := range *pending {
+		if f.TurnsLeft > 0 {
+			f.TurnsLeft--
+			changed = true
 		}
-		*pending = keep
-		return changed
-	}
-	changed := pending != nil && schedule(session, pending, tool)
-	stamp := filepath.Join(a.state, "followups-sweep.json")
-	sweepTime := nowSeconds()
-	var last float64
-	if readJSON(stamp, &last) == nil && sweepTime-last < 60 {
-		return changed
-	}
-	if writeJSONAtomic(stamp, sweepTime) != nil {
-		return changed
-	}
-	entries, _ := os.ReadDir(filepath.Join(a.state, "followups"))
-	for _, entry := range entries {
-		if swept == sweepLimit {
-			break
-		}
-		id, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) || id == session {
+		if f.TurnsLeft <= 0 && a.startFollowup(session, f, live) {
+			changed = true
 			continue
 		}
-		pending, err := a.readFollowups(id)
-		if err == nil && schedule(id, &pending, false) {
-			_ = a.writeFollowups(id, pending)
-		}
+		keep = append(keep, f)
 	}
+	*pending = keep
 	return changed
 }
 

@@ -82,7 +82,7 @@ Check the API version in the project and read the current official documentation
 ```
 
 With no valid files, four built-in sub-minds run. `subconscious agents init` writes them for you to edit.
-Up to eight files load. Plain Markdown files still work. Notes carry the sub-mind's name, and the
+Up to four files load. Plain Markdown files still work. Notes carry the sub-mind's name, and the
 follow-up checks whether the main agent used the note. [How it works](docs/how-it-works.md#sub-minds)
 
 ## Commands

@@ -10,7 +10,6 @@ func TestParseAgentFile(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, body, when string
 		words                  []string
-		every                  int
 		invalid                bool
 	}{
 		{name: "plain body", text: "Read history.\n", body: "Read history.\n"},
@@ -21,11 +20,8 @@ func TestParseAgentFile(t *testing.T) {
 		{name: "crlf", text: "---\r\nwords: FLAKY\r\nwhen: Uses a test.\r\n---\r\nRead history.\r\n", body: "Read history.\r\n", words: []string{"flaky"}, when: "Uses a test."},
 		{name: "empty words allowed", text: "---\nwords: , ,\nwhen:\n---\nBody.", body: "Body."},
 		{name: "unknown keys ignored", text: "---\nunknown: key\n---\nBody.", body: "Body."},
-		{name: "minimum every", text: "---\nevery: 10\n---\nBody.", body: "Body.", every: 10},
-		{name: "maximum every", text: "---\nevery: 1000\n---\nBody.", body: "Body.", every: 1000},
-		{name: "every too low", text: "---\nevery: 9\n---\nBody.", invalid: true},
-		{name: "every too high", text: "---\nevery: 1001\n---\nBody.", invalid: true},
-		{name: "fractional every", text: "---\nevery: 10.5\n---\nBody.", invalid: true},
+		{name: "retired interval key ignored", text: "---\nevery: 10\n---\nBody.", body: "Body."},
+		{name: "invalid retired interval key ignored", text: "---\nevery: invalid\n---\nBody.", body: "Body."},
 		{name: "unicode bounds", text: "---\nwords: " + strings.Repeat("õ", 40) + "\nwhen: " + strings.Repeat("õ", 400) + "\n---\nBody.", body: "Body.", words: []string{strings.Repeat("õ", 40)}, when: strings.Repeat("õ", 400)},
 		{name: "empty body", text: " \n\t", invalid: true},
 		{name: "front matter empty body", text: "---\nwords: fine\n---\n \n", invalid: true},
@@ -43,8 +39,8 @@ func TestParseAgentFile(t *testing.T) {
 			if (err != nil) != tc.invalid {
 				t.Fatalf("parseAgentFile() error = %v, want invalid %v", err, tc.invalid)
 			}
-			if err == nil && (got.Instructions != tc.body || got.When != tc.when || !slices.Equal(got.Words, tc.words) || got.Every != tc.every) {
-				t.Fatalf("parseAgentFile() = %#v, want body %q, when %q, words %v, every %d", got, tc.body, tc.when, tc.words, tc.every)
+			if err == nil && (got.Instructions != tc.body || got.When != tc.when || !slices.Equal(got.Words, tc.words)) {
+				t.Fatalf("parseAgentFile() = %#v, want body %q, when %q, words %v", got, tc.body, tc.when, tc.words)
 			}
 		})
 	}

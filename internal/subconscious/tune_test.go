@@ -19,7 +19,6 @@ func tuneFixture(t *testing.T, verdicts int) (app, string) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("SUBCONSCIOUS_AGENTS", dir)
-	t.Setenv("SUBCONSCIOUS_TUNE_MODEL", "test-model")
 	path := filepath.Join(dir, "cache.md")
 	if err := os.WriteFile(path, []byte(tuneOriginal), 0o640); err != nil {
 		t.Fatal(err)
@@ -116,35 +115,23 @@ func TestTuneDryRunAndApply(t *testing.T) {
 	}
 }
 
-func TestTuneKeepsOriginalEvery(t *testing.T) {
-	for _, originalEvery := range []string{"", "every: 65\n"} {
-		for _, proposedEvery := range []string{"", "every: 9\n", "every: 100\n"} {
-			t.Run(fmt.Sprintf("%q to %q", originalEvery, proposedEvery), func(t *testing.T) {
-				a, path := tuneFixture(t, 10)
-				if err := os.WriteFile(path, []byte("---\n"+originalEvery+tuneOriginal[4:]), 0o640); err != nil {
-					t.Fatal(err)
-				}
-				if err := writeJSON(filepath.Join(a.state, "intervals.json"), map[string]int{"cache": 98}); err != nil {
-					t.Fatal(err)
-				}
-				a.tuneCommand = func(_, prompt string) ([]byte, error) {
-					if !strings.Contains(prompt, "interval 98 steps") {
-						t.Errorf("analysis lacks current interval")
-					}
-					return []byte("<<<FILE\n---\n" + proposedEvery + tuneRevised[4:] + "FILE>>>\nChanges:\n"), nil
-				}
-				var out bytes.Buffer
-				if err := a.tune(&out, "cache", true); err != nil {
-					t.Fatal(err)
-				}
-				got := workerRead(t, path)
-				_, got, _ = strings.Cut(got, "---\n")
-				header, _, _ := strings.Cut(got, "---\n")
-				if strings.Count(header, "every:") != strings.Count(originalEvery, "every:") || !strings.Contains(header, originalEvery) {
-					t.Fatalf("header = %q, want original interval line %q", header, originalEvery)
-				}
-			})
+func TestTuneIncludesLearnedInterval(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	t.Setenv("SUBCONSCIOUS_EVERY", "50")
+	if err := writeJSON(filepath.Join(a.state, "intervals.json"), map[string]int{"cache": 98}); err != nil {
+		t.Fatal(err)
+	}
+	a.tuneCommand = func(_, prompt string) ([]byte, error) {
+		if !strings.Contains(prompt, "interval 98 steps (starting 50)") {
+			t.Errorf("analysis lacks current and starting intervals")
 		}
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+	}
+	if err := a.tune(&bytes.Buffer{}, "cache", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := workerRead(t, path); got != tuneRevised {
+		t.Fatalf("file = %q, want %q", got, tuneRevised)
 	}
 }
 
@@ -157,16 +144,12 @@ func TestTuneModelFallback(t *testing.T) {
 	}{
 		{"default", "", false, false, []string{"claude-fable-5-2"}, false},
 		{"fallback", "", true, false, []string{"claude-fable-5-2", "claude-opus-5-5"}, false},
-		{"explicit", "chosen", true, false, []string{"chosen"}, true},
+		{"retired override ignored", "gpt-6-luna", true, false, []string{"claude-fable-5-2", "claude-opus-5-5"}, false},
 		{"invalid response", "", false, true, []string{"claude-fable-5-2"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _ := tuneFixture(t, 10)
-			if tc.explicit == "" {
-				os.Unsetenv("SUBCONSCIOUS_TUNE_MODEL")
-			} else {
-				t.Setenv("SUBCONSCIOUS_TUNE_MODEL", tc.explicit)
-			}
+			t.Setenv("SUBCONSCIOUS_TUNE_MODEL", tc.explicit)
 			var calls []string
 			a.tuneCommand = func(model, prompt string) ([]byte, error) {
 				calls = append(calls, model)

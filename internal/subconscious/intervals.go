@@ -15,20 +15,13 @@ const (
 
 type intervals map[string]int
 
-func defaultInterval() int { return envInt("SUBCONSCIOUS_EVERY", 50) }
-
-func (mind agent) startingInterval(fallback int) int {
-	if mind.Every != 0 {
-		return mind.Every
-	}
-	return fallback
-}
+func defaultInterval() int { return min(1000, max(25, envInt("SUBCONSCIOUS_EVERY", 50))) }
 
 func (values intervals) current(name string, starting int) int {
-	if value := values[name]; value > 0 {
-		return value
+	if value, ok := values[name]; ok {
+		return min(1000, max(25, value))
 	}
-	return starting
+	return min(1000, max(25, starting))
 }
 
 type intervalUpdate struct {
@@ -84,7 +77,7 @@ func (a app) publishInterval(values intervals, update intervalUpdate) error {
 }
 
 // The caller holds the state lock through the terminal row and interval update.
-func (a app) ledgerInterval(row map[string]any, name, jobID string, steps int, wider bool) error {
+func (a app) ledgerInterval(row map[string]any, name, jobID string, wider bool) error {
 	readLedger := sync.OnceValues(a.readLedger)
 	values, err := a.readIntervals(readLedger)
 	if err != nil {
@@ -102,30 +95,12 @@ func (a app) ledgerInterval(row map[string]any, name, jobID string, steps int, w
 			return a.ledger(row)
 		}
 	}
-	current := values[name]
-	if current <= 0 {
-		current = defaultInterval()
-		if current <= 0 && steps > 0 {
-			current = steps
-		}
-		minds, err := activeAgents()
-		if err != nil {
-			return err
-		}
-		for _, mind := range minds {
-			if mind.Name == name {
-				current = mind.startingInterval(current)
-				break
-			}
-		}
-	}
+	current := values.current(name, defaultInterval())
 	next := math.Floor(float64(current) * 0.75)
-	lower := min(current, 25)
 	if wider {
 		next = math.Ceil(float64(current) * 1.5)
-		lower = 25
 	}
-	update := intervalUpdate{Job: jobID, Agent: name, Interval: int(min(1000, max(float64(lower), next)))}
+	update := intervalUpdate{Job: jobID, Agent: name, Interval: int(min(1000, max(25, next)))}
 	if err := writeJSONAtomic(filepath.Join(a.state, pendingIntervalsFile), update); err != nil {
 		return err
 	}

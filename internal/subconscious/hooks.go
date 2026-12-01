@@ -137,7 +137,6 @@ func (a app) processHook(event hookEvent, via string) string {
 	if stateErr != nil {
 		state = sessionState{}
 	}
-	now := nowSeconds()
 	enabled := stateErr == nil && !a.disabled() && !gateWorktree(event)
 	tool := via == "tool"
 	if !tool {
@@ -149,7 +148,7 @@ func (a app) processHook(event hookEvent, via string) string {
 	if queueErr == nil {
 		queue = &pending
 	}
-	changed := a.scheduleFollowups(session, queue, via == "tool", now, live)
+	changed := a.scheduleFollowups(session, queue, via == "tool", live)
 	before := len(pending)
 	text := a.deliver(session, via, queue)
 	if changed || len(pending) != before {
@@ -208,11 +207,8 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	}
 	every := defaultInterval()
 	var learned intervals
-	if tool && enabled && every > 0 {
+	if tool && enabled {
 		learned, err = a.readIntervals(a.readLedger)
-		if err != nil {
-			every = 0
-		}
 	}
 	if event.Cwd != nil && *event.Cwd != "" {
 		if cwd, err := filepath.Abs(*event.Cwd); err == nil {
@@ -227,8 +223,8 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if tool {
 			turns := min(state.Turns[mind.Name], math.MaxInt-1) + 1
 			state.Turns[mind.Name] = turns
-			if enabled && every > 0 {
-				interval := learned.current(mind.Name, mind.startingInterval(every))
+			if enabled && err == nil {
+				interval := learned.current(mind.Name, every)
 				if turns >= interval {
 					wake, steps = "turns", interval
 				}
@@ -452,7 +448,7 @@ func (a app) expireNote(note noteRecord) error {
 	name := agentName(note.Agent)
 	row := map[string]any{"event": "expired", "job": note.Job, "agent": name}
 	if note.Stimulus == "turns" && note.Job != "" {
-		return a.ledgerInterval(row, name, note.Job, note.Steps, true)
+		return a.ledgerInterval(row, name, note.Job, true)
 	}
 	return a.ledger(row)
 }

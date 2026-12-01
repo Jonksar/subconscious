@@ -44,7 +44,7 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 		{name: "invalid", files: []string{"ReadMe.md", "under_score.md", "two.words.md",
 			strings.Repeat("a", 33) + ".md", "valid.txt", ".md", "empty.md", "dir.md/"}},
 		{name: "cap and sort by name", files: []string{"z.md", "research.md", "b.md", "a-2.md", "a.md", "c.md", "d.md", "e.md", "f.md"},
-			want: []string{"a", "a-2", "b", "c", "d", "e", "f", "research"}},
+			want: []string{"a", "a-2", "b", "c"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := testAgentsDir(t)
