@@ -20,6 +20,7 @@ const (
 type mindStatus struct {
 	used, settled int
 	retired       bool
+	retireCheck   bool
 }
 
 func (s mindStatus) String() string {
@@ -50,13 +51,14 @@ func mindStatuses(rows []ledgerRow) map[string]mindStatus {
 			closed[name] = true
 		case "reviewed":
 			status := statuses[name]
+			status.retireCheck = status.retireCheck || row.RetireCheck
 			if status.settled < verdictWindow && (row.Verdict == "used" || (row.Verdict == "ignored" && row.Cause != "late")) {
 				status.settled++
 				if row.Verdict == "used" {
 					status.used++
 				}
-				statuses[name] = status
 			}
+			statuses[name] = status
 		}
 	}
 	return statuses
@@ -130,21 +132,21 @@ func (a app) changeRetirement(row map[string]any, retired map[string]bool) error
 	return a.publishRetired(retired)
 }
 
-func (a app) retireIfNeeded(name string) error {
-	rows, err := a.readLedger()
-	if err != nil {
-		return err
-	}
+func (a app) syncRetirements(rows []ledgerRow) error {
 	statuses := mindStatuses(rows)
-	status := statuses[name]
 	retired := retiredAgents(statuses)
-	if status.retired || status.settled < probationVerdicts || status.used*5 >= status.settled {
-		return a.syncRetired(retired)
+	for name, status := range statuses {
+		if !status.retireCheck || status.retired || status.settled < probationVerdicts || status.used*5 >= status.settled {
+			continue
+		}
+		retired[name] = true
+		if err := a.changeRetirement(map[string]any{
+			"event": "retired", "agent": name, "used": status.used, "settled": status.settled,
+		}, retired); err != nil {
+			return err
+		}
 	}
-	retired[name] = true
-	return a.changeRetirement(map[string]any{
-		"event": "retired", "agent": name, "used": status.used, "settled": status.settled,
-	}, retired)
+	return a.syncRetired(retired)
 }
 
 func (a app) revive(out io.Writer, name string) error {

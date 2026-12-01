@@ -151,7 +151,7 @@ func (a app) reviewNotes(out io.Writer) error {
 	}
 	rows, err := a.readLedger()
 	if err == nil {
-		err = a.syncRetired(retiredAgents(mindStatuses(rows)))
+		err = a.syncRetirements(rows)
 	}
 	stateLock.Close()
 	if err != nil {
@@ -292,14 +292,19 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 		agent = start.Agent
 	}
 	row := map[string]any{"event": "reviewed", "job": start.Job, "agent": agent, "by": by,
-		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence}
+		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence,
+		"retirement_check": true}
 	wider := answer.Verdict == "ignored" && answer.Cause != "late"
 	if start.Stimulus == "turns" && (wider || answer.Verdict == "used") {
 		err = a.ledgerInterval(row, agent, start.Job, wider)
 	} else {
 		err = a.ledger(row)
 	}
-	return errors.Join(err, a.retireIfNeeded(agentName(agent)))
+	rows, readErr := a.readLedger()
+	if readErr != nil {
+		return errors.Join(err, readErr)
+	}
+	return errors.Join(err, a.syncRetirements(rows))
 }
 
 func reviewExcerpt(path string, after float64) (string, int, error) {

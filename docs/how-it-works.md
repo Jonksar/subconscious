@@ -59,6 +59,8 @@ ledger row order. When a sub-mind retires, subconscious writes a `retired` ledge
 the used and settled counts. It stays retired until a later `revived` row. Retirement stops prompt, word
 and turns wakes. It keeps the sub-mind's file, notes, record and interval. Pending follow-ups can still
 settle and update the window.
+New verdict rows carry `retirement_check` to mark the window. `subconscious review` retries an
+unfinished retirement from those saved verdicts. Older verdict rows alone do not trigger retirement.
 
 The state directory caches retired names in `retired.json`, such as `{"NAME": true}`. Each retirement
 or revival marks `.retired-cache-ready` false before appending the ledger event, then replaces the

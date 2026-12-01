@@ -139,13 +139,15 @@ func TestRetirementAfterReview(t *testing.T) {
 
 func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 	for _, tc := range []struct {
-		name, answer                        string
-		followup, appendFails, retiredFails bool
+		name, answer                                     string
+		followup, appendFails, retiredFails, markerFails bool
 	}{
-		{"review used", "used", false, false, false},
-		{"followup ignored", "ignored", true, false, false},
-		{"both caches fail", "ignored", false, false, true},
-		{"append fails", "ignored", false, true, false},
+		{"review used", "used", false, false, false, false},
+		{"followup ignored", "ignored", true, false, false, false},
+		{"both caches fail", "ignored", false, false, true, false},
+		{"append fails", "ignored", false, true, false, false},
+		{"marker fails after review verdict", "ignored", false, false, false, true},
+		{"marker fails after followup verdict", "ignored", true, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkinJudge(t, fmt.Sprintf(`{"verdict":%q,"cause":"off-topic","evidence":"Looked at other work.","reason":"judged"}`, tc.answer))
@@ -167,6 +169,9 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			wantSettled, wantRetired, wantError := 20, 1, "intervals.json"
+			if tc.markerFails {
+				wantRetired = 0
+			}
 			if tc.appendFails {
 				if os.Geteuid() == 0 {
 					t.Skip("read-only files do not reject root appends")
@@ -194,6 +199,12 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 						cache := filepath.Join(a.state, "retired.json")
 						if err = os.Remove(cache); err == nil || errors.Is(err, os.ErrNotExist) {
 							err = os.Mkdir(cache, 0700)
+						}
+					}
+					if err == nil && tc.markerFails {
+						marker := filepath.Join(a.state, ".retired-cache-ready")
+						if err = os.Remove(marker); err == nil || errors.Is(err, os.ErrNotExist) {
+							err = os.Mkdir(marker, 0700)
 						}
 					}
 					if err == nil {
@@ -230,6 +241,24 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != wantSettled {
 				t.Fatalf("durable verdicts = %v, want %d", rows, wantSettled)
 			}
+			if tc.markerFails {
+				rows := hookEvents(t, a.state, "reviewed")
+				if rows[len(rows)-1]["retirement_check"] != true || !strings.Contains(stderr.String(), ".retired-cache-ready") {
+					t.Fatalf("retirement-aware verdict or marker error lost: %v, %q", rows, &stderr)
+				}
+				if rows := hookEvents(t, a.state, "retired"); len(rows) != 0 {
+					t.Fatalf("marker failure appended retirement: %v", rows)
+				}
+				if err := os.Remove(filepath.Join(a.state, ".retired-cache-ready")); err != nil {
+					t.Fatal(err)
+				}
+				hookRun(t, a, []string{"review"}, nil)
+				hookRun(t, a, []string{"review"}, nil)
+				if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 20 {
+					t.Fatalf("repair judged another verdict: %v", rows)
+				}
+				wantRetired = 1
+			}
 			rows := hookEvents(t, a.state, "retired")
 			if len(rows) != wantRetired {
 				t.Fatalf("retirements = %v, want %d", rows, wantRetired)
@@ -244,6 +273,53 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReviewRecoversRetirementAfterRetiredRowAppendFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("read-only files do not reject root appends")
+	}
+	h := newHookHarness(t)
+	dir, _ := agentsPath()
+	writeAgentFile(t, dir, "cache.md", tuneOriginal)
+	addVerdicts(t, h.a, "cache", 0, 19)
+	ledger := filepath.Join(h.a.state, "ledger.jsonl")
+	checkinRows(t, ledger, map[string]any{
+		"event": "reviewed", "agent": "cache", "job": "settled", "verdict": "ignored", "retirement_check": true,
+	})
+	if err := os.Chmod(ledger, 0400); err != nil {
+		t.Fatal(err)
+	}
+	expectRefusal(t, h.a, "ledger.jsonl", "review")
+	if rows := hookEvents(t, h.a.state, "retired"); len(rows) != 0 {
+		t.Fatalf("failed append published retirement: %v", rows)
+	}
+	if err := os.Chmod(ledger, 0600); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"review"}, nil)
+	hookRun(t, h.a, []string{"review"}, nil)
+	rows := hookEvents(t, h.a.state, "retired")
+	if len(rows) != 1 || rows[0]["agent"] != "cache" || rows[0]["used"] != float64(0) || rows[0]["settled"] != float64(20) {
+		t.Fatalf("recovered retirement = %v, want cache 0/20 once", rows)
+	}
+	if rows := hookEvents(t, h.a.state, "reviewed"); len(rows) != 20 {
+		t.Fatalf("retirement repair changed verdicts: %v", rows)
+	}
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("retired"))
+	if len(h.calls) != 0 {
+		t.Fatalf("recovered retired mind woke: %v", h.calls)
+	}
+	hookRun(t, h.a, []string{"revive", "cache"}, nil)
+	hookRun(t, h.a, []string{"review"}, nil)
+	hookRun(t, h.a, []string{"review"}, nil)
+	if got := hookRun(t, h.a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tprobation 0/20\n") {
+		t.Fatalf("revived window inherited retirement eligibility: %q", got)
+	}
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("revived"))
+	if len(h.calls) != 1 || len(hookEvents(t, h.a.state, "retired")) != 1 {
+		t.Fatalf("revival repair started %v or retired again", h.calls)
 	}
 }
 
@@ -379,6 +455,12 @@ func TestLegacyLedgerWithoutRetirementCacheStillWakes(t *testing.T) {
 			}
 			if len(h.calls) != 1 {
 				t.Fatalf("legacy %s wake started %v", stimulus.name, h.calls)
+			}
+			hookRun(t, h.a, []string{"review"}, nil)
+			hookRun(t, h.a, []string{"review"}, nil)
+			hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("after-review"))
+			if len(h.calls) != 2 || len(hookEvents(t, h.a.state, "retired")) != 0 {
+				t.Fatalf("legacy history after repair started %v or retired", h.calls)
 			}
 		})
 	}
