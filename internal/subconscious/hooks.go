@@ -244,6 +244,11 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	limit := parallelLimit()
 	session := safeSession(event.Session)
 	var liveSnapshot map[string]bool
+	var groupBytes [8]byte
+	if _, err := rand.Read(groupBytes[:]); err != nil {
+		return err
+	}
+	group := runPrefix() + hex.EncodeToString(groupBytes[:])
 	for _, mind := range agents {
 		wake, word, steps := "", "", 0
 		if tool {
@@ -300,7 +305,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			request = recent()
 		}
 		version := mind.version()
-		j := job{Version: &version, Session: session, Agent: mind.Name, Instructions: mind.Instructions, When: mind.When,
+		j := job{Version: &version, Group: group, Session: session, Agent: mind.Name, Instructions: mind.Instructions, When: mind.When,
 			Stimulus: wake, Word: word, Steps: steps, Prompt: request, Cwd: event.Cwd, TranscriptPath: event.TranscriptPath}
 		if started, id, _ := a.startAgent(j); started {
 			if observation != nil {
@@ -343,12 +348,12 @@ func (a app) startAgent(j job) (bool, string, error) {
 	if err := writeJSON(filepath.Join(runDir, "job.json"), j); err != nil {
 		return false, "", err
 	}
-	started, err := a.startDetached("worker", runDir, agentLock(j.Session, j.Agent), a.spawn)
+	started, err := a.startDetached("worker", runDir, agentLock(j.Session, j.Agent), a.spawn, runningLock{Job: j.ID, Group: j.Group})
 	if !started {
 		return false, "", err
 	}
 	row := map[string]any{"event": "started", "job": j.ID, "session": j.Session, "agent": j.Agent,
-		"prompt": cut(j.Prompt, 4000), "stimulus": j.Stimulus, "agent_version": j.Version}
+		"prompt": cut(j.Prompt, 4000), "stimulus": j.Stimulus, "agent_version": j.Version, "group": j.Group}
 	if j.When != "" {
 		row["when"] = j.When
 	}
@@ -368,7 +373,7 @@ func (a app) startAgent(j job) (bool, string, error) {
 }
 
 // The caller holds the state lock until the worker PID and job are published.
-func (a app) startDetached(command, runDir, name string, spawn func(string) (int, error)) (started bool, err error) {
+func (a app) startDetached(command, runDir, name string, spawn func(string) (int, error), metadata ...runningLock) (started bool, err error) {
 	path := filepath.Join(a.state, "running", name)
 	if err := os.MkdirAll(filepath.Dir(path), 0777); err != nil {
 		return false, err
@@ -390,14 +395,22 @@ func (a app) startDetached(command, runDir, name string, spawn func(string) (int
 	if err != nil {
 		return false, err
 	}
-	_, err = lock.WriteString(strconv.Itoa(pid))
+	if len(metadata) > 0 {
+		metadata[0].PID = pid
+		err = encodeJSON(lock, metadata[0])
+	} else {
+		_, err = lock.WriteString(strconv.Itoa(pid))
+	}
 	return true, err
 }
 
 type noteRecord struct {
+	bound    bool
+	Group    string   `json:"group,omitempty"`
 	Kind     string   `json:"kind,omitempty"`
 	Claim    string   `json:"claim,omitempty"`
 	Action   string   `json:"action,omitempty"`
+	Conflict string   `json:"conflict,omitempty"`
 	Stimulus string   `json:"stimulus,omitempty"`
 	Word     string   `json:"word,omitempty"`
 	Steps    int      `json:"steps,omitempty"`
@@ -416,7 +429,7 @@ func (a app) saveNote(j job, result outcome) error {
 	}
 	tmp := filepath.Join(notes, "."+j.ID+".tmp")
 	defer os.Remove(tmp)
-	note := noteRecord{Kind: result.Kind, Claim: result.Claim, Action: result.Action, Agent: agentName(j.Agent), Job: j.ID, Prompt: j.Prompt, Note: result.Note, Sources: result.Sources, Created: nowSeconds(),
+	note := noteRecord{Group: j.Group, Kind: result.Kind, Claim: result.Claim, Action: result.Action, Agent: agentName(j.Agent), Job: j.ID, Prompt: j.Prompt, Note: result.Note, Sources: result.Sources, Created: nowSeconds(),
 		Stimulus: j.Stimulus, Word: j.Word, Steps: j.Steps}
 	if err := writeJSON(tmp, note); err != nil {
 		return err
@@ -460,42 +473,56 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 	}
 	a.pruneNotes(nil)
 
-	entries, _ := os.ReadDir(notes)
+	ready := a.readyNotes(session)
 	var texts []string
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join(notes, entry.Name())
-		claimed := strings.TrimSuffix(path, ".json") + ".claimed-" + strconv.Itoa(os.Getpid())
-		if os.Rename(path, claimed) != nil {
-			continue
-		}
-		var note noteRecord
-		if err := readJSON(claimed, &note); err != nil {
-			_ = os.Remove(claimed)
-			continue
-		}
+	for _, batch := range a.deliveryBatches(session, ready) {
 		delivered := nowSeconds()
-		age := delivered - note.Created
-		if age > noteTTL.Seconds() {
-			_ = os.Rename(claimed, path)
-			a.scheduleNoteRecovery()
+		var kept []noteRecord
+		claims := map[string]string{}
+		for _, note := range batch {
+			path := filepath.Join(notes, note.Job+".json")
+			claimed := strings.TrimSuffix(path, ".json") + ".claimed-" + strconv.Itoa(os.Getpid())
+			if os.Rename(path, claimed) != nil {
+				continue
+			}
+			if delivered-note.Created > noteTTL.Seconds() {
+				// Expiry writes the ledger, so the recovery worker does it, not the hook.
+				_ = os.Rename(claimed, path)
+				a.scheduleNoteRecovery()
+				continue
+			}
+			kept = append(kept, note)
+			claims[path] = claimed
+		}
+		if len(kept) == 0 {
 			continue
 		}
-		err := a.ledger(map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(age), "at": delivered})
-		if err == nil {
-			texts = append(texts, formatNote(note, age))
+		message := formatNotes(kept, delivered)
+		var rows []map[string]any
+		for _, note := range kept {
+			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered}
+			if len(kept) > 1 || kept[0].bound {
+				row["message"] = message
+			}
+			rows = append(rows, row)
+		}
+		if a.ledgerBatch(rows) != nil {
+			for path, claimed := range claims {
+				_ = os.Rename(claimed, path)
+			}
+			continue
+		}
+		texts = append(texts, message)
+		for _, note := range kept {
 			if turns := followupTurns(); turns > 0 && pending != nil {
 				*pending = append(*pending, followup{Job: note.Job, Agent: agentName(note.Agent), Delivered: delivered, TurnsLeft: turns})
 			}
 		}
-		if err != nil {
-			_ = os.Rename(claimed, path)
-			continue
+		for _, claimed := range claims {
+			_ = os.Remove(claimed)
 		}
-		_ = os.Remove(claimed)
 	}
+
 	return strings.Join(texts, "\n\n")
 }
 
@@ -536,7 +563,7 @@ func (a app) recoverNotes() error {
 	terminal := map[string]bool{}
 	for _, row := range rows {
 		switch row.Event {
-		case "delivered", "expired":
+		case "delivered", "expired", "merged":
 			terminal[row.Job] = true
 		}
 	}
@@ -545,6 +572,7 @@ func (a app) recoverNotes() error {
 }
 
 func (a app) pruneNotes(terminal map[string]bool) {
+	defer a.pruneBindings()
 	root := filepath.Join(a.state, "notes")
 	dirs, _ := os.ReadDir(root)
 	needsRecovery := false

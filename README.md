@@ -73,7 +73,7 @@ file of your own, only files run; `subconscious agents init` writes the four bui
 them.
 
 Woken sub-minds get [shared context](docs/how-it-works.md#notes-and-awareness) to avoid repeating notes
-and research.
+and research, and notes woken together arrive as one message.
 
 ## Install
 

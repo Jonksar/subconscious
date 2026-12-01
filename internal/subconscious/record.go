@@ -10,7 +10,7 @@ import (
 )
 
 type recordJob struct {
-	Start, Finished, Delivered, Review, Expired *ledgerRow
+	Start, Finished, Delivered, Review, Merged, Expired *ledgerRow
 }
 
 // Join by job before applying agent or project filters, including legacy outcome rows.
@@ -37,6 +37,8 @@ func ledgerJobs(rows []ledgerRow) []recordJob {
 			dest = &job.Delivered
 		case "reviewed":
 			dest = &job.Review
+		case "merged":
+			dest = &job.Merged
 		case "expired":
 			dest = &job.Expired
 		default:
@@ -59,7 +61,7 @@ func ledgerJobs(rows []ledgerRow) []recordJob {
 }
 
 func (j recordJob) first() ledgerRow {
-	for _, row := range []*ledgerRow{j.Start, j.Finished, j.Delivered, j.Review, j.Expired} {
+	for _, row := range []*ledgerRow{j.Start, j.Finished, j.Delivered, j.Review, j.Merged, j.Expired} {
 		if row != nil {
 			return *row
 		}
@@ -78,7 +80,7 @@ func (j recordJob) stimulus() string {
 }
 
 func (j recordJob) judged() bool {
-	return j.Review != nil && slices.Contains(noteVerdicts[:], j.Review.Verdict)
+	return j.Merged == nil && j.Review != nil && slices.Contains(noteVerdicts[:], j.Review.Verdict)
 }
 
 func noteClaim(kind, claim, note string) (string, string) {
@@ -92,8 +94,8 @@ func noteClaim(kind, claim, note string) (string, string) {
 }
 
 type recordCounts struct {
-	wakes, declines, notes, delivered, used, ignored, unclear int
-	causes                                                    map[string]int
+	wakes, declines, notes, delivered, merged, used, ignored, unclear int
+	causes                                                            map[string]int
 }
 
 func countRecord(jobs []recordJob) recordCounts {
@@ -112,7 +114,10 @@ func countRecord(jobs []recordJob) recordCounts {
 		if j.Delivered != nil {
 			counts.delivered++
 		}
-		if j.Review == nil {
+		if j.Merged != nil {
+			counts.merged++
+		}
+		if !j.judged() {
 			continue
 		}
 		switch j.Review.Verdict {
@@ -129,7 +134,7 @@ func countRecord(jobs []recordJob) recordCounts {
 }
 
 func (c recordCounts) String() string {
-	return fmt.Sprintf("wakes %d, declines %d, notes %d, delivered %d, used %d, ignored %d, unclear %d", c.wakes, c.declines, c.notes, c.delivered, c.used, c.ignored, c.unclear)
+	return fmt.Sprintf("wakes %d, declines %d, notes %d, delivered %d, merged %d, used %d, ignored %d, unclear %d", c.wakes, c.declines, c.notes, c.delivered, c.merged, c.used, c.ignored, c.unclear)
 }
 
 func (c recordCounts) research() string {

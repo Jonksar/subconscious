@@ -13,10 +13,10 @@
 4. After delivery, the sub-mind follows up on its note using the main agent's later transcript. The
    verdict goes into the ledger for the sub-mind's record.
 
-Hooks return without waiting for research or follow-up. Each research job keeps its task, Codex log and
+Hooks return without waiting for research, binding or follow-up. Each research job keeps its task, Codex log and
 answer in `runs/<job>/` under the state directory for three days.
 
-## Notes and awareness
+## Notes, awareness and binding
 
 A useful answer has a `kind`, a `claim`, an `action` and `sources`. The kind is `premise`, `existing-work`,
 `known-failure` or `external-fact`. The claim is a sourced fact of up to 600 characters. The action is up
@@ -43,6 +43,28 @@ the ledger before that note becomes eligible again. The same detached command ex
 reconciles interrupted cadence updates; hooks never read the whole ledger. A tool hook keeps incrementing
 the affected sub-mind's step counter and defers its periodic wake until reconciliation. Other sub-minds
 can still wake.
+
+Jobs woken by one hook share a group ID. The hook holds their notes while another job in that group is
+running. Other notes can still be delivered. The wait starts when the first note in the group is saved.
+If at least two notes are ready when the last running job finishes, its worker starts the binder only
+when at least 20 seconds remain. The binder uses the same model and effort, with search and tools
+disabled and a 90-second timeout. It can fold duplicate facts or flag contradictions. Claims and
+actions stay as written. A failed, timed-out or invalid result leaves the notes intact.
+
+If the wait expires, the notes ready by then are eligible for delivery together without binding,
+even while a binder is running. A result that arrives after the deadline is ignored. Notes saved
+after the deadline arrive individually. After a successful binding, notes outside the binder's
+input also arrive individually.
+A single unbound note uses the original delivery format. Bound notes share a header and
+source list, with a label for each kept note and any contradictions shown beside the claims. Hooks use
+note files and running locks to decide what is ready.
+The hooks themselves only append to the ledger.
+
+The `started` row and note file carry the group ID. A valid binder result writes a `bound` row with
+its kept, merged and conflict counts. A failed, timed-out, invalid or overdue attempt writes a
+`bind-failed` row. Each kept note gets its own `delivered` row and can receive a verdict. The
+judge sees the combined message and evaluates only that note. A duplicate gets a `merged` row pointing
+to the kept job and is excluded from follow-up and persistence.
 
 ## Sub-minds
 
@@ -149,9 +171,10 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
 - `subconscious stats` shows run and note rates, time, tokens, wakes by stimulus, declines and verdicts
   by judge. Historical runs and verdicts still count in these totals. Its sub-mind line separately
-  counts active sub-minds that persist, sub-minds on probation and retired sub-minds.
+  counts active sub-minds that persist, sub-minds on probation and retired sub-minds. Its binding line
+  counts groups bound, notes merged, conflicts and failed binder attempts in the seven-day stats window.
 - `subconscious record [NAME]` shows each sub-mind's totals and current interval. A named record also
-  shows the starting interval and a breakdown by stimulus, word and ignored cause, with recent
+  shows merged notes, the starting interval and a breakdown by stimulus, word and ignored cause, with recent
   verdicts. Research jobs see a short record from the first verdict, including verdicts for the
   current working directory.
 - `subconscious tune NAME` uses the `claude` CLI to propose file edits after ten verdicts. It prints a
@@ -180,6 +203,7 @@ wakes. See the [accounting policy runbook](accounting-policy.md) for opt-in sett
 | `SUBCONSCIOUS_EFFORT` | `medium` | Reasoning effort |
 | `SUBCONSCIOUS_AGENTS` | `~/.config/subconscious/agents` | Directory of sub-mind Markdown files |
 | `SUBCONSCIOUS_TIMEOUT` | `300` | Seconds before a Codex job is abandoned |
+| `SUBCONSCIOUS_BIND_WAIT` | `45` | Maximum seconds from the first saved note to wait for the other jobs and the binder |
 | `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Research and follow-up jobs at once across all sessions |
 | `SUBCONSCIOUS_EVERY` | `50` | Default starting interval in main-agent tool calls, clamped to 25–1000. |
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |

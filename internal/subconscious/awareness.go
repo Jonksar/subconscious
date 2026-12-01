@@ -28,12 +28,12 @@ func sharedAwareness(rows []ledgerRow, session, cwd, jobID string, now float64) 
 		}
 		kind, claim := noteClaim(note.Kind, note.Claim, note.Note)
 		claim = strings.Join(strings.Fields(claim), " ")
-		if cwd != "" && j.Start != nil && j.Start.Cwd == cwd && j.Review != nil && settledVerdict(*j.Review) {
+		if cwd != "" && j.Merged == nil && j.Start != nil && j.Start.Cwd == cwd && j.Review != nil && settledVerdict(*j.Review) {
 			row := *j.Review
 			row.Agent, row.Kind, row.Claim = j.agent(), kind, claim
 			lessons = append(lessons, row)
 		}
-		if j.Expired != nil || claim == "" {
+		if j.Merged != nil || j.Expired != nil || claim == "" {
 			continue
 		}
 		current := *note

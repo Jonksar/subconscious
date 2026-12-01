@@ -43,6 +43,12 @@ func settledVerdict(row ledgerRow) bool {
 func mindStatuses(rows []ledgerRow) map[string]mindStatus {
 	statuses := map[string]mindStatus{}
 	windows := map[string][]bool{}
+	merged := map[string]bool{}
+	for _, row := range rows {
+		if row.Event == "merged" {
+			merged[row.Job] = true
+		}
+	}
 	for _, row := range rows {
 		name := row.Agent
 		switch row.Event {
@@ -55,6 +61,9 @@ func mindStatuses(rows []ledgerRow) map[string]mindStatus {
 			delete(statuses, name)
 			delete(windows, name)
 		case "reviewed":
+			if merged[row.Job] {
+				continue
+			}
 			status := statuses[name]
 			if settledVerdict(row) {
 				window := windows[name]
