@@ -1,94 +1,124 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 730" width="760" height="730" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title>Sub-minds work in the unconscious mind and push notes into the main agent's awareness. Attention takes some of them up; each sub-mind checks which.</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 860" width="760" height="860" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>The main agent's steps flow through the conscious mind. Sub-minds around it wake when their trigger fits, push a note into awareness, and check whether attention took it up. Retired sub-minds sit at the edge.</title>
   <style>
     .bg { fill: #ffffff; }
     .ink { fill: #24292f; }
     .soft { fill: #57606a; }
-    .line { stroke: #57606a; fill: none; }
-    .mind { fill: #ffffff; stroke: #24292f; stroke-width: 1.6; }
-    .field { fill: #f3f4f6; stroke: #8c959f; stroke-width: 1.4; }
-    .band { fill: none; stroke: #6e7781; stroke-width: 2.4; stroke-dasharray: 0.1 6; stroke-linecap: round; }
-    .aware { fill: #fff8c5; stroke: #9a6700; stroke-width: 2; stroke-dasharray: 0.1 5; stroke-linecap: round; }
-    .attend { fill: #ffffff; stroke: #24292f; stroke-width: 2; }
-    .asleep { fill: #f6f8fa; stroke: #8c959f; stroke-width: 1.4; }
+    .field { fill: #f6f8fa; stroke: #8c959f; stroke-width: 1.4; }
+    .conscious { fill: #ffffff; stroke: #24292f; stroke-width: 3; }
+    .woken { fill: #ffffff; stroke: #24292f; stroke-width: 1.8; }
+    .asleep { fill: #eaeef2; stroke: #8c959f; stroke-width: 1.4; }
     .retired { fill: none; stroke: #afb8c1; stroke-width: 1.4; stroke-dasharray: 5 4; }
+    .stream { fill: none; stroke: #d0d7de; stroke-width: 16; stroke-linecap: round; stroke-linejoin: round; }
+    .step { fill: #ffffff; stroke: #57606a; stroke-width: 1.4; }
+    .aware { fill: #ffd33d; stroke: #9a6700; stroke-width: 1.6; }
+    .attend { fill: #24292f; stroke: #24292f; stroke-width: 1.6; }
     .arrow { stroke: #24292f; stroke-width: 1.6; fill: none; }
     .head { fill: #24292f; }
     @media (prefers-color-scheme: dark) {
       .bg { fill: #0d1117; }
       .ink { fill: #e6edf3; }
       .soft { fill: #9198a1; }
-      .mind, .attend { fill: #0d1117; stroke: #e6edf3; }
       .field { fill: #161b22; stroke: #6e7681; }
-      .band { stroke: #8b949e; }
-      .aware { fill: #2b2111; stroke: #d29922; }
-      .asleep { fill: #161b22; stroke: #6e7681; }
+      .conscious, .woken, .step { fill: #0d1117; stroke: #e6edf3; }
+      .asleep { fill: #21262d; stroke: #6e7681; }
       .retired { stroke: #484f58; }
+      .stream { stroke: #30363d; }
+      .aware { fill: #d29922; stroke: #f2cc60; }
+      .attend { fill: #e6edf3; stroke: #e6edf3; }
       .arrow { stroke: #e6edf3; }
       .head { fill: #e6edf3; }
     }
   </style>
   <defs>
-    <marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path class="head" d="M0,1 L10,5 L0,9 z"/>
     </marker>
   </defs>
 
-  <rect class="bg" x="0" y="0" width="760" height="730" rx="12"/>
-  <text class="ink" x="380" y="26" text-anchor="middle" font-size="17" font-weight="600">Unconscious mind</text>
-  <g transform="translate(0,30)">
+  <rect class="bg" x="0" y="0" width="760" height="860" rx="12"/>
+  <text class="ink" x="380" y="40" text-anchor="middle" font-size="17" font-weight="600">Unconscious mind</text>
 
   <!-- Unconscious mind -->
-  <circle class="field" cx="380" cy="330" r="300"/>
+  <circle class="field" cx="380" cy="400" r="340"/>
 
-  <!-- Upper group: sub-minds this stimulus woke -->
-  <path class="band" d="M105,320 A275,275 0 0 1 655,320 L525,325 A145,145 0 0 0 235,325 Z"/>
-  <text class="soft" x="380" y="76" text-anchor="middle" font-size="12">woken: their trigger fits</text>
+  <!-- Retired sub-minds, pushed to the edge -->
+  <circle class="retired" cx="662" cy="517" r="24"/>
+  <circle class="retired" cx="497" cy="682" r="24"/>
+  <circle class="retired" cx="263" cy="682" r="24"/>
+  <circle class="retired" cx="98" cy="517" r="24"/>
+  <circle class="retired" cx="98" cy="283" r="24"/>
+  <circle class="retired" cx="263" cy="118" r="24"/>
+  <circle class="retired" cx="497" cy="118" r="24"/>
+  <circle class="retired" cx="662" cy="283" r="24"/>
 
-  <!-- Lower group: asleep or retired -->
-  <path class="band" d="M654,354 A275,275 0 0 1 106,354 L236,343 A145,145 0 0 0 524,343 Z"/>
-  <text class="soft" x="380" y="584" text-anchor="middle" font-size="12">asleep: trigger does not fit, or retired</text>
+  <!-- Sub-minds asleep: trigger does not fit -->
+  <circle class="asleep" cx="594" cy="470" r="38"/>
+  <circle class="asleep" cx="512" cy="582" r="38"/>
+  <circle class="asleep" cx="380" cy="625" r="38"/>
+  <circle class="asleep" cx="248" cy="582" r="38"/>
+  <circle class="asleep" cx="166" cy="330" r="38"/>
 
-  <!-- Awake sub-minds -->
-  <ellipse class="mind" cx="183" cy="258" rx="58" ry="34"/>
-  <text class="ink" x="183" y="262" text-anchor="middle" font-size="13">existing-work</text>
-  <ellipse class="mind" cx="260" cy="158" rx="58" ry="34"/>
-  <text class="ink" x="260" y="162" text-anchor="middle" font-size="13">premise</text>
-  <ellipse class="mind" cx="380" cy="120" rx="58" ry="34"/>
-  <text class="ink" x="380" y="124" text-anchor="middle" font-size="13">known-failure</text>
-  <ellipse class="mind" cx="500" cy="158" rx="58" ry="34"/>
-  <text class="ink" x="500" y="162" text-anchor="middle" font-size="13">external-fact</text>
-  <ellipse class="mind" cx="577" cy="258" rx="58" ry="34"/>
-  <text class="ink" x="577" y="262" text-anchor="middle" font-size="13">your own</text>
+  <!-- Woken sub-minds -->
+  <circle class="woken" cx="248" cy="218" r="38"/>
+  <text class="ink" x="248" y="215" text-anchor="middle" font-size="11">existing</text>
+  <text class="ink" x="248" y="229" text-anchor="middle" font-size="11">work</text>
+  <circle class="woken" cx="380" cy="175" r="38"/>
+  <text class="ink" x="380" y="179" text-anchor="middle" font-size="11">premise</text>
+  <circle class="woken" cx="512" cy="218" r="38"/>
+  <text class="ink" x="512" y="215" text-anchor="middle" font-size="11">known</text>
+  <text class="ink" x="512" y="229" text-anchor="middle" font-size="11">failure</text>
+  <circle class="woken" cx="594" cy="330" r="38"/>
+  <text class="ink" x="594" y="327" text-anchor="middle" font-size="11">external</text>
+  <text class="ink" x="594" y="341" text-anchor="middle" font-size="11">fact</text>
+  <circle class="woken" cx="166" cy="470" r="38"/>
+  <text class="ink" x="166" y="474" text-anchor="middle" font-size="11">accounting</text>
 
-  <!-- Asleep and retired sub-minds -->
-  <ellipse class="asleep" cx="250" cy="492" rx="58" ry="34"/>
-  <text class="soft" x="250" y="496" text-anchor="middle" font-size="13">asleep</text>
-  <ellipse class="asleep" cx="380" cy="532" rx="58" ry="34"/>
-  <text class="soft" x="380" y="536" text-anchor="middle" font-size="13">asleep</text>
-  <ellipse class="retired" cx="510" cy="492" rx="58" ry="34"/>
-  <text class="soft" x="510" y="489" text-anchor="middle" font-size="13">retired</text>
-  <text class="soft" x="510" y="505" text-anchor="middle" font-size="11">notes went unused</text>
+  <!-- Note in, follow-up out -->
+  <line class="arrow" x1="274" y1="246" x2="299" y2="281" marker-end="url(#h)"/>
+  <line class="arrow" x1="291" y1="287" x2="266" y2="252" marker-end="url(#h)"/>
+  <line class="arrow" x1="385" y1="213" x2="385" y2="256" marker-end="url(#h)"/>
+  <line class="arrow" x1="375" y1="256" x2="375" y2="213" marker-end="url(#h)"/>
+  <line class="arrow" x1="494" y1="252" x2="469" y2="287" marker-end="url(#h)"/>
+  <line class="arrow" x1="461" y1="281" x2="486" y2="246" marker-end="url(#h)"/>
+  <line class="arrow" x1="560" y1="347" x2="519" y2="360" marker-end="url(#h)"/>
+  <line class="arrow" x1="515" y1="350" x2="556" y2="337" marker-end="url(#h)"/>
+  <line class="arrow" x1="200" y1="453" x2="241" y2="440" marker-end="url(#h)"/>
+  <line class="arrow" x1="244" y1="450" x2="203" y2="463" marker-end="url(#h)"/>
 
-  <!-- Two-way arrows: note in, follow-up out -->
-  <line class="arrow" x1="236" y1="276" x2="268" y2="288" marker-start="url(#h)" marker-end="url(#h)"/>
-  <line class="arrow" x1="284" y1="190" x2="324" y2="252" marker-start="url(#h)" marker-end="url(#h)"/>
-  <line class="arrow" x1="380" y1="156" x2="380" y2="248" marker-start="url(#h)" marker-end="url(#h)"/>
-  <line class="arrow" x1="476" y1="190" x2="436" y2="252" marker-start="url(#h)" marker-end="url(#h)"/>
-  <line class="arrow" x1="524" y1="276" x2="492" y2="288" marker-start="url(#h)" marker-end="url(#h)"/>
-
-  <!-- Conscious mind: the main agent -->
-  <ellipse class="aware" cx="380" cy="330" rx="128" ry="80"/>
-  <text class="ink" x="380" y="276" text-anchor="middle" font-size="12" font-weight="600">Awareness</text>
-  <text class="soft" x="380" y="291" text-anchor="middle" font-size="11">notes in its context</text>
-  <ellipse class="attend" cx="380" cy="342" rx="76" ry="40"/>
-  <text class="ink" x="380" y="340" text-anchor="middle" font-size="14" font-weight="600">Attention</text>
-  <text class="soft" x="380" y="357" text-anchor="middle" font-size="11">what it acts on</text>
-  <text class="ink" x="380" y="430" text-anchor="middle" font-size="13" font-weight="600">Conscious mind: the main agent</text>
-
-  </g>
+  <!-- Conscious mind: the main agent and its stream of steps -->
+  <circle class="conscious" cx="380" cy="400" r="140"/>
+  <text class="ink" x="380" y="320" text-anchor="middle" font-size="12" font-weight="600">Conscious mind: the main agent</text>
+  <path class="stream" d="M455,340 L325,340 C285,340 285,400 325,400 L435,400 C475,400 475,460 435,460 L330,460"/>
+  <circle class="step" cx="450" cy="340" r="8"/>
+  <circle class="step" cx="420" cy="340" r="8"/>
+  <circle class="step" cx="390" cy="340" r="8"/>
+  <circle class="step" cx="360" cy="340" r="8"/>
+  <circle class="step" cx="330" cy="340" r="8"/>
+  <circle class="step" cx="320" cy="400" r="8"/>
+  <circle class="step" cx="350" cy="400" r="8"/>
+  <circle class="aware" cx="380" cy="400" r="9"/>
+  <circle class="step" cx="410" cy="400" r="8"/>
+  <circle class="step" cx="440" cy="400" r="8"/>
+  <circle class="step" cx="435" cy="460" r="8"/>
+  <circle class="attend" cx="405" cy="460" r="9"/>
+  <circle class="step" cx="375" cy="460" r="8"/>
+  <circle class="step" cx="345" cy="460" r="8"/>
+  <path class="arrow" d="M330,460 L318,460" marker-end="url(#h)"/>
+  <text class="soft" x="380" y="500" text-anchor="middle" font-size="11">its steps, one tool call at a time</text>
 
   <!-- Legend -->
-  <line class="arrow" x1="196" y1="704" x2="236" y2="704" marker-start="url(#h)" marker-end="url(#h)"/>
-  <text class="ink" x="246" y="708" font-size="12">a note goes in; ten tool calls later the sub-mind checks whether attention took it up</text>
+  <g font-size="12">
+    <line class="arrow" x1="60" y1="770" x2="84" y2="770" marker-end="url(#h)"/>
+    <line class="arrow" x1="84" y1="778" x2="60" y2="778" marker-end="url(#h)"/>
+    <text class="ink" x="96" y="778">Woken sub-mind: its trigger fits. A note goes in; ten steps later it checks whether the note was used.</text>
+    <circle class="asleep" cx="72" cy="802" r="9"/>
+    <text class="ink" x="96" y="806">Asleep: its trigger does not fit this step.</text>
+    <circle class="retired" cx="72" cy="828" r="9"/>
+    <text class="ink" x="96" y="832">Retired: under one note in five was used. It no longer wakes.</text>
+    <circle class="aware" cx="520" cy="802" r="7"/>
+    <text class="ink" x="534" y="806">a note reaches awareness</text>
+    <circle class="attend" cx="520" cy="828" r="7"/>
+    <text class="ink" x="534" y="832">attention acts on it</text>
+  </g>
 </svg>
