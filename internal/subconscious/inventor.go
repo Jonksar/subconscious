@@ -3,7 +3,7 @@ package subconscious
 import (
 	"context"
 	"encoding/json"
-	"errors"
+
 	"fmt"
 	"io"
 	"net/url"
@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
+
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -353,11 +353,12 @@ func (a app) runInventor(out io.Writer, background bool) error {
 		return err
 	}
 	defer guard.Close()
-	if err := syscall.Flock(int(guard.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return printJSON(out, map[string]string{"status": "busy"}, "  ")
-		}
+	locked, err := tryLockExclusive(guard)
+	if err != nil {
 		return err
+	}
+	if !locked {
+		return printJSON(out, map[string]string{"status": "busy"}, "  ")
 	}
 	if os.Getenv(childEnv) != "" || a.disabled() {
 		return printJSON(out, map[string]string{"status": "off"}, "  ")

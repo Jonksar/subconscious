@@ -77,17 +77,26 @@ them.
 
 ## Install
 
-You need Go 1.27 or newer, the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs`
-on `PATH`.
+You need the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs` on `PATH`.
+
+macOS and Linux, into `~/.local/bin`:
 
 ```bash
-git clone https://github.com/Jonksar/subconscious
-cd subconscious
-make install
+curl -fsSL https://github.com/Jonksar/subconscious/releases/latest/download/install.sh | sh
 ```
 
-`make install` builds the binary into `~/.local/bin`. Put that directory on `PATH`, then add the two hooks
-to `~/.claude/settings.json`:
+Windows (PowerShell), into `%LOCALAPPDATA%\Programs\subconscious`, added to your user `PATH`:
+
+```powershell
+irm https://github.com/Jonksar/subconscious/releases/latest/download/install.ps1 | iex
+```
+
+The installers verify the download's SHA-256 and print the hook settings with the full path for your
+machine. Installed copies update themselves once a day; `SUBCONSCIOUS_AUTO_UPDATE=off` stops that, and
+`subconscious update` updates now. To build from source with Go 1.27 or newer, run `make install` in a
+clone; source builds do not update themselves.
+
+Add the two hooks to `~/.claude/settings.json`:
 
 ```json
 {

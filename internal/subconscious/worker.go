@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
+
 	"time"
 )
 
@@ -341,8 +341,8 @@ func research(j job, runDir string) (result outcome) {
 		}
 	case *exec.ExitError:
 		result.Exit = exit.ExitCode()
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			result.Exit = -int(status.Signal())
+		if signal, ok := signalExit(exit); ok {
+			result.Exit = signal
 		}
 	default:
 		if errors.Is(err, context.DeadlineExceeded) {

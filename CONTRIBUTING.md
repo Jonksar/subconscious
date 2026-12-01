@@ -98,4 +98,26 @@ subconscious log                           # what it did and why
 ```
 
 Tests assert behaviour, using a fake `codex` binary where needed. A test that greps the source for a phrase
-does not count.
+does not count. `make test` also vets the Linux and Windows builds; platform code lives in
+`platform_unix.go` and `platform_windows.go`.
+
+## Releasing
+
+Releases are cut locally by the maintainer; there is no release CI. Every installed copy updates itself to
+the new release within a day, so test before you publish.
+
+1. On a clean, up-to-date `master` with `make test` and `go test -race ./...` passing, tag and push:
+   `git tag v0.2.0 && git push origin v0.2.0`.
+2. Dry run: `make release VERSION=v0.2.0 DIST=$(mktemp -d)/dist DRY_RUN=1`. It cross-compiles darwin, linux
+   and windows for amd64 and arm64, copies the installers, writes `VERSION` and `checksums.txt`, and prints
+   the `gh release create` command.
+3. Try the result against a local server before publishing:
+   `python3 -m http.server 8000 -d <dist>` and
+   `curl -fsSL http://127.0.0.1:8000/install.sh | SUBCONSCIOUS_UPDATE_URL=http://127.0.0.1:8000 SUBCONSCIOUS_INSTALL_DIR=$(mktemp -d) sh`.
+4. Publish: `make release VERSION=v0.2.0`. It needs an empty `dist/` and a clean tree, and uploads every file
+   in `dist/` to the release for the pushed tag. Delete `dist/` afterwards.
+
+The updater reads `releases/latest/download/VERSION`, so whichever release GitHub marks as latest reaches
+every machine. To stop a bad release spreading, mark it as a pre-release (`gh release edit v0.2.0
+--prerelease`): latest then points back to the previous release. Machines that already updated stay on the
+bad one until a higher version is published, because the updater never downgrades.

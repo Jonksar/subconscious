@@ -157,11 +157,26 @@ wakes. See the [accounting policy runbook](accounting-policy.md) for opt-in sett
 | `SUBCONSCIOUS` | | `off` disables research for that process |
 | `SUBCONSCIOUS_PRICE_CARD` | | JSON price schedule for model usage and inventor reservations |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
-| `SUBCONSCIOUS_ACCOUNTING_SHADOW` | | `1` enables accounting shadow observations; see the [runbook](accounting-policy.md#shadow-observations) |
+| `SUBCONSCIOUS_ACCOUNTING_SHADOW` | | `1` enables accounting shadow observations on macOS and Linux; see the [runbook](accounting-policy.md#shadow-observations). Windows does not write this private log. |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, retirement cache, learned intervals, notes, run directories and tune backups |
+| `SUBCONSCIOUS_AUTO_UPDATE` | | `off` stops the daily update check |
+| `SUBCONSCIOUS_UPDATE_URL` | `https://github.com/Jonksar/subconscious/releases/latest/download` | Where `update` and the installers fetch `VERSION`, `checksums.txt` and the binaries |
+
+`~` is the home directory on every OS, so on Windows the defaults are under `%USERPROFILE%`.
 
 `subconscious research "TEXT"` defaults to the first active sub-mind and current directory. It also
 takes `--agent NAME` and `--cwd DIR`.
+
+## Updates
+
+Release builds update themselves. At most once a day a hook starts a detached `subconscious auto-update`
+worker; the hook itself does no network work and prints nothing. The worker reads the release's `VERSION`,
+and when it is newer downloads this OS and architecture's binary, checks it against `checksums.txt` and
+renames it over the installed binary. On Windows the running `.exe` is renamed to `.exe.old` first and
+removed on the next start. The outcome is a ledger row: `updated`, or `update-failed` with the error. A
+failure leaves the current binary in place. `subconscious update` does the same in the foreground, and
+`--check` only reports. Builds from source report `dev` from `subconscious version` and never update
+themselves.
 
 ## Layout
 

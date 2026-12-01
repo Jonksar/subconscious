@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
+
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -179,7 +179,7 @@ func (a app) spawnDetached(command, runDir string) (int, error) {
 	cmd := exec.Command(executable, command, runDir)
 	cmd.Dir = runDir
 	cmd.Env = append(cmd.Environ(), "SUBCONSCIOUS_STATE="+a.state)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detach(cmd)
 	// With nil streams, os/exec connects all three to the null device.
 	if err := cmd.Start(); err != nil {
 		return 0, err
@@ -525,7 +525,7 @@ func (a app) pruneNotes() {
 				continue
 			}
 			pid, err := strconv.Atoi(entry.Name()[marker+len(".claimed-"):])
-			if err != nil || pid <= 0 || syscall.Kill(pid, 0) != syscall.ESRCH {
+			if err != nil || pid <= 0 || !processGone(pid) {
 				protected = true
 				continue
 			}

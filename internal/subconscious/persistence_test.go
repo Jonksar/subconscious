@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+
 	"testing"
 	"time"
 )
@@ -205,9 +205,7 @@ func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
 				done <- nil
 			} else {
 				path := filepath.Join(a.state, "intervals.json")
-				if err := syscall.Mkfifo(path, 0600); err != nil {
-					t.Fatal(err)
-				}
+				mkfifo(t, path)
 				go func() {
 					file, err := os.OpenFile(path, os.O_WRONLY, 0)
 					if err != nil {

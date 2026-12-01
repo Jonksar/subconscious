@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
 	"slices"
 	"strconv"
 	"strings"
@@ -19,14 +20,16 @@ type app struct {
 	spawnInventor   func(string) (int, error)
 	inventorCommand func(model, prompt string, cap float64) (authorResult, error)
 	tuneCommand     func(model, prompt string) ([]byte, error)
+	spawnUpdate     func() error
 }
 
-const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,inventor,policy,dashboard,off,on} ..."
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,inventor,policy,dashboard,off,on,update,version} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
 	args := os.Args[1:]
-	if len(args) > 0 && (args[0] == "eval" ||
+	cleanupOldExecutable()
+	if len(args) > 0 && (args[0] == "eval" || args[0] == "version" ||
 		(len(args) == 2 && ((args[0] == "agents" && args[1] == "init") || (args[0] == "policy" && args[1] == "benchmark")))) {
 		os.Exit((app{}).run(args, os.Stdin, os.Stdout, os.Stderr))
 	}
@@ -49,8 +52,22 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 		case "hook":
 			if len(args) == 2 && (args[1] == "prompt" || args[1] == "tool") {
 				a.runHook(args[1], in, out, stderr)
+				a.scheduleUpdateCheck()
 			}
 			return 0
+		case "auto-update":
+			// The detached spawn passes the state directory as an argument.
+			if len(args) <= 2 {
+				a.autoUpdate()
+				return 0
+			}
+		case "update":
+			return reportError(stderr, a.runUpdate(args[1:], out))
+		case "version":
+			if len(args) == 1 {
+				fmt.Fprintln(out, version)
+				return 0
+			}
 		case "worker":
 			a.meteringErrors = nil
 			if len(args) == 2 {
@@ -162,6 +179,8 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  policy {benchmark,pair FILE}")
 			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
 			fmt.Fprintln(out, "  inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")
+			fmt.Fprintln(out, "  update [--check]")
+			fmt.Fprintln(out, "  version")
 			return 0
 		}
 	}

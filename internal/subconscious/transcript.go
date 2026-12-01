@@ -6,7 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"syscall"
+
 	"time"
 	"unicode/utf8"
 )
@@ -55,7 +55,7 @@ func recentWork(path *string) string {
 	if path == nil || *path == "" {
 		return ""
 	}
-	file, err := os.OpenFile(*path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := os.OpenFile(*path, readOnlyFlags, 0)
 	if err != nil {
 		return ""
 	}
