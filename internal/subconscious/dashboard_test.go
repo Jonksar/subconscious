@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 
@@ -12,6 +13,50 @@ import (
 	"testing"
 	"time"
 )
+
+func TestDashboardAppBehavior(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable: dashboard JavaScript behavior check skipped")
+	}
+	output, err := exec.Command(node, "--test", "dashboard_app_test.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("dashboard JavaScript: %v\n%s", err, output)
+	}
+	t.Logf("%s", output)
+}
+
+func TestDashboardPreservesVerifiedCostsWithoutUsage(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	a := app{state: t.TempDir()}
+	now := time.Now().Unix()
+	for _, family := range []struct{ start, finish, id string }{
+		{"utility_attempt_started", "utility_attempt_finished", "judge"},
+		{"inventor_call_started", "inventor_call_finished", "author"},
+	} {
+		for i, event := range []string{family.start, family.finish, family.finish} {
+			row := map[string]any{"at": now, "event": event, "attempt_id": family.id, "agent": "research"}
+			if i > 0 {
+				row["priced_calls"] = []pricedCall{{USD: usdPtr(float64(i) / 4), VerifiedBasis: "api", EvidenceRef: "provider receipt"}}
+			}
+			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), row)
+		}
+	}
+	data := dashboardJSON(t, a, "")
+	if data.Spend.PricedUSD == nil || !near(*data.Spend.PricedUSD, .5) || data.Spend.UnpricedRuns != 0 || data.Spend.Tokens != (dashboardTokens{}) || data.Spend.PerUsedTokens != nil || len(data.Cost) != 0 {
+		t.Fatalf("verified spend = %+v, cost = %+v", data.Spend, data.Cost)
+	}
+	for _, day := range data.Trend {
+		if day.Spend.Tokens != (dashboardTokens{}) {
+			t.Fatalf("verified cost fabricated usage: %+v", day)
+		}
+	}
+	other := dashboardJSON(t, a, "basis=quota_estimate")
+	if other.Spend.PricedUSD != nil || other.Spend.UnpricedRuns != 2 || other.Spend.Tokens != (dashboardTokens{}) {
+		t.Fatalf("verified cost crossed basis: %+v", other.Spend)
+	}
+}
 
 func dashboardJSON(t *testing.T, a app, query string) dashboardPayload {
 	t.Helper()

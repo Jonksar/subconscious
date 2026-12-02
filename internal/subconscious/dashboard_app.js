@@ -128,6 +128,7 @@
   }
   function renderMinds() {
     if (!data) return;
+    write("mind-scope", "Active, retired, then ledger only" + (inDollars() ? "" : " · Metered runs only"));
     for (const [key, label] of [
       ["spend", inDollars() ? "Priced spend" : "Tokens"],
       ["per_used", inDollars() ? "Spend / used" : "Tokens / used"],
@@ -909,6 +910,10 @@
         items.filter((item) => item.used && perUsed(item) != null).length,
         usd ? "No used notes in this slice yet." : "No token usage for used notes in this slice.",
       );
+    if (!usd) {
+      card.status.textContent += (card.status.textContent ? " " : "") + "Metered runs only.";
+      card.status.hidden = false;
+    }
     // Cheapest first: the sub-mind that turns the least cost into a used note leads.
     const ranked = [...items].sort((a, b) => {
       const x = a.used ? perUsed(a) : null,

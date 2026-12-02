@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -249,6 +250,10 @@ func dashboardDimension(value string) bool {
 
 func (a app) dashboardSnapshot(now time.Time) (string, error) {
 	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, shadowLogFile), filepath.Join(a.state, intervalsFile), filepath.Join(a.state, pendingIntervalsFile)}
+	agents, err := agentsPath()
+	if err != nil {
+		return "", err
+	}
 	priceCard := os.Getenv("SUBCONSCIOUS_PRICE_CARD")
 	if path := priceCard; filepath.IsAbs(path) {
 		paths = append(paths, path)
@@ -265,6 +270,64 @@ func (a app) dashboardSnapshot(now time.Time) (string, error) {
 			return "", err
 		}
 		fmt.Fprintf(&key, "%q %d %d\n", path, info.Size(), info.ModTime().UnixNano())
+	}
+	entries, err := os.ReadDir(agents)
+	fmt.Fprintf(&key, "agents %q read %v\n", agents, err)
+	for _, entry := range entries {
+		name, markdown := strings.CutSuffix(entry.Name(), ".md")
+		if !markdown || !validAgent.MatchString(name) || entry.IsDir() {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(agents, entry.Name()))
+		if err != nil {
+			fmt.Fprintf(&key, "%q unavailable %v\n", entry.Name(), err)
+			continue
+		}
+		fmt.Fprintf(&key, "%q %d %d\n", entry.Name(), info.Size(), info.ModTime().UnixNano())
+	}
+	root, err := os.OpenRoot(a.state)
+	fmt.Fprintf(&key, "admission root %v\n", err)
+	if err != nil {
+		return key.String(), nil
+	}
+	defer root.Close()
+	dir, err := root.Open(admissionDir)
+	fmt.Fprintf(&key, "admissions read %v\n", err)
+	if err != nil {
+		return key.String(), nil
+	}
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil {
+		fmt.Fprintf(&key, "admissions stat %v\n", err)
+		return key.String(), nil
+	}
+	fmt.Fprintf(&key, "%q %d %d\n", admissionDir, info.Size(), info.ModTime().UnixNano())
+	if !info.IsDir() {
+		return key.String(), nil
+	}
+	entries, err = dir.ReadDir(64)
+	if err != nil && err != io.EOF {
+		fmt.Fprintf(&key, "admissions entries %v\n", err)
+		return key.String(), nil
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	attempted := 0
+	for _, entry := range entries {
+		if attempted >= maxInventorCandidates {
+			break
+		}
+		id, jsonFile := strings.CutSuffix(entry.Name(), ".json")
+		if !jsonFile || !strictChildID.MatchString(id) || !entry.Type().IsRegular() {
+			continue
+		}
+		attempted++
+		info, err := root.Stat(filepath.Join(admissionDir, entry.Name()))
+		if err != nil {
+			fmt.Fprintf(&key, "%q unavailable %v\n", entry.Name(), err)
+			continue
+		}
+		fmt.Fprintf(&key, "%q %d %d\n", entry.Name(), info.Size(), info.ModTime().UnixNano())
 	}
 	return key.String(), nil
 }

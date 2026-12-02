@@ -223,13 +223,14 @@ func (o *localObservations) add(e decisionEvidence) {
 }
 
 type inventorHistory struct {
-	Basis     string
-	Cursor    int
-	LastCall  time.Time
-	Published int
-	Reserved  float64
-	Tripped   bool
-	Trials    []inventorTrial
+	Basis      string
+	Cursor     int
+	LastCall   time.Time
+	Published  int
+	Reserved   float64
+	Tripped    bool
+	Trials     []inventorTrial
+	Unresolved []string
 }
 
 func (c inventorConfig) history(rows []ledgerRow) inventorHistory {
@@ -273,10 +274,12 @@ func (c inventorConfig) history(rows []ledgerRow) inventorHistory {
 			}
 		}
 	}
-	for _, cap := range starts {
+	for attempt, cap := range starts {
 		h.Reserved += cap
 		h.Tripped = true
+		h.Unresolved = append(h.Unresolved, attempt)
 	}
+	slices.Sort(h.Unresolved)
 	return h
 }
 
@@ -328,7 +331,7 @@ func (a app) inventorCLI(args []string, out io.Writer) error {
 	}
 	return printJSON(out, map[string]any{"inventor_version": inventorVersion, "protected_from_fitness": true,
 		"status": mode, "background": c.Enabled && c.Background, "cursor": h.Cursor, "reserved_or_spent_usd": h.Reserved,
-		"budget_usd": c.Budget, "budget_basis": h.Basis, "published": h.Published, "trials": h.Trials, "candidates": candidateSummaries(rows)}, "  ")
+		"budget_usd": c.Budget, "budget_basis": h.Basis, "unresolved_attempts": h.Unresolved, "published": h.Published, "trials": h.Trials, "candidates": candidateSummaries(rows)}, "  ")
 }
 
 func (a app) runInventor(out io.Writer, background bool) error {
@@ -748,7 +751,15 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswer
 			result.Model = model
 		}
 	}
-	if runErr != nil || response.IsError || response.Subtype != "success" || result.Model != model || len(response.Result) > maxAnswerBytes {
+	confirmed := result.Model == model
+	if !isolated {
+		for reported := range result.Models {
+			if reported == model || (writerModel.MatchString(reported) && strings.HasPrefix(reported, model+"-")) {
+				confirmed = true
+			}
+		}
+	}
+	if runErr != nil || response.IsError || response.Subtype != "success" || !confirmed || len(response.Result) > maxAnswerBytes {
 		return result, fmt.Errorf("Claude call failed or did not confirm the requested model")
 	}
 	result.Text = response.Result

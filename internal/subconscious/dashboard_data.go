@@ -412,6 +412,9 @@ func dashboardBills(row *ledgerRow, book priceBook, basis string) []pricedCall {
 	}
 	at := dashboardTime(row.At)
 	for i, bill := range bills {
+		if bill.verifiedUSD(basis) {
+			continue
+		}
 		if bill.Usage != nil && bill.Rate != nil && bill.Rate.Basis == basis && bill.USD != nil && money(*bill.USD) {
 			continue
 		}
@@ -440,7 +443,7 @@ func dashboardAttempts(rows []ledgerRow) []*ledgerRow {
 		}
 		key := [2]string{family, row.Attempt}
 		if n, ok := index[key]; row.Attempt != "" && ok {
-			if row.Event == "utility_attempt_finished" || row.Event == "inventor_call_finished" {
+			if row.Event != attempts[n].Event && (row.Event == "utility_attempt_finished" || row.Event == "inventor_call_finished") {
 				attempts[n] = row
 			}
 		} else {

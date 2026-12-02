@@ -308,6 +308,41 @@ func TestBadLedgerStopsInventorBeforeCalling(t *testing.T) {
 	}
 }
 
+func TestInventorCLIRequiresExactSingleReportedModel(t *testing.T) {
+	for _, identity := range []string{"exact", "dated", "auxiliary"} {
+		t.Run(identity, func(t *testing.T) {
+			a, c := fixtureInventor(t)
+			seedInventor(t, a, c)
+			dir := t.TempDir()
+			usage := map[string]int{"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 1}
+			models := map[string]any{c.Model: usage}
+			if identity == "dated" {
+				models = map[string]any{c.Model + "-20261201": usage}
+			}
+			if identity == "auxiliary" {
+				models["auxiliary"] = usage
+			}
+			answer := filepath.Join(dir, "response.json")
+			if err := writeJSON(answer, map[string]any{"type": "result", "subtype": "success", "result": `{"action":"none","lens":"","proposal":""}`, "modelUsage": models}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("INVENTOR_RESPONSE", answer)
+			if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\n/bin/cat \"$INVENTOR_RESPONSE\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			output := string(recoveryCLI(t, a, "inventor", "run"))
+			if identity == "exact" {
+				if !strings.Contains(output, "discovery recommended no change") {
+					t.Fatalf("exact model rejected: %s", output)
+				}
+			} else if !strings.Contains(output, "wrong_or_unknown_model") {
+				t.Fatalf("isolated identity was relaxed: %s", output)
+			}
+		})
+	}
+}
+
 func TestInventorConcurrencyGuard(t *testing.T) {
 	a, c := fixtureInventor(t)
 	seedInventor(t, a, c)

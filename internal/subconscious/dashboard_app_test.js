@@ -73,6 +73,9 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       assert.equal($(id + "-chart-heading").textContent, title);
       assert.equal($(id + "-plot").querySelector("svg").getAttribute("aria-label"), title);
     }
+    const perUsed = $("analytics").children.find((el) => el.attributes["aria-labelledby"] === "spend_per_used-chart-heading");
+    assert.equal(perUsed.querySelector(".chart-status").textContent.includes("Metered runs only."), !priced);
+    assert.equal($("mind-scope").textContent, "Active, retired, then ledger only" + (priced ? "" : " · Metered runs only"));
   }
   await succeed(requests.at(-1), true);
   checkUnits(true);
@@ -155,6 +158,9 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("total-spend-spark-table").querySelector("tbody").firstChild.children[1].textContent, "130 tokens");
   assert.equal($("spend_per_used-table").querySelector("tbody").firstChild.children[3].textContent, "130 tokens");
   assert.ok($("spend_per_used-plot").querySelector("svg").children.some((el) => el.textContent === "130 tokens per used note · 1 used"));
+  const perUsedCard = $("analytics").children.find((el) => el.attributes["aria-labelledby"] === "spend_per_used-chart-heading");
+  assert.match(perUsedCard.querySelector(".chart-status").textContent, /Metered runs only\./);
+  assert.equal(perUsedCard.querySelector(".chart-status").hidden, false);
   assert.equal(spendRows()[0].children[4].textContent, "130");
   assert.equal(spendRows()[3].children[4].textContent, "—");
   assert.equal($("spend-table").querySelector("thead").firstChild.children[4].textContent, "Metered total");

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -167,6 +168,7 @@ func TestDashboardCachesReadOnlyAndInvalidatesMalformedAppend(t *testing.T) {
 }
 
 func TestDashboardSnapshotTracksAllInputsAndCalendarDay(t *testing.T) {
+	testAgentsDir(t)
 	a := app{state: t.TempDir()}
 	price := filepath.Join(t.TempDir(), "prices.json")
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", price)
@@ -201,6 +203,105 @@ func TestDashboardSnapshotTracksAllInputsAndCalendarDay(t *testing.T) {
 	nextDay, err := a.dashboardSnapshot(now.AddDate(0, 0, 1))
 	if err != nil || nextDay == before {
 		t.Fatalf("next day did not invalidate snapshot: %v", err)
+	}
+}
+
+func TestDashboardCacheTracksAgentFilesAndAdmissions(t *testing.T) {
+	agents := testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	writeAgentFile(t, agents, "alpha.md", " ")
+	a := app{state: t.TempDir()}
+	child := admissionFixtureCandidate("dashboard-cache")
+	now := time.Now().Unix()
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"at": now, "event": "started", "job": "alpha-job", "agent": "alpha"},
+		map[string]any{"at": now, "event": "started", "job": "child-job", "agent": child.Lineage.Agent},
+	)
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	etag := ""
+	check := func(alpha, invented int) {
+		t.Helper()
+		response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag)
+		var data dashboardPayload
+		if response.Code != http.StatusOK || response.Header().Get("ETag") == etag || json.Unmarshal(response.Body.Bytes(), &data) != nil {
+			t.Fatalf("changed sources = %d/%s", response.Code, response.Body)
+		}
+		groups := map[string]int{}
+		for _, mind := range data.Minds {
+			groups[mind.Name] = mind.Group
+		}
+		if groups["alpha"] != alpha || groups[child.Lineage.Agent] != invented || len(groups) != 2 {
+			t.Fatalf("groups = %v, want alpha=%d child=%d", groups, alpha, invented)
+		}
+		etag = response.Header().Get("ETag")
+		if cached := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag); cached.Code != http.StatusNotModified {
+			t.Fatalf("unchanged sources = %d/%s", cached.Code, cached.Body)
+		}
+	}
+	check(2, 2)
+	dirInfo, err := os.Stat(agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAgentFile(t, agents, "alpha.md", "Find cache facts.")
+	if err := os.Chtimes(agents, dirInfo.ModTime(), dirInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 2)
+	if err := os.Remove(filepath.Join(agents, "alpha.md")); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 2)
+	dir := filepath.Join(a.state, admissionDir)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, child.Lineage.Child+".json")
+	if err := writeJSON(path, child); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 0)
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 2)
+	if err := writeJSON(path, child); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 0)
+	if err := a.changeAdmission(io.Discard, child.Lineage.Child, false); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 2)
+}
+
+func TestDashboardCachesUnavailableMindSources(t *testing.T) {
+	agents := testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	a := app{state: t.TempDir()}
+	for _, path := range []string{agents, filepath.Join(a.state, admissionDir)} {
+		if err := os.WriteFile(path, []byte("not a directory"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+	var data dashboardPayload
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &data) != nil {
+		t.Fatalf("fallback sources = %d/%s", response.Code, response.Body)
+	}
+	etag := response.Header().Get("ETag")
+	for _, path := range []string{agents, filepath.Join(a.state, admissionDir)} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response = dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag)
+	if response.Code != http.StatusOK || response.Header().Get("ETag") == etag {
+		t.Fatalf("recovered sources = %d/%s", response.Code, response.Body)
 	}
 }
 

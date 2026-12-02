@@ -158,7 +158,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  record [NAME]")
 			fmt.Fprintln(out, "  tune NAME [--apply]")
 			fmt.Fprintln(out, "  revive NAME")
-			fmt.Fprintln(out, "  utility {show,replay,record FILE} [BASIS]")
+			fmt.Fprintln(out, "  utility {show [BASIS],replay [BASIS],record FILE,resolve FILE}")
 			fmt.Fprintln(out, "  policy {benchmark,pair FILE}")
 			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
 			fmt.Fprintln(out, "  inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")
