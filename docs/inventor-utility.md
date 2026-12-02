@@ -125,23 +125,26 @@ Run `subconscious dashboard` and open the printed URL, normally `http://127.0.0.
 Use `--addr HOST:PORT` to choose another loopback address or port. The dashboard is read-only
 and refreshes every five seconds while visible. Press Ctrl-C to stop it.
 Dollar totals use recorded costs and rates; changing a price card does not reprice recorded calls.
+When no selected call has a dollar price, spend charts use reported tokens, including older runs with
+usage but no confirmed model identity. Tokens do not establish dollar cost or savings. Calls without
+usage remain unknown. Configure a price card before future calls to record their prices.
 
 Choose a local calendar range (including today), sub-mind, project, and billing basis above the
 charts. Selections stay in the URL fragment. Project is the last component of the run's working
 directory, or `unknown` when absent. Each chart has a table view with its exact values.
 
-- **Headline tiles** show priced spend, used notes, spend per used note, and measured net savings, with daily sparklines.
+- **Headline tiles** show background spend, used notes, cost per used note, and measured net savings, with daily sparklines.
 - **Funnel** follows wakes through trigger fit, note writing, delivery, judgment, and use, with the conversion from each previous stage.
 - **Daily outcome trend** stacks declined, silent, unused-note, and used-note runs by finish date.
 - **Used rate over time** plots each sub-mind's cumulative share of settled verdicts against the 20% retirement threshold.
 - **Probation and persistence** shows selected verdict counts and used rates against both thresholds, alongside each sub-mind's current status.
-- **Daily spend** shows priced background spend by day, with unpriced runs counted separately.
-- **Spend per used note** compares priced spend per used note by sub-mind and reports spend for sub-minds with zero uses.
+- **Daily spend** shows priced background spend by day, or token categories when prices are unavailable, with unpriced runs counted separately.
+- **Spend per used note** compares cost per used note by sub-mind in dollars or tokens and reports spend for sub-minds with zero uses.
 - **Stimulus yield** compares wakes, notes, and used notes for prompt, word, and turns triggers, with uses per 100 wakes.
 - **Wake words** ranks the top 15 by wakes and splits them into used notes, unused notes, and wakes with no note.
 - **Ignored note causes** shows delivery and research causes with a subtotal for each group.
 - **Delivery lag** buckets time from research finish to delivery by used and unused notes, with a separate bucket for notes that expired undelivered.
-- **Research cost per run** compares median and interquartile priced cost by sub-mind, with a thinner range for declines.
+- **Research cost per run** compares median and interquartile cost by sub-mind in dollars or tokens, with a thinner range for declines.
 - **When research happens** shows runs by local weekday and hour, using wake time or finish time for older entries without a wake.
 - **Learned intervals** shows recorded turns changes as steps, with reference lines at 25 and 1,000 turns.
 - **Projects** ranks the top 10 by completed runs and splits them by the same four outcomes as the daily trend.
