@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -26,7 +27,7 @@ func TestDashboardAppBehavior(t *testing.T) {
 	t.Logf("%s", output)
 }
 
-func TestDashboardPreservesVerifiedCostsWithoutUsage(t *testing.T) {
+func TestDashboardKeepsFirstAttemptFinish(t *testing.T) {
 	testAgentsDir(t)
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
 	a := app{state: t.TempDir()}
@@ -38,23 +39,72 @@ func TestDashboardPreservesVerifiedCostsWithoutUsage(t *testing.T) {
 		for i, event := range []string{family.start, family.finish, family.finish} {
 			row := map[string]any{"at": now, "event": event, "attempt_id": family.id, "agent": "research"}
 			if i > 0 {
-				row["priced_calls"] = []pricedCall{{USD: usdPtr(float64(i) / 4), VerifiedBasis: "api", EvidenceRef: "provider receipt"}}
+				row["priced_calls"] = []pricedCall{{Model: "reported", Usage: &tokenUsage{Output: int64(i)}, USD: usdPtr(float64(i) / 4), Rate: &priceRate{Model: "reported", Basis: "api", Output: 250000}}}
 			}
 			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), row)
 		}
 	}
 	data := dashboardJSON(t, a, "")
-	if data.Spend.PricedUSD == nil || !near(*data.Spend.PricedUSD, .5) || data.Spend.UnpricedRuns != 0 || data.Spend.Tokens != (dashboardTokens{}) || data.Spend.PerUsedTokens != nil || len(data.Cost) != 0 {
-		t.Fatalf("verified spend = %+v, cost = %+v", data.Spend, data.Cost)
-	}
-	for _, day := range data.Trend {
-		if day.Spend.Tokens != (dashboardTokens{}) {
-			t.Fatalf("verified cost fabricated usage: %+v", day)
-		}
+	if data.Spend.PricedUSD == nil || !near(*data.Spend.PricedUSD, .5) || data.Spend.UnpricedRuns != 0 || data.Spend.Tokens != (dashboardTokens{Output: 2, Runs: 2}) || len(data.Cost) != 0 {
+		t.Fatalf("first terminal spend = %+v, cost = %+v", data.Spend, data.Cost)
 	}
 	other := dashboardJSON(t, a, "basis=quota_estimate")
-	if other.Spend.PricedUSD != nil || other.Spend.UnpricedRuns != 2 || other.Spend.Tokens != (dashboardTokens{}) {
-		t.Fatalf("verified cost crossed basis: %+v", other.Spend)
+	if other.Spend.PricedUSD != nil || other.Spend.UnpricedRuns != 2 || other.Spend.Tokens != data.Spend.Tokens {
+		t.Fatalf("first terminal crossed basis: %+v", other.Spend)
+	}
+}
+
+func TestDashboardLegacyUsageStaysUnpricedWithMatchingCard(t *testing.T) {
+	testAgentsDir(t)
+	a := app{state: t.TempDir()}
+	card := filepath.Join(a.state, "prices.json")
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	frozen := priceRate{Model: "reported", Version: "frozen", Effective: "2000-01-01", Basis: "api", Input: 2, CacheRead: 1, Output: 4}
+	current := frozen
+	current.Version, current.Input, current.CacheRead, current.Output = "current", 20, 10, 40
+	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{current}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	usage := tokenUsage{Input: 20, CacheRead: 5, Output: 3}
+	bill := pricedCall{Model: frozen.Model, Usage: &usage, Rate: &frozen, USD: usdPtr(.000057)}
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"at": now, "event": "started", "job": "legacy", "agent": "alpha"},
+		map[string]any{"at": now, "event": "finished", "job": "legacy", "model": current.Model, "woke": true, "input_tokens": 100, "cached_input_tokens": 25, "output_tokens": 10},
+		map[string]any{"at": now, "event": "started", "job": "declined", "agent": "alpha"},
+		map[string]any{"at": now, "event": "finished", "job": "declined", "model": current.Model, "woke": false, "input_tokens": 40, "cached_input_tokens": 10, "output_tokens": 5},
+		map[string]any{"at": now, "event": "started", "job": "modern", "agent": "alpha"},
+		map[string]any{"at": now, "event": "finished", "job": "modern", "woke": true, "priced_calls": []pricedCall{bill}},
+		map[string]any{"at": now, "event": "reviewed", "job": "legacy", "verdict": "used"},
+	)
+	data := dashboardJSON(t, a, "days=1")
+	want := dashboardTokens{Uncached: 125, Cached: 40, Output: 18, Runs: 3}
+	for _, spend := range []dashboardSpend{data.Spend, data.Trend[0].Spend, data.Minds[0].Spend, data.SpendPerUsed[0].Spend} {
+		if spend.PricedUSD == nil || !near(*spend.PricedUSD, .000057) || spend.UnpricedRuns != 2 || spend.Tokens != want || spend.PerUsedTokens == nil || *spend.PerUsedTokens != 183 || spend.PerUsedUSD == nil || !near(*spend.PerUsedUSD, .000057) {
+			t.Fatalf("legacy and modern spend = %+v", spend)
+		}
+	}
+	if data.Used != 1 || data.SpendPerUsed[0].Used != 1 || len(data.Cost) != 1 || data.Cost[0].Research == nil || data.Cost[0].Research.Count != 1 || !near(data.Cost[0].Research.Median, .000057) || data.Cost[0].Declined != nil || data.Cost[0].ResearchTokens == nil || data.Cost[0].ResearchTokens.Count != 2 || data.Cost[0].ResearchTokens.Median != 69 || data.Cost[0].DeclinedTokens == nil || data.Cost[0].DeclinedTokens.Median != 45 {
+		t.Fatalf("legacy quartiles and used denominator = %+v", data)
+	}
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"utility", "show"}, nil, &out, &stderr); code != 0 {
+		t.Fatalf("utility show exit %d: %s", code, &stderr)
+	}
+	var report utilityReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if !near(report.Population.PricedUSD, *data.Spend.PricedUSD) || report.Population.UnknownCalls != data.Spend.UnpricedRuns || report.Population.Net != nil || !near(data.Utility.KnownNetUSD, report.Population.KnownNet) {
+		t.Fatalf("dashboard spend %+v disagrees with utility %+v", data.Spend, report.Population)
+	}
+	repriced := app{state: t.TempDir()}
+	checkinRows(t, filepath.Join(repriced.state, "ledger.jsonl"), map[string]any{
+		"at": now, "event": "finished", "job": "modern", "priced_calls": []pricedCall{{Model: current.Model, Usage: &usage}},
+	})
+	modern := dashboardJSON(t, repriced, "days=1")
+	if modern.Spend.PricedUSD == nil || !near(*modern.Spend.PricedUSD, .00057) || modern.Spend.UnpricedRuns != 0 {
+		t.Fatalf("confirmed modern repricing = %+v", modern.Spend)
 	}
 }
 
@@ -159,12 +209,12 @@ func TestDashboardPayload(t *testing.T) {
 	}
 
 	data := dashboardJSON(t, a, "days=7")
-	if data.Basis != "api" || data.Days != 7 || data.Used != 1 || data.Spend.UnpricedRuns != 2 || data.Spend.PricedUSD == nil || !near(*data.Spend.PricedUSD, .995) || data.Spend.PerUsedUSD == nil || !near(*data.Spend.PerUsedUSD, .995) {
+	if data.Basis != "api" || data.Days != 7 || data.Used != 1 || data.Spend.UnpricedRuns != 3 || data.Spend.PricedUSD == nil || !near(*data.Spend.PricedUSD, .775) || data.Spend.PerUsedUSD == nil || !near(*data.Spend.PerUsedUSD, .775) {
 		t.Fatalf("headline = %+v, spend = %+v", data, data.Spend)
 	}
 	if len(data.Trend) != 7 || data.Trend[0].Day != midnight.Format(time.DateOnly) || data.Trend[0].Runs != 10 ||
 		data.Trend[0].Declined != 1 || data.Trend[0].Silent != 2 || data.Trend[0].NoteNotUsed != 6 || data.Trend[0].NoteUsed != 1 ||
-		data.Trend[0].Spend.PricedUSD == nil || !near(*data.Trend[0].Spend.PricedUSD, .995) || data.Trend[0].Spend.UnpricedRuns != 2 ||
+		data.Trend[0].Spend.PricedUSD == nil || !near(*data.Trend[0].Spend.PricedUSD, .775) || data.Trend[0].Spend.UnpricedRuns != 3 ||
 		data.Trend[1].Runs != 0 || data.Trend[1].Spend.PricedUSD != nil {
 		t.Fatalf("trend = %+v", data.Trend)
 	}
@@ -174,7 +224,7 @@ func TestDashboardPayload(t *testing.T) {
 	mind, inventor, retired, legacy := data.Minds[0], data.Minds[1], data.Minds[2], data.Minds[3]
 	if mind.Status != "probation 5/20" || mind.Group != 0 || mind.Prompt != 7 || mind.Notes != 7 || mind.Delivered != 7 || mind.Used != 1 || mind.Ignored != 5 || mind.Unclear != 1 ||
 		mind.UsedRate == nil || !near(*mind.UsedRate, 20) || mind.Spend.PricedUSD == nil || !near(*mind.Spend.PricedUSD, .75) ||
-		inventor.Status != "protected" || retired.Group != 1 || retired.Declined != 1 || retired.Word != 0 || retired.Interval != 75 ||
+		inventor.Status != "protected" || retired.Group != 1 || retired.Declined != 1 || retired.Word != 0 || retired.Interval != 75 || retired.Spend.PricedUSD != nil || retired.Spend.UnpricedRuns != 1 ||
 		legacy.Group != 2 || legacy.Turns != 1 || legacy.Spend.UnpricedRuns != 2 || legacy.Spend.PricedUSD != nil {
 		t.Fatalf("minds = %+v", data.Minds)
 	}

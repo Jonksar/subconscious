@@ -408,13 +408,10 @@ func dashboardBills(row *ledgerRow, book priceBook, basis string) []pricedCall {
 		if in != nil && cached != nil && out != nil && *cached >= 0 && *in >= *cached && *out >= 0 {
 			usage = &tokenUsage{Input: *in - *cached, CacheRead: *cached, Output: *out}
 		}
-		bills = []pricedCall{{Model: row.Model, Usage: usage}}
+		return []pricedCall{{Requested: row.Model, Usage: usage}}
 	}
 	at := dashboardTime(row.At)
 	for i, bill := range bills {
-		if bill.verifiedUSD(basis) {
-			continue
-		}
 		if bill.Usage != nil && bill.Rate != nil && bill.Rate.Basis == basis && bill.USD != nil && money(*bill.USD) {
 			continue
 		}

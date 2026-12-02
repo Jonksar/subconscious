@@ -7,12 +7,9 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -193,13 +190,6 @@ func (x utilityEvidenceIndex) accept(e decisionEvidence) error {
 }
 
 func (a app) utilityCLI(args []string, out io.Writer) error {
-	if len(args) == 2 && args[0] == "resolve" {
-		var resolution attemptResolution
-		if err := readStrictFile(args[1], &resolution); err != nil {
-			return err
-		}
-		return a.resolveAttempt(out, resolution)
-	}
 	if len(args) == 2 && args[0] == "record" {
 		var e decisionEvidence
 		if err := readStrictFile(args[1], &e); err != nil {
@@ -211,7 +201,7 @@ func (a app) utilityCLI(args []string, out io.Writer) error {
 		args = []string{"show"}
 	}
 	if len(args) > 2 || (args[0] != "show" && args[0] != "replay") {
-		return fmt.Errorf("usage: subconscious utility {record FILE,resolve FILE,show [BASIS],replay [BASIS]}")
+		return fmt.Errorf("usage: subconscious utility {record FILE,show [BASIS],replay [BASIS]}")
 	}
 	basis := "api"
 	if len(args) == 2 {
@@ -241,71 +231,6 @@ func (a app) utilityCLI(args []string, out io.Writer) error {
 		report.Active = append(report.Active, mind.version())
 	}
 	return printJSON(out, report, "  ")
-}
-
-type attemptResolution struct {
-	Schema        int      `json:"schema"`
-	Attempt       string   `json:"attempt_id"`
-	Basis         string   `json:"basis"`
-	USD           *float64 `json:"usd"`
-	EvidenceRef   string   `json:"evidence_ref"`
-	WorkerStopped bool     `json:"worker_stopped"`
-}
-
-func (a app) resolveAttempt(out io.Writer, resolution attemptResolution) error {
-	bill := pricedCall{USD: resolution.USD, VerifiedBasis: resolution.Basis, EvidenceRef: resolution.EvidenceRef}
-	if resolution.Schema != 1 || !shortText(resolution.Attempt, 240) || !resolution.WorkerStopped || !bill.verifiedUSD(resolution.Basis) {
-		return fmt.Errorf("resolution requires schema 1, attempt ID, verified USD, basis, evidence reference and worker_stopped: true")
-	}
-	lock, err := a.lockState()
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	rows, err := a.readLedgerStrict()
-	if err != nil {
-		return err
-	}
-	var start ledgerRow
-	starts, finished := 0, false
-	for _, row := range rows {
-		if row.Attempt != resolution.Attempt {
-			continue
-		}
-		switch row.Event {
-		case "inventor_call_started", "utility_attempt_started":
-			start = row
-			starts++
-		case "inventor_call_finished", "utility_attempt_finished":
-			finished = true
-		}
-	}
-	if starts != 1 || finished {
-		return fmt.Errorf("attempt must have one unmatched start and no terminal record")
-	}
-	event, phase, stage := "utility_attempt_finished", start.Phase, start.Stage
-	if start.Event == "inventor_call_started" {
-		if start.BillingBasis != resolution.Basis {
-			return fmt.Errorf("resolution must use the inventor reservation billing basis")
-		}
-		guard, err := os.OpenFile(filepath.Join(a.state, ".inventor-worker"), os.O_CREATE|os.O_RDWR, 0600)
-		if err != nil {
-			return err
-		}
-		defer guard.Close()
-		if err := syscall.Flock(int(guard.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			return fmt.Errorf("stop the inventor worker before resolving its attempt: %w", err)
-		}
-		event, phase, stage = "inventor_call_finished", "resolved", start.Phase
-	}
-	if err := a.ledger(map[string]any{"event": event, "attempt_id": start.Attempt, "job": start.Job,
-		"agent": start.Agent, "agent_version": start.Version, "cohort": start.Cohort, "scope": start.Scope,
-		"cwd": start.Cwd, "session": start.Session,
-		"phase": phase, "stage": stage, "billing_basis": resolution.Basis, "priced_calls": []pricedCall{bill},
-		"by": "operator", "evidence": resolution.EvidenceRef}); err != nil {
-		return err
-	}
-	return printJSON(out, map[string]string{"attempt_id": start.Attempt, "status": "resolved"}, "  ")
 }
 
 func (a app) recordDecision(out io.Writer, e decisionEvidence) error {

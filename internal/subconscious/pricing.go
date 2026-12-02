@@ -57,18 +57,11 @@ type priceBook struct {
 }
 
 type pricedCall struct {
-	VerifiedBasis string      `json:"verified_basis,omitempty"`
-	EvidenceRef   string      `json:"evidence_ref,omitempty"`
-	Model         string      `json:"model,omitempty"`
-	Requested     string      `json:"requested_model,omitempty"`
-	Usage         *tokenUsage `json:"usage"`
-	Rate          *priceRate  `json:"rate"`
-	USD           *float64    `json:"usd"`
-}
-
-func (bill pricedCall) verifiedUSD(basis string) bool {
-	return bill.USD != nil && money(*bill.USD) && costBasis(basis) && bill.VerifiedBasis == basis &&
-		shortText(bill.EvidenceRef, 240) && bill.Usage == nil && bill.Rate == nil && bill.Model == ""
+	Model     string      `json:"model,omitempty"`
+	Requested string      `json:"requested_model,omitempty"`
+	Usage     *tokenUsage `json:"usage"`
+	Rate      *priceRate  `json:"rate"`
+	USD       *float64    `json:"usd"`
 }
 
 func money(n float64) bool    { return n >= 0 && n <= 1e9 }
@@ -224,10 +217,6 @@ func addBills(bills []pricedCall, basis string) (float64, int) {
 	var total float64
 	var unknown int
 	for _, bill := range bills {
-		if bill.verifiedUSD(basis) {
-			total += *bill.USD
-			continue
-		}
 		if bill.USD == nil || bill.Rate == nil || bill.Rate.Basis != basis || math.IsNaN(*bill.USD) {
 			unknown++
 			continue

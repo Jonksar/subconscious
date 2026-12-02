@@ -331,7 +331,11 @@ func TestInventorCLIRequiresExactSingleReportedModel(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", dir)
-			output := string(recoveryCLI(t, a, "inventor", "run"))
+			var out, stderr bytes.Buffer
+			if code := a.run([]string{"inventor", "run"}, nil, &out, &stderr); code != 0 {
+				t.Fatalf("inventor exited %d: %s", code, &stderr)
+			}
+			output := out.String()
 			if identity == "exact" {
 				if !strings.Contains(output, "discovery recommended no change") {
 					t.Fatalf("exact model rejected: %s", output)

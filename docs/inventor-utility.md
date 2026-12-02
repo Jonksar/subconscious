@@ -35,32 +35,12 @@ charged once. Use a price card only when the reported categories support its rat
 
 Research, manual research, follow-up, manual review and tuning all record attempts. Failed or
 declined runs are priced when model, usage and rates can be established. Old ledger rows, unfinished
-calls, Codex logs that identify only the requested model, and unpriced calls remain unknown. A dry
+calls, Codex logs that identify only the requested model, and unpriced calls remain unknown in dollars. A dry
 run of `tune` records inference spend without applying the prompt.
 
-For an unfinished attempt, stop its worker and reconcile the provider's final billing before running
-`subconscious utility resolve FILE`. Find attempt IDs in `utility show` or `inventor status` under
-`unresolved_attempts`. Supply one strict JSON record:
-
-```json
-{
-  "schema": 1,
-  "attempt_id": "ATTEMPT_ID",
-  "basis": "api",
-  "usd": 0.12,
-  "evidence_ref": "provider-billing-reconciliation-0042",
-  "worker_stopped": true
-}
-```
-
-The operator confirms that the worker has stopped and the amount is verified. Explicit zero is
-allowed only for evidenced no-spend. Missing amounts remain unknown; resolution never retries a
-call or estimates its cost. It appends one ordinary finish record, preserves the start's attribution,
-and rejects missing, ambiguous or already finished attempts. An active inventor worker blocks its
-resolution. The first terminal record wins if a stopped worker later writes a duplicate finish.
-Verified aggregate spend retains unknown model, token usage and token rates; only its cost is known
-on the supplied billing basis. Inventor resolution must match the reservation's basis. It replaces
-the reservation with verified spend, while an over-cap amount still pauses invention.
+Unfinished attempt IDs appear under `unresolved_attempts` in `subconscious utility show` and
+`subconscious inventor status`. Their cost remains unknown. An unfinished inventor call retains
+its reservation and pauses further invention.
 
 ## Record and replay comparable decisions
 

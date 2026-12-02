@@ -1,6 +1,8 @@
 package subconscious
 
 import (
+	"bytes"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -8,6 +10,61 @@ import (
 	"testing"
 	"time"
 )
+
+func TestUnfinishedAttemptCLIVisibilityKeepsUnknownCostAndReservation(t *testing.T) {
+	a, c := fixtureInventor(t)
+	version := agentVersion{Agent: "cache", ID: "cache-version"}
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	checkinRows(t, ledger,
+		map[string]any{"event": "utility_attempt_started", "attempt_id": "utility-pending", "agent": version.Agent, "agent_version": version},
+		map[string]any{"event": "inventor_call_started", "attempt_id": "inventor-pending", "at": time.Now().Add(-time.Hour).Unix(),
+			"cohort": "cache", "reserved_usd": c.CallCap, "billing_basis": "api"},
+	)
+	before := workerRead(t, ledger)
+	for _, finished := range []bool{false, true} {
+		if finished {
+			calls := []pricedCall{{Model: c.Model, Usage: &tokenUsage{Input: 10000}, USD: usdPtr(.01),
+				Rate: &priceRate{Model: c.Model, Version: "observed-v1", Effective: "2025-01-01", Basis: "api", Input: 1, Output: 1}}}
+			checkinRows(t, ledger,
+				map[string]any{"event": "utility_attempt_finished", "attempt_id": "utility-pending", "agent": version.Agent, "agent_version": version, "priced_calls": calls},
+				map[string]any{"event": "inventor_call_finished", "attempt_id": "inventor-pending", "cohort": "cache", "billing_basis": "api", "priced_calls": calls},
+			)
+		}
+		var out, stderr bytes.Buffer
+		if code := a.run([]string{"utility", "show"}, nil, &out, &stderr); code != 0 {
+			t.Fatalf("utility exited %d: %s", code, &stderr)
+		}
+		var report utilityReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		if code := a.run([]string{"inventor", "status"}, nil, &out, &stderr); code != 0 {
+			t.Fatalf("inventor exited %d: %s", code, &stderr)
+		}
+		var status struct {
+			Status     string   `json:"status"`
+			Spent      float64  `json:"reserved_or_spent_usd"`
+			Unresolved []string `json:"unresolved_attempts"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		if !finished {
+			if len(report.Unresolved) != 2 || report.Unresolved[0] != "inventor-pending" || report.Unresolved[1] != "utility-pending" ||
+				report.Population.UnknownCalls != 2 || report.Population.Net != nil || report.Inventor.UnknownOwnCalls != 1 ||
+				status.Status != "paused_unresolved_cost" || !near(status.Spent, c.CallCap) || len(status.Unresolved) != 1 || status.Unresolved[0] != "inventor-pending" {
+				t.Fatalf("unfinished cost or reservation lost: utility %+v, status %+v", report, status)
+			}
+			if workerRead(t, ledger) != before {
+				t.Fatal("read-only visibility changed the ledger")
+			}
+		} else if len(report.Unresolved) != 0 || report.Population.UnknownCalls != 0 || !near(report.Population.PricedUSD, .02) ||
+			status.Status != "ready" || !near(status.Spent, .01) || len(status.Unresolved) != 0 {
+			t.Fatalf("normal finishes not reflected: utility %+v, status %+v", report, status)
+		}
+	}
+}
 
 func TestPriceSeparatesCacheAndLeavesUnknownUnpriced(t *testing.T) {
 	card := priceRate{Model: "example", Version: "v1", Effective: "2026-01-01", Basis: "api", Input: 2, CacheRead: 1, CacheWrite: 3, Output: 4}
