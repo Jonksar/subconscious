@@ -106,6 +106,7 @@ to `~/.claude/settings.json`:
 | `subconscious log [-n N]` | Show recent jobs and their outcomes |
 | `subconscious research "TEXT"` | Run a sub-mind in the foreground and print its outcome |
 | `subconscious stats` | Runs, notes, cost and verdicts for the last seven days |
+| `subconscious dashboard [--addr HOST:PORT]` | Watch local research activity, spend and utility evidence |
 | `subconscious review` | Judge recent notes against what the main agent did next |
 | `subconscious record [NAME]` | Show the ledger record for one or all sub-minds |
 | `subconscious tune NAME [--apply]` | Rewrite a struggling sub-mind from its record |

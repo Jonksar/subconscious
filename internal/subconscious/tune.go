@@ -79,9 +79,12 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if judged < 10 {
 		return fmt.Errorf("sub-mind %q needs at least 10 verdicts to tune (has %d)", name, judged)
 	}
-	learned, err := a.intervalSnapshot()
+	learned, pending, err := a.readIntervalFiles()
 	if err != nil {
 		return err
+	}
+	if pending != nil && pending.recorded(rows) {
+		learned[pending.Agent] = pending.Interval
 	}
 	starting := defaultInterval()
 	var prompt bytes.Buffer
@@ -101,23 +104,19 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	var model string
 	book, _ := readPrices()
 	for _, model = range []string{"claude-fable-5-2", "claude-opus-5-5"} {
-		attempt, startErr := a.beginMetered("tune", name, "", &version)
-		if startErr != nil {
-			return startErr
-		}
+		attempt := a.beginMetered("tune", name, "", &version)
 		var bills []pricedCall
 		if a.tuneCommand != nil {
 			answer, err = a.tuneCommand(model, prompt.String())
 			bills = []pricedCall{{Requested: model}}
 		} else {
 			at := time.Now()
-			result, runErr := runClosedClaude(model, prompt.String(), 0, false)
+			// Ordinary files have no size cap. Leave the existing answer allowance for edits and Changes.
+			result, runErr := runClosedClaude(model, prompt.String(), 0, false, len(original)+maxInventorAnswer)
 			answer, err = []byte(result.Text), runErr
 			bills = result.price(book, at, model)
 		}
-		if saveErr := a.endMetered(attempt, bills); saveErr != nil {
-			return saveErr
-		}
+		a.endMetered(attempt, bills)
 		if err == nil {
 			break
 		}

@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Subconscious analytics</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header class="page-header">
+        <h1>Subconscious analytics</h1>
+        <p id="connection" role="status" aria-live="polite">Connecting</p>
+      </header>
+      <div class="filters">
+        <label
+          >Date range<select id="days">
+            <option value="1">Today</option>
+            <option value="7">Last 7 days</option>
+            <option value="14" selected>Last 14 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+          </select></label
+        >
+        <label
+          >Sub-mind<select id="mind">
+            <option value="">All sub-minds</option>
+          </select></label
+        >
+        <label
+          >Project<select id="project">
+            <option value="">All projects</option>
+          </select></label
+        >
+        <label
+          >Cost basis<select id="basis">
+            <option value="api">API price</option>
+            <option value="quota_estimate">Quota estimate</option>
+          </select></label
+        >
+        <span id="range-note">Includes today, local calendar days</span>
+      </div>
+      <div id="price-warning" class="notice" role="status" hidden></div>
+      <div class="tiles" aria-label="Summary">
+        <section class="tile">
+          <h2 id="total-spend-label">Priced background spend</h2>
+          <p class="figure" id="total-spend">—</p>
+          <svg class="sparkline" id="total-spend-spark" viewBox="0 0 180 38" aria-hidden="true"></svg>
+          <p class="detail" id="total-spend-detail">Waiting for records</p>
+        </section>
+        <section class="tile">
+          <h2>Notes judged used</h2>
+          <p class="figure" id="total-used">—</p>
+          <svg class="sparkline" id="total-used-spark" viewBox="0 0 180 38" aria-hidden="true"></svg>
+          <p class="detail">In the activity range</p>
+        </section>
+        <section class="tile">
+          <h2 id="per-used-label">Spend per used note</h2>
+          <p class="figure" id="per-used">—</p>
+          <svg class="sparkline" id="per-used-spark" viewBox="0 0 180 38" aria-hidden="true"></svg>
+          <p class="detail" id="per-used-detail">In the activity range</p>
+        </section>
+        <section class="tile">
+          <h2>Net savings</h2>
+          <p class="figure" id="net">—</p>
+          <svg class="sparkline" id="net-spark" viewBox="0 0 180 38" aria-hidden="true"></svg>
+          <p class="detail" id="net-detail">All recorded decisions</p>
+        </section>
+      </div>
+      <div id="analytics" class="chart-grid"></div>
+      <section class="section" aria-labelledby="utility-heading">
+        <div class="section-heading">
+          <h2 id="utility-heading">Utility evidence</h2>
+          <span class="scope">Selected decisions</span>
+        </div>
+        <dl class="coverage" id="coverage"></dl>
+        <p id="utility-detail" class="detail"></p>
+        <div id="utility-chart"></div>
+        <h3>Scored versions</h3>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Sub-mind</th>
+                <th>Version</th>
+                <th>Scored</th>
+                <th>Eligible</th>
+                <th>Net savings</th>
+              </tr>
+            </thead>
+            <tbody id="version-rows"></tbody>
+          </table>
+        </div>
+        <div class="lineage">
+          <h3>Inventor lineage <span class="tag">Protected</span></h3>
+          <p id="inventor-summary"></p>
+          <p class="detail">Child utility minus inventor spend. This rollup is not added to the population total.</p>
+        </div>
+      </section>
+      <section class="section" aria-labelledby="shadow-heading">
+        <div class="section-heading">
+          <h2 id="shadow-heading">Accounting shadow log</h2>
+          <span class="scope">Global observations</span>
+        </div>
+        <dl class="coverage" id="shadow-counts"></dl>
+        <label class="capacity-label" for="shadow-capacity" id="capacity-label">Log capacity</label
+        ><progress id="shadow-capacity" max="100" value="0"></progress>
+        <p id="shadow-detail" class="detail"></p>
+        <p id="shadow-warning" class="notice" hidden></p>
+      </section>
+      <section class="section" aria-labelledby="minds-heading">
+        <div class="section-heading">
+          <h2 id="minds-heading">Sub-minds</h2>
+          <p class="detail">Active, retired, then ledger only</p>
+        </div>
+        <div class="table-scroll">
+          <table id="minds-table">
+            <thead>
+              <tr id="mind-headings"></tr>
+            </thead>
+            <tbody id="mind-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <footer>
+        <p id="records">Waiting for ledger records</p>
+        <p id="latest">Latest event —</p>
+        <p id="state-dir" class="state-dir"></p>
+        <p id="price-source" class="detail"></p>
+      </footer>
+    </main>
+  </body>
+</html>

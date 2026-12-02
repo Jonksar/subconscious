@@ -115,6 +115,39 @@ For example, one child nets **+$0.70** and another **−$0.20**. The inventor sp
 Inventor fitness is **+$0.40**. These same entries already contribute **+$0.40** to population net.
 There is no second contribution from the rollup.
 
+## Dashboard
+
+Run `subconscious dashboard` and open the printed URL, normally `http://127.0.0.1:7843/`.
+Use `--addr HOST:PORT` to choose another loopback address or port. The dashboard is read-only
+and refreshes every five seconds while visible. Press Ctrl-C to stop it.
+
+Choose a local calendar range (including today), sub-mind, project, and billing basis above the
+charts. Selections stay in the URL fragment. Project is the last component of the run's working
+directory, or `unknown` when absent. Each chart has a table view with its exact values.
+
+- **Headline tiles** show priced spend, used notes, spend per used note, and measured net savings, with daily sparklines.
+- **Funnel** follows wakes through trigger fit, note writing, delivery, judgment, and use, with the conversion from each previous stage.
+- **Daily outcome trend** stacks declined, silent, unused-note, and used-note runs by finish date.
+- **Used rate over time** plots each sub-mind's cumulative share of settled verdicts against the 20% retirement threshold.
+- **Probation and persistence** shows selected verdict counts and used rates against both thresholds, alongside each sub-mind's current status.
+- **Daily spend** shows priced background spend by day, with unpriced runs counted separately.
+- **Spend per used note** compares priced spend per used note by sub-mind and reports spend for sub-minds with zero uses.
+- **Stimulus yield** compares wakes, notes, and used notes for prompt, word, and turns triggers, with uses per 100 wakes.
+- **Wake words** ranks the top 15 by wakes and splits them into used notes, unused notes, and wakes with no note.
+- **Ignored note causes** shows delivery and research causes with a subtotal for each group.
+- **Delivery lag** buckets time from research finish to delivery by used and unused notes, with a separate bucket for notes that expired undelivered.
+- **Research cost per run** compares median and interquartile priced cost by sub-mind, with a thinner range for declines.
+- **When research happens** shows runs by local weekday and hour, using wake time or finish time for older entries without a wake.
+- **Learned intervals** shows recorded turns changes as steps, with reference lines at 25 and 1,000 turns.
+- **Projects** ranks the top 10 by completed runs and splits them by the same four outcomes as the daily trend.
+- **Utility evidence** shows decision coverage and a waterfall of known benefit, costs, and net using frozen accounting.
+- **Sub-minds** is the sortable detail view for wakes, delivery, verdicts, learned intervals, and spend.
+
+Paired main-and-incumbent cost differences have their own waterfall step because those records
+store a single difference. The inventor lineage is already included in the population total.
+The accounting shadow panel shows proposals and capacity for the whole 512 KiB log.
+The footer shows ledger coverage, the latest event, and the state directory.
+
 ## Run the inventor
 
 With no config, invention is off. Point `SUBCONSCIOUS_INVENTOR_CONFIG` at an absolute path to a

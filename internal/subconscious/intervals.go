@@ -42,9 +42,24 @@ func (a app) intervalSnapshot() (intervals, error) {
 // The state lock protects both files. A pending update can be recovered
 // after its ledger row is appended but before intervals.json is replaced.
 func (a app) readIntervals(readLedger func() ([]ledgerRow, error)) (intervals, error) {
+	values, update, err := a.readIntervalFiles()
+	if err != nil || update == nil {
+		return values, err
+	}
+	rows, err := readLedger()
+	if err != nil {
+		return nil, err
+	}
+	if update.recorded(rows) {
+		return values, a.publishInterval(values, *update)
+	}
+	return values, os.Remove(filepath.Join(a.state, pendingIntervalsFile))
+}
+
+func (a app) readIntervalFiles() (intervals, *intervalUpdate, error) {
 	values := intervals{}
 	if err := readJSONOptional(filepath.Join(a.state, intervalsFile), &values); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if values == nil {
 		values = intervals{}
@@ -52,20 +67,20 @@ func (a app) readIntervals(readLedger func() ([]ledgerRow, error)) (intervals, e
 	pending := filepath.Join(a.state, pendingIntervalsFile)
 	var update intervalUpdate
 	if err := readJSON(pending, &update); errors.Is(err, os.ErrNotExist) {
-		return values, nil
+		return values, nil, nil
 	} else if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	rows, err := readLedger()
-	if err != nil {
-		return nil, err
-	}
+	return values, &update, nil
+}
+
+func (update intervalUpdate) recorded(rows []ledgerRow) bool {
 	for _, row := range rows {
 		if row.Job == update.Job && row.Agent == update.Agent && row.Interval == update.Interval && row.Interval > 0 {
-			return values, a.publishInterval(values, update)
+			return true
 		}
 	}
-	return values, os.Remove(pending)
+	return false
 }
 
 func (a app) publishInterval(values intervals, update intervalUpdate) error {

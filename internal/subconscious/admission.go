@@ -72,8 +72,8 @@ func (a app) loadMinds(retired map[string]bool, includeRetired bool) ([]agent, e
 		return minds, nil
 	}
 	defer dir.Close()
-	entries, err := dir.ReadDir(-1)
-	if err != nil {
+	entries, err := dir.ReadDir(64)
+	if err != nil && err != io.EOF {
 		return minds, nil
 	}
 	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
@@ -83,14 +83,16 @@ func (a app) loadMinds(retired map[string]bool, includeRetired bool) ([]agent, e
 			active++
 		}
 	}
+	attempted := 0
 	for _, entry := range entries {
-		if active >= 8 && !includeRetired {
+		if attempted >= maxInventorCandidates || (active >= 8 && !includeRetired) {
 			break
 		}
 		id, jsonFile := strings.CutSuffix(entry.Name(), ".json")
 		if !jsonFile || !strictChildID.MatchString(id) || !entry.Type().IsRegular() {
 			continue
 		}
+		attempted++
 		file, err := root.Open(filepath.Join(admissionDir, entry.Name()))
 		if err != nil {
 			continue

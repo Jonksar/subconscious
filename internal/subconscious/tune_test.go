@@ -2,6 +2,7 @@ package subconscious
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -349,7 +350,7 @@ printf '%s' '{"type":"result","subtype":"success","result":"evidence","modelUsag
 	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	got, err := runClosedClaude("claude-fable-5-2", "evidence\n", 0, false)
+	got, err := runClosedClaude("claude-fable-5-2", "evidence\n", 0, false, maxInventorAnswer)
 	if err != nil || got.Text != "evidence" || got.Models[got.Model] == nil {
 		t.Fatalf("command result %+v, err %v", got, err)
 	}
@@ -419,5 +420,80 @@ func TestTuneAcceptsNoSuggestedChanges(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "@@") || !strings.Contains(out.String(), "Changes:") || workerRead(t, path) != tuneOriginal {
 		t.Fatalf("unchanged proposal returned %q", &out)
+	}
+}
+
+func TestTuneDryRunPreservesPendingIntervalFiles(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	update := intervalUpdate{Job: "0", Agent: "cache", Interval: 75}
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{"event": "finished", "job": "0", "agent": "cache", "interval": 75})
+	if err := writeJSON(filepath.Join(a.state, pendingIntervalsFile), update); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(filepath.Join(a.state, intervalsFile), intervals{"cache": 50}); err != nil {
+		t.Fatal(err)
+	}
+	pending := workerRead(t, filepath.Join(a.state, pendingIntervalsFile))
+	before := workerRead(t, filepath.Join(a.state, "ledger.jsonl"))
+	a.tuneCommand = func(_, prompt string) ([]byte, error) {
+		if !strings.Contains(prompt, "interval 75 steps") {
+			t.Errorf("pending interval missing from tune evidence")
+		}
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+	}
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"tune", "cache"}, nil, &out, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	if workerRead(t, path) != tuneOriginal || workerRead(t, filepath.Join(a.state, pendingIntervalsFile)) != pending ||
+		workerRead(t, filepath.Join(a.state, intervalsFile)) != "{\"cache\":50}\n" {
+		t.Fatal("dry run changed interval or agent files")
+	}
+	var rows []map[string]any
+	for line := range strings.SplitSeq(strings.TrimPrefix(workerRead(t, filepath.Join(a.state, "ledger.jsonl")), before), "\n") {
+		if line == "" {
+			continue
+		}
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+		if row["event"] != "utility_attempt_started" && row["event"] != "utility_attempt_finished" {
+			t.Fatalf("unexpected dry-run event %v", row)
+		}
+	}
+	if len(rows) != 2 {
+		t.Fatalf("dry-run ledger rows = %v", rows)
+	}
+}
+
+func TestTuneCLIAllowsLargeExistingFileAndChanges(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	original := tuneOriginal + strings.Repeat("Detailed public source guidance.\n", 2200)
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	response := map[string]any{"type": "result", "subtype": "success", "result": "<<<FILE\n" + original + "FILE>>>\nChanges:\n- Preserved the guidance based on rows 0 and 1.\n", "modelUsage": map[string]any{"claude-fable-5-2": map[string]int{"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 1}}}
+	data, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	answer := filepath.Join(dir, "response.json")
+	if err := os.WriteFile(answer, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TUNE_RESPONSE", answer)
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\n/bin/cat \"$TUNE_RESPONSE\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"tune", "cache"}, nil, &out, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	if !strings.Contains(out.String(), "Changes:\n- Preserved") || strings.Contains(out.String(), "@@") || workerRead(t, path) != original {
+		t.Fatalf("large unchanged tune proposal was lost")
 	}
 }

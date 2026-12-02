@@ -23,6 +23,7 @@ const inventorVersion = "subconscious-inventor/v1"
 const inventorSlot = "+inventor+.lock"
 const freshness = 7 * 24 * time.Hour
 const maxInventorCandidates = 16
+const maxInventorAnswer = 24 * 1024
 
 type inventorConfig struct {
 	IncumbentSummary string            `json:"public_incumbent_summary"`
@@ -691,10 +692,10 @@ func (r authorResult) price(book priceBook, now time.Time, requested string) []p
 }
 
 func runInventorClaude(model, prompt string, cap float64) (authorResult, error) {
-	return runClosedClaude(model, prompt, cap, true)
+	return runClosedClaude(model, prompt, cap, true, maxInventorAnswer)
 }
 
-func runClosedClaude(model, prompt string, cap float64, isolated bool) (authorResult, error) {
+func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswerBytes int) (authorResult, error) {
 	var result authorResult
 	if !writerModel.MatchString(model) {
 		return result, fmt.Errorf("writer model is not approved")
@@ -747,7 +748,7 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool) (authorRe
 			result.Model = model
 		}
 	}
-	if runErr != nil || response.IsError || response.Subtype != "success" || result.Model != model || len(response.Result) > 24*1024 {
+	if runErr != nil || response.IsError || response.Subtype != "success" || result.Model != model || len(response.Result) > maxAnswerBytes {
 		return result, fmt.Errorf("Claude call failed or did not confirm the requested model")
 	}
 	result.Text = response.Result

@@ -1,0 +1,1684 @@
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const integers = new Intl.NumberFormat("en-US");
+  const dollars = new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4,
+  });
+  const number = (value) => integers.format(value || 0);
+  const exact = (value) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 12 }).format(value);
+  const preciseMoney = (value) => (value == null ? "Unpriced" : "$" + exact(value));
+  const round1 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+  const percent = (value) => (value == null ? "No settled notes" : round1.format(value) + "%");
+  // Token counts stand in for cost while no price card prices the runs.
+  const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+  const tokens = (value) => (value == null ? "No usage" : compact.format(value) + " tokens");
+  const hasPrice = (spend) => spend.priced_usd != null;
+  const hasTokens = (spend) => spend.tokens && spend.tokens.metered_runs > 0;
+  const tokenTotal = (spend) => spend.tokens.uncached_input + spend.tokens.cache_read + spend.tokens.output;
+  const cost = (spend) => (hasPrice(spend) ? money(spend.priced_usd) : hasTokens(spend) ? tokens(tokenTotal(spend)) : "—");
+  // One unit per page: dollars when any run in the selection is priced, tokens otherwise.
+  const inDollars = () => hasPrice(data.spend);
+  const unitValue = (spend) => (inDollars() ? spend.priced_usd : hasTokens(spend) ? tokenTotal(spend) : null);
+  const unitPerUsed = (spend) => (inDollars() ? spend.per_used_usd : spend.per_used_tokens);
+  const unitFormat = (value) => (value == null ? "—" : inDollars() ? money(value) : tokens(value));
+  const unitAxis = (value) => (inDollars() ? money(value) : compact.format(value));
+  const costPerUsed = (spend) =>
+    spend.per_used_usd != null ? money(spend.per_used_usd) : spend.per_used_tokens != null ? tokens(spend.per_used_tokens) : "—";
+  const money = (value) => (value == null ? "Unpriced" : dollars.format(value));
+  const unpriced = (spend) => (spend.unpriced_runs ? number(spend.unpriced_runs) + " runs unpriced" : "");
+  const write = (id, value) => {
+    $(id).textContent = value;
+  };
+  const node = (tag, text, className) => {
+    const el = document.createElement(tag);
+    if (text != null) el.textContent = text;
+    if (className) el.className = className;
+    return el;
+  };
+  const svgNode = (tag, attrs, text) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+    if (text != null) el.textContent = text;
+    return el;
+  };
+  const fields = [
+    ["name", "Sub-mind"],
+    ["status", "Status"],
+    ["prompt", "Prompt"],
+    ["word", "Word"],
+    ["turns", "Turns"],
+    ["declined", "Declined"],
+    ["notes", "Notes"],
+    ["delivered", "Delivered"],
+    ["used", "Used"],
+    ["ignored", "Ignored"],
+    ["unclear", "Unclear"],
+    ["used_rate", "Used rate"],
+    ["interval", "Interval"],
+    ["spend", "Priced spend"],
+    ["per_used", "Spend / used"],
+  ];
+  let data = null,
+    sortKey = "spend",
+    descending = true,
+    etag = "",
+    generation = 0,
+    pending = null,
+    lastUpdate = "";
+  const filterIDs = ["days", "mind", "project", "basis"];
+  const initial = new URLSearchParams(location.hash.slice(1) || location.search);
+  if (["1", "7", "14", "30", "90"].includes(initial.get("days"))) $("days").value = initial.get("days");
+  if (initial.get("basis") === "quota_estimate") $("basis").value = "quota_estimate";
+  for (const id of ["mind", "project"])
+    if (initial.get(id)) {
+      const option = node("option", initial.get(id));
+      option.value = initial.get(id);
+      $(id).append(option);
+      $(id).value = option.value;
+    }
+  for (const [key, label] of fields) {
+    const th = node("th");
+    th.dataset.key = key;
+    th.setAttribute("aria-sort", key === sortKey ? "descending" : "none");
+    const button = node("button", label);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      descending = key === sortKey ? !descending : key !== "name" && key !== "status";
+      sortKey = key;
+      renderMinds();
+    });
+    th.append(button);
+    $("mind-headings").append(th);
+  }
+  function cells(row, values, classes = []) {
+    values.forEach((value, index) => {
+      const cell = row.children[index] || row.appendChild(node("td"));
+      cell.textContent = value;
+      cell.className = classes[index] || "";
+    });
+  }
+  function rows(id, values, key, fill, columns) {
+    const body = $(id),
+      existing = new Map(Array.from(body.children).map((row) => [row.dataset.key, row]));
+    if (!values.length) {
+      let row = existing.get(undefined);
+      if (!row) {
+        row = node("tr");
+        const cell = node("td", "No records in this range.", "empty");
+        cell.colSpan = columns;
+        row.append(cell);
+      }
+      body.replaceChildren(row);
+      return;
+    }
+    for (const item of values) {
+      const idValue = String(key(item));
+      const row = existing.get(idValue) || node("tr");
+      row.dataset.key = idValue;
+      fill(row, item);
+      body.append(row);
+      existing.delete(idValue);
+    }
+    for (const row of existing.values()) row.remove();
+  }
+  function renderMinds() {
+    if (!data) return;
+    for (const [key, label] of [
+      ["spend", inDollars() ? "Priced spend" : "Tokens"],
+      ["per_used", inDollars() ? "Spend / used" : "Tokens / used"],
+    ]) {
+      const button = document.querySelector('#mind-headings th[data-key="' + key + '"] button');
+      if (button) button.textContent = label;
+    }
+    const value = (mind) =>
+      sortKey === "spend" ? unitValue(mind.spend) : sortKey === "per_used" ? unitPerUsed(mind.spend) : mind[sortKey];
+    const minds = [...(data.minds || [])].sort((a, b) => {
+      if (a.group !== b.group) return a.group - b.group;
+      const av = value(a),
+        bv = value(b);
+      if (av == null || bv == null)
+        return av == null && bv == null ? a.name.localeCompare(b.name) : av == null ? 1 : -1;
+      const result = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
+      return (descending ? -result : result) || a.name.localeCompare(b.name);
+    });
+    let group = -1;
+    rows(
+      "mind-rows",
+      minds,
+      (mind) => mind.name,
+      (row, mind) => {
+        row.className = group !== -1 && group !== mind.group ? "group-start" : "";
+        group = mind.group;
+        cells(
+          row,
+          [
+            mind.name,
+            mind.status,
+            number(mind.prompt),
+            number(mind.word),
+            number(mind.turns),
+            number(mind.declined),
+            number(mind.notes),
+            number(mind.delivered),
+            number(mind.used),
+            number(mind.ignored),
+            number(mind.unclear),
+            mind.used_rate == null ? "—" : mind.used_rate.toFixed(1) + "%",
+            number(mind.interval),
+            unitFormat(unitValue(mind.spend)),
+            mind.used ? unitFormat(unitPerUsed(mind.spend)) : "No used notes yet",
+          ],
+          ["name-cell", "text-cell"],
+        );
+        if (mind.spend.unpriced_runs) row.children[13].append(node("span", unpriced(mind.spend), "status"));
+        if (mind.spend.unpriced_runs) row.children[14].append(node("span", unpriced(mind.spend), "status"));
+      },
+      fields.length,
+    );
+    for (const th of $("mind-headings").children)
+      th.setAttribute("aria-sort", th.dataset.key === sortKey ? (descending ? "descending" : "ascending") : "none");
+  }
+  function coverage(id, entries) {
+    const el = $(id);
+    while (el.children.length > entries.length) el.lastElementChild.remove();
+    entries.forEach(([label, value], index) => {
+      let item = el.children[index];
+      if (!item) {
+        item = node("div");
+        item.append(node("dt"), node("dd"));
+        el.append(item);
+      }
+      item.children[0].textContent = label;
+      item.children[1].textContent = number(value);
+    });
+  }
+  function netLabel(item) {
+    return item.net_usd == null ? money(item.known_net_usd) + " known subtotal" : money(item.net_usd);
+  }
+  function render() {
+    const focusMark = document.activeElement?.dataset.mark;
+    const positions = Array.from(document.querySelectorAll(".table-scroll")).map((el) => [
+      el,
+      el.scrollLeft,
+      el.scrollTop,
+    ]);
+    const pageX = window.scrollX,
+      pageY = window.scrollY;
+    const spend = data.spend,
+      utility = data.utility;
+    const priced = hasPrice(spend);
+    write("total-spend-label", priced ? "Priced background spend" : "Background tokens");
+    write("total-spend", cost(spend));
+    write(
+      "total-spend-detail",
+      priced
+        ? unpriced(spend)
+        : hasTokens(spend)
+          ? compact.format(spend.tokens.cache_read) +
+            " cached · " +
+            compact.format(spend.tokens.uncached_input) +
+            " fresh input · " +
+            compact.format(spend.tokens.output) +
+            " output"
+          : "No runs in this range",
+    );
+    write("total-used", number(data.used));
+    write("per-used-label", priced ? "Spend per used note" : "Tokens per used note");
+    write("per-used", data.used ? costPerUsed(spend) : "No used notes yet");
+    $("per-used").classList.toggle("words", !data.used);
+    write("per-used-detail", priced ? unpriced(spend) : data.used ? "All runs in range ÷ notes judged used" : "");
+    const measured = utility.scored > 0;
+    write("net", measured ? netLabel(utility) : "Not measured yet · 0 paired decisions");
+    $("net").classList.toggle("words", !measured || utility.net_usd == null);
+    write(
+      "net-detail",
+      number(utility.scored) +
+        " of " +
+        number(utility.eligible) +
+        " decisions scored · " +
+        (!measured
+          ? "Selected decisions"
+          : utility.per_100_usd != null
+            ? money(utility.per_100_usd) + " per 100 decisions · Selected decisions"
+            : "Incomplete coverage · Selected decisions"),
+    );
+    const warnings = [];
+    if (data.missing_rate_model)
+      warnings.push(
+        "No " +
+          (data.basis === "api" ? "API" : "quota estimate") +
+          " rate for " +
+          data.missing_rate_model +
+          ". " +
+          (data.price_card
+            ? "Price card: " + data.price_card + "."
+            : "Costs are shown in tokens. Set SUBCONSCIOUS_PRICE_CARD to a price card to see dollars."),
+      );
+    if (data.price_error) warnings.push("Price card: " + data.price_error);
+    $("price-warning").hidden = !warnings.length;
+    write("price-warning", warnings.join(" "));
+    renderAnalytics();
+    renderMinds();
+    renderSparks();
+    updateOptions("mind", data.mind_options || []);
+    updateOptions("project", data.project_options || []);
+    coverage("coverage", [
+      ["Eligible decisions", utility.eligible],
+      ["Paired decisions", utility.paired],
+      ["Complete estimates", utility.estimated],
+      ["Unknown quality", utility.unknown_quality],
+      ["Unknown economics", utility.unknown_economics],
+      ["Scored decisions", utility.scored],
+    ]);
+    write(
+      "utility-detail",
+      measured && utility.net_usd == null
+        ? "The known subtotal uses available costs and decision evidence. Full population net needs complete coverage."
+        : "",
+    );
+    rows(
+      "version-rows",
+      utility.versions || [],
+      (v) => v.id,
+      (row, v) => {
+        cells(
+          row,
+          [v.name, v.id, number(v.scored), number(v.eligible), v.scored ? netLabel(v) : "Not measured yet"],
+          ["text-cell", "text-cell"],
+        );
+        if (v.scored && v.net_usd == null) row.children[4].append(node("span", "Incomplete coverage", "status"));
+      },
+      5,
+    );
+    const inv = utility.inventor;
+    write(
+      "inventor-summary",
+      number(inv.children) +
+        " children · " +
+        money(inv.own_usd) +
+        " inventor spend · " +
+        number(inv.unpriced_calls) +
+        " calls unpriced · " +
+        netLabel(inv) +
+        " net rollup" +
+        (inv.net_usd == null ? " · Incomplete coverage" : ""),
+    );
+    const shadow = data.shadow;
+    coverage("shadow-counts", [
+      ["Observations", shadow.observations],
+      ["Proposed skip", shadow.skip],
+      ["Proposed run", shadow.run],
+    ]);
+    $("shadow-capacity").value = Math.min(100, shadow.percent || 0);
+    const capacity =
+      number(shadow.bytes) + " / " + number(shadow.limit) + " bytes (" + shadow.percent.toFixed(1) + "%)";
+    write("capacity-label", "Log capacity · " + capacity);
+    write("shadow-detail", "512 KiB log limit. Proposed decisions are shadow observations.");
+    $("shadow-warning").hidden = !(shadow.near_capacity || shadow.percent >= 80 || shadow.error);
+    write(
+      "shadow-warning",
+      [
+        shadow.near_capacity || shadow.percent >= 80
+          ? "Log at 80% capacity or above. New observations may stop when the 512 KiB limit is reached."
+          : "",
+        shadow.error || "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+    write(
+      "records",
+      number(data.ledger_rows) + " records read · " + number(data.unreadable_lines) + " unreadable lines",
+    );
+    write(
+      "latest",
+      "Latest event " +
+        (data.latest_event ? data.latest_event.replace("T", " ").replace(/\.\d+/, "").replace(/Z$/, " UTC") : "—"),
+    );
+    write("state-dir", "State directory " + data.state_dir);
+    write("price-source", "Price card " + (data.price_card || "unavailable"));
+    for (const [el, x, y] of positions) {
+      el.scrollLeft = x;
+      el.scrollTop = y;
+    }
+    if (focusMark) {
+      const target = Array.from(document.querySelectorAll("[data-mark]")).find((el) => el.dataset.mark === focusMark);
+      if (target) target.focus({ preventScroll: true });
+    }
+    window.scrollTo(pageX, pageY);
+  }
+  const outcomes = [
+    ["declined", "Declined", 0],
+    ["silent", "Silent", 1],
+    ["note_not_used", "Note not used", 2],
+    ["note_used", "Note used", 3],
+  ];
+  const cards = new Map();
+  const seriesClass = (color) => (color < 0 ? "series-neutral" : "series-" + color);
+  function updateOptions(id, options) {
+    const select = $(id),
+      value = select.value;
+    const values = ["", ...options];
+    if (value && !values.includes(value)) values.push(value);
+    if (
+      values.join("\n") ===
+      Array.from(select.options)
+        .map((option) => option.value)
+        .join("\n")
+    )
+      return;
+    select.replaceChildren(
+      ...values.map((value) => {
+        const option = node("option", value || (id === "mind" ? "All sub-minds" : "All projects"));
+        option.value = value;
+        return option;
+      }),
+    );
+    select.value = value;
+  }
+  function chart(id, title, headings, values, sample, empty, container = "analytics") {
+    let card = cards.get(id);
+    if (!card) {
+      const section = node("section", null, "chart-card"),
+        heading = node("div", null, "section-heading"),
+        h = node("h2", title),
+        button = node("button", "Show as table");
+      h.id = id + "-chart-heading";
+      section.setAttribute("aria-labelledby", h.id);
+      button.type = "button";
+      button.setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-controls", id + "-plot " + id + "-table");
+      heading.append(h, button);
+      const takeaway = node("p", null, "detail takeaway"),
+        status = node("p", null, "chart-status"),
+        wrap = node("div", null, "chart-wrap"),
+        svg = svgNode("svg", { role: "group", "aria-label": title }),
+        readout = node("p", "Hover or focus a mark for exact values.", "chart-readout"),
+        legend = node("div", null, "legend"),
+        tableWrap = node("div", null, "table-scroll"),
+        table = node("table"),
+        head = node("thead"),
+        body = node("tbody");
+      wrap.id = id + "-plot";
+      tableWrap.id = id + "-table";
+      readout.setAttribute("aria-live", "polite");
+      tableWrap.hidden = true;
+      head.append(node("tr"));
+      table.append(head, body);
+      tableWrap.append(table);
+      wrap.append(svg, legend, readout);
+      section.append(heading, takeaway, status, wrap, tableWrap);
+      $(container).append(section);
+      card = { section, button, takeaway, status, wrap, svg, readout, legend, tableWrap, head: head.firstChild, body };
+      cards.set(id, card);
+      button.addEventListener("click", () => {
+        const showTable = card.tableWrap.hidden;
+        card.tableWrap.hidden = !showTable;
+        card.wrap.hidden = showTable;
+        button.setAttribute("aria-pressed", String(showTable));
+        button.textContent = showTable ? "Show as chart" : "Show as table";
+        if (!showTable) renderAnalytics();
+      });
+    }
+    const previous = card.readout.textContent;
+    card.head.replaceChildren(...headings.map((label) => node("th", label)));
+    rowsForChart(card.body, values, headings.length);
+    card.takeaway.textContent = (data.takeaways || {})[id] || "";
+    card.takeaway.hidden = !card.takeaway.textContent;
+    card.status.textContent =
+      sample === 0
+        ? empty
+        : sample < 3
+          ? "Not enough data · " + number(sample) + " observations. At least 3 are needed to draw a chart."
+          : "";
+    card.status.hidden = !card.status.textContent;
+    card.svg.hidden = sample < 3;
+    card.legend.replaceChildren();
+    card.readout.hidden = sample < 3;
+    card.svg.replaceChildren();
+    card.width = Math.max(280, Math.round(card.svg.clientWidth || card.section.clientWidth - 30 || 600));
+    card.height = 240;
+    card.svg.setAttribute("viewBox", "0 0 " + card.width + " " + card.height);
+    card.readout.textContent = previous;
+    return card;
+  }
+  function rowsForChart(body, values, columns) {
+    body.replaceChildren(
+      ...values.map((values) => {
+        const row = node("tr");
+        values.forEach((value) => row.append(node("td", value)));
+        return row;
+      }),
+    );
+    if (!values.length) {
+      const row = node("tr"),
+        cell = node("td", "No records in this slice.", "empty");
+      cell.colSpan = columns;
+      row.append(cell);
+      body.append(row);
+    }
+  }
+  function legend(card, entries, lines = false) {
+    card.legend.classList.toggle("line-legend", lines);
+    for (const [label, color] of entries) {
+      const item = node("span");
+      item.append(node("i", null, typeof color === "string" ? color : seriesClass(color)), node("span", label));
+      card.legend.append(item);
+    }
+  }
+  function mark(card, el, description, key) {
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("role", "img");
+    el.setAttribute("aria-label", description);
+    el.dataset.mark = key;
+    el.classList.add("mark");
+    el.append(svgNode("title", {}, description));
+    const show = () => {
+      card.readout.textContent = description;
+    };
+    el.addEventListener("pointerenter", show);
+    el.addEventListener("pointermove", show);
+    el.addEventListener("focus", show);
+    card.svg.append(el);
+    return el;
+  }
+  function text(card, x, y, label, anchor = "start", className = "chart-label") {
+    card.svg.append(svgNode("text", { x, y, "text-anchor": anchor, class: className }, label));
+  }
+  function line(card, x1, y1, x2, y2, className = "gridline") {
+    card.svg.append(svgNode("line", { x1, y1, x2, y2, class: className }));
+  }
+  function bar(card, x, y, width, height, color, description, key, vertical = false) {
+    if (!(width > 0 && height > 0)) return;
+    const r = Math.min(4, width / 2, height / 2);
+    const d = vertical
+      ? "M" +
+        x +
+        " " +
+        (y + height) +
+        "V" +
+        (y + r) +
+        "Q" +
+        x +
+        " " +
+        y +
+        " " +
+        (x + r) +
+        " " +
+        y +
+        "H" +
+        (x + width - r) +
+        "Q" +
+        (x + width) +
+        " " +
+        y +
+        " " +
+        (x + width) +
+        " " +
+        (y + r) +
+        "V" +
+        (y + height) +
+        "Z"
+      : "M" +
+        x +
+        " " +
+        y +
+        "H" +
+        (x + width - r) +
+        "Q" +
+        (x + width) +
+        " " +
+        y +
+        " " +
+        (x + width) +
+        " " +
+        (y + r) +
+        "V" +
+        (y + height - r) +
+        "Q" +
+        (x + width) +
+        " " +
+        (y + height) +
+        " " +
+        (x + width - r) +
+        " " +
+        (y + height) +
+        "H" +
+        x +
+        "Z";
+    return mark(
+      card,
+      svgNode("path", { d, class: typeof color === "string" ? color : seriesClass(color) }),
+      description,
+      key,
+    );
+  }
+  function niceMax(value, minimum = 1) {
+    const raw = Math.max(minimum, value / 4),
+      power = 10 ** Math.floor(Math.log10(raw)),
+      part = raw / power;
+    return Math.max(minimum, (part <= 1 ? 1 : part <= 2 ? 2 : part <= 5 ? 5 : 10) * power) * 4;
+  }
+  function axis(card, max, { left = 46, right = 16, top = 22, bottom = 202, format = number } = {}) {
+    for (let i = 0; i <= 4; i++) {
+      const y = bottom - ((bottom - top) * i) / 4;
+      line(card, left, y, card.width - right, y, i ? "gridline" : "baseline");
+      text(card, left - 9, y + 4, format((max * i) / 4), "end");
+    }
+    return { left, right, top, bottom, width: card.width - left - right, height: bottom - top };
+  }
+  function dateLabels(card, days, plot) {
+    const step = Math.max(1, Math.ceil(days.length / Math.max(2, Math.floor(plot.width / 85))));
+    days.forEach((day, i) => {
+      if (i % step === 0 || (i === days.length - 1 && i % step >= step / 2))
+        text(card, plot.left + (plot.width * (i + 0.5)) / days.length, plot.bottom + 23, day.slice(5), "middle");
+    });
+  }
+  function horizontal(card, items, max, draw, labelWidth = 112) {
+    const rowHeight = 40;
+    card.height = Math.max(128, items.length * rowHeight + 30);
+    card.svg.setAttribute("viewBox", "0 0 " + card.width + " " + card.height);
+    const left = Math.min(labelWidth, card.width * 0.35),
+      width = card.width - left - 66;
+    line(card, left, 8, left, items.length * rowHeight + 8, "baseline");
+    items.forEach((item, i) => {
+      const y = 14 + i * rowHeight;
+      text(card, 0, y + 14, item.name.length > 22 ? item.name.slice(0, 20) + "…" : item.name);
+      draw(item, { x: left, y, width, max, row: i });
+    });
+    return { left, width };
+  }
+  function renderSparks() {
+    const days = data.trend || [];
+    let net = 0;
+    const values = [
+      days.map((day) => unitValue(day.spend)),
+      days.map((day) => day.used || 0),
+      days.map((day) => unitPerUsed(day.spend)),
+      days.map((day) => {
+        if (!data.utility.scored || day.net_usd == null) return null;
+        net += day.net_usd;
+        return net;
+      }),
+    ];
+    const counts = [
+      days.filter((day) => unitValue(day.spend) != null).length,
+      days.filter((day) => day.used).length,
+      days.filter((day) => unitPerUsed(day.spend) != null).length,
+      data.utility.scored ? days.filter((day) => day.net_usd != null).length : 0,
+    ];
+    ["total-spend", "total-used", "per-used", "net"].forEach((id, index) => {
+      const svg = $(id + "-spark"),
+        series = values[index],
+        present = series.filter((value) => value != null);
+      let button = $(id + "-table-toggle");
+      if (!button) {
+        button = node("button", "Show as table", "spark-toggle");
+        button.type = "button";
+        button.id = id + "-table-toggle";
+        button.setAttribute("aria-controls", id + "-spark-table");
+        button.setAttribute("aria-pressed", "false");
+        const tableWrap = node("div", null, "table-scroll spark-table");
+        tableWrap.id = id + "-spark-table";
+        tableWrap.hidden = true;
+        const table = node("table"),
+          head = node("thead"),
+          row = node("tr");
+        row.append(node("th", "Day"), node("th", "Value"));
+        head.append(row);
+        table.append(head, node("tbody"));
+        tableWrap.append(table);
+        const readout = node("p", "", "detail spark-readout");
+        readout.id = id + "-spark-readout";
+        readout.setAttribute("aria-live", "polite");
+        svg.after(readout, button, tableWrap);
+        button.addEventListener("click", () => {
+          const show = tableWrap.hidden;
+          tableWrap.hidden = !show;
+          svg.hidden = show || Number(svg.dataset.samples) < 3;
+          button.textContent = show ? "Show as chart" : "Show as table";
+          button.setAttribute("aria-pressed", String(show));
+        });
+      }
+      const tableWrap = $(id + "-spark-table"),
+        readout = $(id + "-spark-readout");
+      const format = (value) =>
+        value == null ? "—" : index === 1 ? exact(value) : index === 3 || inDollars() ? preciseMoney(value) : tokens(value);
+      rowsForChart(
+        tableWrap.querySelector("tbody"),
+        days.map((day, i) => [day.day, format(series[i])]),
+        2,
+      );
+      svg.dataset.samples = counts[index];
+      svg.removeAttribute("aria-hidden");
+      svg.setAttribute("role", "group");
+      svg.setAttribute("aria-label", "Selected calendar days. Values in table.");
+      svg.replaceChildren();
+      svg.hidden = !tableWrap.hidden || counts[index] < 3;
+      readout.textContent =
+        counts[index] < 3
+          ? "Not enough data for a trend · " + number(counts[index]) + " active days."
+          : "Last " + days.length + " calendar days";
+      if (!present.length || counts[index] < 3) return;
+      const min = Math.min(0, ...present),
+        max = Math.max(...present),
+        range = max - min || 1;
+      let d = "",
+        open = false;
+      series.forEach((value, i) => {
+        if (value == null) {
+          open = false;
+          return;
+        }
+        const x = 5 + (i * 170) / Math.max(1, series.length - 1),
+          y = 32 - ((value - min) / range) * 26;
+        d += (open ? "L" : "M") + x + " " + y;
+        open = true;
+      });
+      svg.append(svgNode("path", { d }));
+      const last = series.findLastIndex((value) => value != null);
+      series.forEach((value, i) => {
+        if (value == null) return;
+        const x = 5 + (i * 170) / Math.max(1, series.length - 1),
+          y = 32 - ((value - min) / range) * 26;
+        if (i === last) svg.append(svgNode("circle", { cx: x, cy: y, r: 4 }));
+        const target = svgNode("circle", {
+          cx: x,
+          cy: y,
+          r: 12,
+          class: "spark-hit",
+          tabindex: "0",
+          role: "img",
+          "aria-label": days[i].day + " · " + format(value),
+        });
+        target.dataset.mark = id + "-spark-" + days[i].day;
+        target.append(svgNode("title", {}, target.getAttribute("aria-label")));
+        const show = () => {
+          readout.textContent = target.getAttribute("aria-label");
+        };
+        target.addEventListener("focus", show);
+        target.addEventListener("pointerenter", show);
+        svg.append(target);
+      });
+    });
+  }
+  function renderFunnel() {
+    const items = data.funnel || [],
+      card = chart(
+        "funnel",
+        "Wake-to-use funnel",
+        ["Stage", "Count", "Share of previous stage"],
+        items.map((item, index) => [
+          item.name,
+          number(item.count),
+          item.share == null ? (index ? "—" : "First stage") : percent(item.share),
+        ]),
+        Math.max(0, ...items.map((item) => item.count)),
+        "No wakes in this slice.",
+      );
+    horizontal(card, items, Math.max(1, ...items.map((item) => item.count)), (item, p) => {
+      bar(
+        card,
+        p.x,
+        p.y,
+        (item.count / p.max) * p.width,
+        20,
+        "ordinal-" + Math.min(4, p.row),
+        number(item.count) +
+          " " +
+          item.name +
+          " · " +
+          (item.share == null
+            ? p.row
+              ? "No previous stage observations"
+              : "First stage"
+            : percent(item.share) + " of previous stage"),
+        "funnel-" + p.row,
+      );
+      text(card, p.x + p.width + 8, p.y + 14, number(item.count));
+      text(
+        card,
+        p.x,
+        p.y + 33,
+        item.share == null ? (p.row ? "—" : "First stage") : percent(item.share) + " of previous stage",
+      );
+    });
+  }
+  function renderTrend() {
+    const days = data.trend || [],
+      card = chart(
+        "trend",
+        "Daily research outcomes",
+        ["Day", ...outcomes.map((item) => item[1]), "Runs"],
+        days.map((day) => [day.day, ...outcomes.map(([key]) => number(day[key])), number(day.runs)]),
+        days.filter((day) => day.runs).length,
+        "No completed research runs in this slice.",
+      );
+    const max = niceMax(Math.max(0, ...days.map((day) => day.runs))),
+      p = axis(card, max),
+      slot = p.width / Math.max(1, days.length),
+      width = Math.min(24, slot * 0.65);
+    days.forEach((day, i) => {
+      let y = p.bottom;
+      const present = outcomes.filter(([key]) => day[key] > 0),
+        totalHeight = (day.runs / max) * p.height,
+        gap = Math.min(2, totalHeight / Math.max(1, present.length * 2));
+      present.forEach(([key, label, color]) => {
+        const height = (day[key] / day.runs) * Math.max(0, totalHeight - gap * (present.length - 1));
+        y -= height;
+        bar(
+          card,
+          p.left + slot * (i + 0.5) - width / 2,
+          y,
+          width,
+          height,
+          color,
+          day.day + " · " + number(day[key]) + " " + label.toLowerCase() + " · " + number(day.runs) + " runs",
+          day.day + key,
+          true,
+        );
+        y -= gap;
+      });
+    });
+    dateLabels(
+      card,
+      days.map((day) => day.day),
+      p,
+    );
+    legend(
+      card,
+      outcomes.map(([, label, color]) => [label, color]),
+    );
+  }
+  const tokenParts = [
+    ["cache_read", "Cached input", 0],
+    ["uncached_input", "Fresh input", 1],
+    ["output", "Output", 3],
+  ];
+  function renderSpend() {
+    const days = data.trend || [],
+      usd = inDollars();
+    if (usd) {
+      const card = chart(
+        "spend",
+        "Daily priced spend",
+        ["Day", "Priced spend", "Unpriced runs"],
+        days.map((day) => [day.day, preciseMoney(day.spend.priced_usd), number(day.spend.unpriced_runs)]),
+        days.filter((day) => day.spend.priced_usd != null).length,
+        "No priced runs in this slice.",
+      );
+      const max = niceMax(Math.max(0, ...days.map((day) => day.spend.priced_usd || 0)), 0.0001),
+        p = axis(card, max, { format: money, left: 64 }),
+        slot = p.width / Math.max(1, days.length),
+        width = Math.min(24, slot * 0.65);
+      days.forEach((day, i) => {
+        const value = day.spend.priced_usd || 0,
+          height = (value / max) * p.height;
+        bar(
+          card,
+          p.left + slot * (i + 0.5) - width / 2,
+          p.bottom - height,
+          width,
+          height,
+          0,
+          day.day + " · " + preciseMoney(day.spend.priced_usd) + " · " + number(day.spend.unpriced_runs) + " runs unpriced",
+          day.day + "spend",
+          true,
+        );
+      });
+      dateLabels(
+        card,
+        days.map((day) => day.day),
+        p,
+      );
+      return;
+    }
+    // No price card: draw tokens, split by billing class so the cached share is visible.
+    const card = chart(
+      "spend",
+      "Daily tokens spent on research",
+      ["Day", ...tokenParts.map((part) => part[1]), "Total", "Metered runs"],
+      days.map((day) => [
+        day.day,
+        ...tokenParts.map(([key]) => number(day.spend.tokens[key])),
+        number(tokenTotal(day.spend)),
+        number(day.spend.tokens.metered_runs),
+      ]),
+      days.filter((day) => hasTokens(day.spend)).length,
+      "No runs with token usage in this slice.",
+    );
+    const max = niceMax(Math.max(0, ...days.map((day) => tokenTotal(day.spend))), 1000),
+      p = axis(card, max, { format: (value) => compact.format(value), left: 56 }),
+      slot = p.width / Math.max(1, days.length),
+      width = Math.min(24, slot * 0.65);
+    days.forEach((day, i) => {
+      const total = tokenTotal(day.spend);
+      if (!total) return;
+      const present = tokenParts.filter(([key]) => day.spend.tokens[key] > 0),
+        totalHeight = (total / max) * p.height,
+        gap = Math.min(2, totalHeight / Math.max(1, present.length * 2));
+      let y = p.bottom;
+      present.forEach(([key, label, color]) => {
+        const height = (day.spend.tokens[key] / total) * Math.max(0, totalHeight - gap * (present.length - 1));
+        y -= height;
+        bar(
+          card,
+          p.left + slot * (i + 0.5) - width / 2,
+          y,
+          width,
+          height,
+          color,
+          day.day + " · " + number(day.spend.tokens[key]) + " " + label.toLowerCase() + " tokens · " + number(total) + " total",
+          day.day + "tokens" + key,
+          true,
+        );
+        y -= gap;
+      });
+    });
+    dateLabels(
+      card,
+      days.map((day) => day.day),
+      p,
+    );
+    legend(
+      card,
+      tokenParts.map(([, label, color]) => [label, color]),
+    );
+  }
+  function renderSpendPerUsed() {
+    const items = data.spend_per_used || [],
+      usd = inDollars(),
+      perUsed = (item) => unitPerUsed(item.spend),
+      total = (item) => unitFormat(unitValue(item.spend)),
+      card = chart(
+        "spend_per_used",
+        usd ? "Spend per used note by sub-mind" : "Tokens per used note by sub-mind",
+        ["Sub-mind", "Used", usd ? "Priced spend" : "Tokens", usd ? "Spend per used note" : "Tokens per used note"],
+        items.map((item) => [
+          item.name,
+          number(item.used),
+          total(item),
+          item.used ? unitFormat(perUsed(item)) : "No used notes",
+        ]),
+        items.filter((item) => item.used && perUsed(item) != null).length,
+        "No used notes in this slice yet.",
+      );
+    // Cheapest first: the sub-mind that turns the least cost into a used note leads.
+    const ranked = [...items].sort((a, b) => {
+      const x = a.used ? perUsed(a) : null,
+        y = b.used ? perUsed(b) : null;
+      return x == null ? (y == null ? 0 : 1) : y == null ? -1 : x - y;
+    });
+    horizontal(card, ranked, Math.max(usd ? 0.0001 : 1, ...ranked.map((item) => (item.used ? perUsed(item) || 0 : 0))), (item, p) => {
+      const value = item.used ? perUsed(item) : null;
+      const desc =
+        item.name +
+        " · " +
+        number(item.used) +
+        " used · " +
+        total(item) +
+        " in total · " +
+        (value != null ? unitFormat(value) + " per used note" : "No used notes");
+      if (value != null) bar(card, p.x, p.y, (value / p.max) * p.width, 20, 0, desc, "per-used-" + item.name);
+      text(
+        card,
+        p.x,
+        p.y + 34,
+        value == null
+          ? "No used notes · " + total(item) + " spent"
+          : unitFormat(value) + " per used note · " + number(item.used) + " used",
+      );
+    });
+  }
+  function renderProbation() {
+    const items = data.probation || [],
+      card = chart(
+        "probation",
+        "Probation and persistence",
+        ["Sub-mind", "Status", "Used", "Settled", "Settled target", "Used rate", "Rate target"],
+        items.map((item) => [
+          item.name,
+          item.status,
+          number(item.used),
+          number(item.settled),
+          "20",
+          percent(item.used_rate),
+          "20%",
+        ]),
+        items.filter((item) => item.settled).length,
+        "No settled feedback yet. Each mind needs 20 settled notes and a 20% used rate.",
+      );
+    const maxSettled = Math.max(20, ...items.map((item) => item.settled)),
+      maxRate = Math.max(100, ...items.map((item) => item.used_rate || 0));
+    card.height = items.length * 76 + 20;
+    card.svg.setAttribute("viewBox", "0 0 " + card.width + " " + Math.max(128, card.height));
+    const left = Math.min(112, card.width * 0.34),
+      width = card.width - left - 20;
+    items.forEach((item, i) => {
+      const top = i * 76 + 18;
+      text(card, 0, top, item.name.length > 20 ? item.name.slice(0, 18) + "…" : item.name);
+      text(card, 0, top + 18, item.status);
+      const desc =
+        item.name +
+        " · " +
+        item.status +
+        " · " +
+        number(item.used) +
+        " used / " +
+        number(item.settled) +
+        " settled · " +
+        percent(item.used_rate);
+      card.svg.append(svgNode("rect", { x: left, y: top - 10, width, height: 10, class: "meter-track", rx: 4 }));
+      bar(card, left, top - 10, (width * item.settled) / maxSettled, 10, 0, desc, "probation-settled-" + item.name);
+      line(card, left + (width * 20) / maxSettled, top - 14, left + (width * 20) / maxSettled, top + 4, "threshold");
+      text(
+        card,
+        left,
+        top + 17,
+        item.settled >= 20
+          ? number(item.settled) + " settled verdicts"
+          : number(item.settled) + " of the 20 settled verdicts needed",
+      );
+      card.svg.append(svgNode("rect", { x: left, y: top + 27, width, height: 8, class: "meter-track", rx: 4 }));
+      bar(card, left, top + 27, (width * (item.used_rate || 0)) / maxRate, 8, 1, desc, "probation-rate-" + item.name);
+      line(card, left + (width * 20) / maxRate, top + 23, left + (width * 20) / maxRate, top + 39, "threshold");
+      text(card, left, top + 54, percent(item.used_rate) + " · 20% target");
+    });
+    legend(card, [
+      ["Settled notes", 0],
+      ["Used rate", 1],
+    ]);
+  }
+  function renderTimeline(id, title, items, step = false) {
+    const all = items.flatMap((item) => item.points || []),
+      card = chart(
+        id,
+        title,
+        ["Sub-mind", "Date and time", step ? "Interval" : "Used rate", "Used", "Settled"],
+        items.flatMap((item) =>
+          (item.points || []).map((point) => [
+            item.name,
+            new Date(point.at * 1000).toLocaleString(),
+            step ? exact(point.value) : percent(point.value),
+            step ? "" : number(point.used),
+            step ? "" : number(point.settled),
+          ]),
+        ),
+        all.length,
+        step ? "No interval changes recorded in this slice." : "No settled verdicts recorded in this slice.",
+      );
+    // Fit the interval axis to the data: learned intervals sit far below the 1,000-step ceiling.
+    const max = step ? niceMax(Math.max(100, ...all.map((point) => point.value)) * 1.2) : 100,
+      p = axis(card, max, { format: step ? number : (value) => number(value) + "%", left: 54 });
+    const minAt = Math.min(...all.map((point) => point.at)),
+      maxAt = Math.max(...all.map((point) => point.at)),
+      span = maxAt - minAt || 86400;
+    const x = (at) => p.left + p.width * (all.length === 1 ? 0.5 : (at - minAt) / span),
+      y = (value) => p.bottom - (p.height * value) / max;
+    for (const target of step ? [25, 1000].filter((bound) => bound <= max) : [20]) {
+      line(card, p.left, y(target), card.width - p.right, y(target), "reference");
+      text(card, card.width - p.right, y(target) - 5, step ? number(target) + " turns" : "20% target", "end");
+    }
+    items.forEach((item) => {
+      const points = item.points || [];
+      if (!points.length) return;
+      let d = "";
+      points.forEach((point, i) => {
+        d += i
+          ? step
+            ? "H" + x(point.at) + "V" + y(point.value)
+            : "L" + x(point.at) + " " + y(point.value)
+          : "M" + x(point.at) + " " + y(point.value);
+      });
+      card.svg.append(svgNode("path", { d, class: "line-mark " + seriesClass(item.color) }));
+      points.forEach((point) =>
+        card.svg.append(
+          svgNode("circle", { cx: x(point.at), cy: y(point.value), r: 4, class: "point " + seriesClass(item.color) }),
+        ),
+      );
+    });
+    const times = [...new Set(all.map((point) => point.at))].sort((a, b) => a - b);
+    const cursor = items.map(() => -1);
+    times.forEach((at, index) => {
+      const cx = x(at),
+        prev = index ? x(times[index - 1]) : p.left,
+        next = index + 1 < times.length ? x(times[index + 1]) : card.width - p.right;
+      const values = items.flatMap((item, index) => {
+        const points = item.points || [];
+        while (points[cursor[index] + 1]?.at <= at) cursor[index]++;
+        const point = points[cursor[index]];
+        return point
+          ? [
+              item.name +
+                " · " +
+                (step
+                  ? exact(point.value) + " turns"
+                  : percent(point.value) +
+                    " · " +
+                    number(point.used) +
+                    " used / " +
+                    number(point.settled) +
+                    " settled"),
+            ]
+          : [];
+      });
+      const target = svgNode("g", { class: "timeline-target" });
+      target.append(
+        svgNode("rect", {
+          x: index ? (prev + cx) / 2 : p.left,
+          y: p.top,
+          width: Math.max(
+            1,
+            (index + 1 < times.length ? (next + cx) / 2 : card.width - p.right) - (index ? (prev + cx) / 2 : p.left),
+          ),
+          height: p.height,
+          class: "hit",
+        }),
+        svgNode("line", { x1: cx, x2: cx, y1: p.top, y2: p.bottom, class: "crosshair" }),
+      );
+      mark(card, target, new Date(at * 1000).toLocaleString() + " · " + values.join(" | "), id + at);
+    });
+    if (all.length) {
+      text(
+        card,
+        p.left,
+        p.bottom + 23,
+        new Date(minAt * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+      );
+      if (minAt !== maxAt)
+        text(
+          card,
+          card.width - p.right,
+          p.bottom + 23,
+          new Date(maxAt * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+          "end",
+        );
+    }
+    legend(
+      card,
+      items.map((item) => [item.name, item.color]),
+      true,
+    );
+  }
+  function renderStimuli() {
+    const items = data.stimuli || [],
+      series = [
+        ["wakes", "Wakes", 0],
+        ["notes", "Notes", 2],
+        ["used", "Used", 3],
+      ],
+      card = chart(
+        "stimuli",
+        "Stimulus yield",
+        ["Stimulus", "Wakes", "Notes", "Used", "Used per 100 wakes"],
+        items.map((item) => [
+          item.name,
+          number(item.wakes),
+          number(item.notes),
+          number(item.used),
+          item.used_per_100 == null ? "No wakes" : round1.format(item.used_per_100),
+        ]),
+        items.reduce((sum, item) => sum + item.wakes, 0),
+        "No stimulus wakes in this slice.",
+      );
+    const max = niceMax(Math.max(0, ...items.map((item) => item.wakes))),
+      p = axis(card, max),
+      slot = p.width / Math.max(1, items.length),
+      barWidth = Math.min(18, slot / 5);
+    items.forEach((item, i) => {
+      const center = p.left + slot * (i + 0.5);
+      series.forEach(([key, label, color], index) => {
+        const height = (item[key] / max) * p.height;
+        bar(
+          card,
+          center + (index - 1.5) * (barWidth + 2),
+          p.bottom - height,
+          barWidth,
+          height,
+          color,
+          item.name +
+            " · " +
+            number(item[key]) +
+            " " +
+            label.toLowerCase() +
+            " · " +
+            (item.used_per_100 == null ? "No wakes" : round1.format(item.used_per_100) + " used per 100 wakes"),
+          "stimuli-" + item.name + key,
+          true,
+        );
+      });
+      text(card, center, p.bottom + 20, item.name, "middle");
+      text(
+        card,
+        center,
+        p.bottom + 36,
+        item.used_per_100 == null ? "No wakes" : round1.format(item.used_per_100) + " used per 100",
+        "middle",
+      );
+    });
+    card.svg.setAttribute("viewBox", "0 0 " + card.width + " 250");
+    legend(
+      card,
+      series.map(([, label, color]) => [label, color]),
+    );
+  }
+  function renderWords() {
+    const items = data.words || [],
+      series = [
+        ["used", "Used", 3],
+        ["note_not_used", "Note not used", 2],
+        ["nothing", "No note", 1],
+      ],
+      card = chart(
+        "words",
+        "Wake words by volume",
+        ["Word", "Wakes", "Used", "Note not used", "No note"],
+        items.map((item) => [
+          item.name,
+          number(item.wakes),
+          number(item.used),
+          number(item.note_not_used),
+          number(item.nothing),
+        ]),
+        items.reduce((sum, item) => sum + item.wakes, 0),
+        "No word-triggered wakes in this slice.",
+      );
+    horizontal(card, items, Math.max(1, ...items.map((item) => item.wakes)), (item, p) => {
+      let x = p.x;
+      const total = series.reduce((sum, [key]) => sum + item[key], 0),
+        present = series.filter(([key]) => item[key] > 0),
+        width = (item.wakes / p.max) * p.width,
+        gap = Math.min(2, width / Math.max(1, present.length * 2));
+      present.forEach(([key, label, color]) => {
+        const w = (item[key] / Math.max(1, total)) * Math.max(0, width - gap * (present.length - 1));
+        bar(
+          card,
+          x,
+          p.y,
+          w,
+          20,
+          color,
+          item.name + " · " + number(item[key]) + " " + label.toLowerCase() + " · " + number(item.wakes) + " wakes",
+          "word-" + item.name + key,
+        );
+        x += w + gap;
+      });
+      text(card, p.x + p.width + 8, p.y + 14, number(item.wakes));
+    });
+    legend(
+      card,
+      series.map(([, label, color]) => [label, color]),
+    );
+  }
+  function renderCauses() {
+    const groups = data.cause_groups || [
+        { name: "Delivery", causes: (data.causes || []).filter((item) => ["late", "unseen"].includes(item.name)) },
+        { name: "Research", causes: (data.causes || []).filter((item) => !["late", "unseen"].includes(item.name)) },
+      ],
+      items = groups.flatMap((group) => (group.causes || []).map((item) => ({ ...item, group: group.name }))),
+      total = items.reduce((sum, item) => sum + item.count, 0),
+      card = chart(
+        "causes",
+        "Ignored note causes",
+        ["Problem", "Cause", "Count"],
+        items.map((item) => [item.group, item.name, number(item.count)]),
+        total,
+        "No ignored note causes in this slice.",
+      );
+    horizontal(card, items, Math.max(1, ...items.map((item) => item.count)), (item, p) => {
+      bar(
+        card,
+        p.x,
+        p.y,
+        (item.count / p.max) * p.width,
+        20,
+        0,
+        item.group + " · " + item.name + " · " + number(item.count),
+        "cause-" + item.name,
+      );
+      text(card, p.x + p.width + 8, p.y + 14, number(item.count));
+    });
+    card.status.textContent = groups
+      .map(
+        (group) =>
+          group.name + " · " + number(group.count ?? (group.causes || []).reduce((sum, item) => sum + item.count, 0)),
+      )
+      .join(" | ");
+    card.status.hidden = false;
+  }
+  function renderLag() {
+    const items = data.lag || [],
+      series = [
+        ["used", "Used", 3],
+        ["not_used", "Not used", 2],
+      ],
+      card = chart(
+        "lag",
+        "Delivery lag and use",
+        ["Delivery lag", "Used", "Not used", "Used rate"],
+        items.map((item) => [item.name, number(item.used), number(item.not_used), percent(item.used_rate)]),
+        items.reduce((sum, item) => sum + item.used + item.not_used, 0),
+        "No delivered or expired notes in this slice.",
+      );
+    const max = niceMax(Math.max(0, ...items.map((item) => item.used + item.not_used))),
+      p = axis(card, max),
+      slot = p.width / Math.max(1, items.length),
+      width = Math.min(24, slot * 0.62);
+    items.forEach((item, i) => {
+      let y = p.bottom;
+      const total = item.used + item.not_used,
+        hasBoth = item.used && item.not_used,
+        gap = hasBoth ? Math.min(2, ((total / max) * p.height) / 4) : 0;
+      series.forEach(([key, label, color]) => {
+        const height = total ? (item[key] / total) * Math.max(0, (total / max) * p.height - gap) : 0;
+        y -= height;
+        bar(
+          card,
+          p.left + slot * (i + 0.5) - width / 2,
+          y,
+          width,
+          height,
+          color,
+          item.name +
+            " · " +
+            number(item[key]) +
+            " " +
+            label.toLowerCase() +
+            " · " +
+            percent(item.used_rate) +
+            " used rate",
+          "lag-" + item.name + key,
+          true,
+        );
+        if (height) y -= gap;
+      });
+      const x = p.left + slot * (i + 0.5);
+      const label = svgNode("text", { x, y: p.bottom + 20, "text-anchor": "middle", class: "chart-label" });
+      const words = item.name.split(" ");
+      words.forEach((word, index) => label.append(svgNode("tspan", { x, dy: index ? 13 : 0 }, word)));
+      card.svg.append(label);
+      text(
+        card,
+        x,
+        Math.max(14, p.bottom - (total / max) * p.height - 7),
+        item.used_rate == null ? "—" : Math.round(item.used_rate) + "%",
+        "middle",
+      );
+    });
+    legend(
+      card,
+      series.map(([, label, color]) => [label, color]),
+    );
+  }
+  function renderCost() {
+    const usd = inDollars(),
+      kinds = usd ? [["research", "research"], ["declined", "declined"]] : [["research_tokens", "research"], ["declined_tokens", "declined"]],
+      fmt = usd ? preciseMoney : (value) => number(Math.round(value)) + " tokens",
+      main = kinds[0][0],
+      items = data.cost || [],
+      sample = items.reduce((sum, item) => sum + kinds.reduce((n, [key]) => n + (item[key]?.count || 0), 0), 0),
+      card = chart(
+        "cost",
+        usd ? "Cost per run by sub-mind" : "Tokens per run by sub-mind",
+        ["Sub-mind", "Run type", "Runs", "Q1", "Median", "Q3"],
+        items.flatMap((item) =>
+          kinds.flatMap(([key, label]) =>
+            item[key]
+              ? [
+                  [
+                    item.name,
+                    label,
+                    number(item[key].count),
+                    fmt(item[key].q1),
+                    fmt(item[key].median),
+                    fmt(item[key].q3),
+                  ],
+                ]
+              : [],
+          ),
+        ),
+        sample,
+        "No runs with usage in this slice.",
+      );
+    const max = Math.max(usd ? 0.0001 : 1, ...items.flatMap((item) => kinds.map(([key]) => item[key]?.q3 || 0)));
+    horizontal(card, items, max, (item, p) => {
+      kinds.forEach(([key, label], index) => {
+        const q = item[key];
+        if (!q) return;
+        const y = p.y + 6 + index * 14,
+          height = index ? 5 : 10,
+          x1 = p.x + (q.q1 / max) * p.width,
+          x2 = p.x + (q.q3 / max) * p.width,
+          median = p.x + (q.median / max) * p.width;
+        card.svg.append(svgNode("line", { x1, y1: y, x2, y2: y, class: "line-mark " + seriesClass(item.color) }));
+        const g = svgNode("g", {});
+        g.append(
+          svgNode("rect", {
+            x: x1,
+            y: y - height / 2,
+            width: Math.max(1, x2 - x1),
+            height,
+            rx: Math.min(4, height / 2),
+            class: seriesClass(item.color),
+          }),
+          svgNode("line", { x1: median, x2: median, y1: y - 8, y2: y + 8, class: "threshold" }),
+          svgNode("rect", { x: x1 - 10, y: y - 12, width: Math.max(24, x2 - x1 + 20), height: 24, class: "hit" }),
+        );
+        mark(
+          card,
+          g,
+          item.name +
+            " · " +
+            label +
+            " · " +
+            number(q.count) +
+            " runs · Q1 " +
+            fmt(q.q1) +
+            " · Median " +
+            fmt(q.median) +
+            " · Q3 " +
+            fmt(q.q3),
+          "cost-" + item.name + key,
+        );
+      });
+      text(card, p.x + p.width + 8, p.y + 14, item[main] ? (usd ? money(item[main].median) : compact.format(item[main].median)) : "—");
+    });
+    legend(
+      card,
+      items.map((item) => [item.name, item.color]),
+    );
+    const forms = node("p", "Thick range · Research | Thin range · Declined | Tick · Median", "detail");
+    card.legend.append(forms);
+    card.status.textContent =
+      (card.status.textContent ? card.status.textContent + " " : "") +
+      (usd ? "Priced runs only. " : "") + "Range boxes show the middle 50% of runs.";
+    card.status.hidden = false;
+  }
+  function renderHeatmap() {
+    const items = data.heatmap || [],
+      weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+      card = chart(
+        "heatmap",
+        "Local wake timing",
+        ["Weekday", "Hour", "Wakes"],
+        items.map((item) => [weekdays[item.weekday], String(item.hour).padStart(2, "0") + ":00", number(item.count)]),
+        items.reduce((sum, item) => sum + item.count, 0),
+        "No wakes with local timestamps in this slice.",
+      );
+    const left = 34,
+      top = 22,
+      width = (card.width - left - 6) / 24,
+      height = 22;
+    for (let hour = 0; hour < 24; hour += 3)
+      text(card, left + width * (hour + 0.5), 12, String(hour).padStart(2, "0"), "middle");
+    weekdays.forEach((day, index) => text(card, 0, top + index * height + 14, day));
+    items.forEach((item) => {
+      const cell = svgNode("rect", {
+        x: left + item.hour * width + 1,
+        y: top + item.weekday * height + 1,
+        width: Math.max(1, width - 2),
+        height: height - 2,
+        rx: 2,
+        class: "heat-" + item.level,
+      });
+      mark(
+        card,
+        cell,
+        weekdays[item.weekday] +
+          " · " +
+          String(item.hour).padStart(2, "0") +
+          ":00 local · " +
+          number(item.count) +
+          " wakes",
+        "heat-" + item.weekday + "-" + item.hour,
+      );
+    });
+    card.svg.setAttribute("viewBox", "0 0 " + card.width + " 190");
+    const key = node("div", null, "heat-legend");
+    key.append(node("span", "Fewer"));
+    for (let level = 0; level <= 5; level++) key.append(node("span", null, "heat-key heat-" + level));
+    key.append(node("span", "More"));
+    card.legend.append(key);
+  }
+  function renderProjects() {
+    const items = data.projects || [],
+      card = chart(
+        "projects",
+        "Projects by research volume",
+        ["Project", ...outcomes.map((item) => item[1]), "Runs", "Used notes"],
+        items.map((item) => [
+          item.name,
+          ...outcomes.map(([key]) => number(item[key])),
+          number(item.runs),
+          number(item.note_used),
+        ]),
+        items.reduce((sum, item) => sum + item.runs, 0),
+        "No project-linked runs in this slice.",
+      );
+    horizontal(
+      card,
+      items,
+      Math.max(1, ...items.map((item) => item.runs)),
+      (item, p) => {
+        let x = p.x;
+        const present = outcomes.filter(([key]) => item[key] > 0),
+          width = (item.runs / p.max) * p.width,
+          gap = Math.min(2, width / Math.max(1, present.length * 2));
+        present.forEach(([key, label, color]) => {
+          const w = (item[key] / Math.max(1, item.runs)) * Math.max(0, width - gap * (present.length - 1));
+          bar(
+            card,
+            x,
+            p.y,
+            w,
+            20,
+            color,
+            item.name + " · " + number(item[key]) + " " + label.toLowerCase() + " · " + number(item.runs) + " runs",
+            "project-" + item.name + key,
+          );
+          x += w + gap;
+        });
+        text(card, p.x, p.y + 34, number(item.note_used) + " used notes");
+        text(card, p.x + p.width + 8, p.y + 14, number(item.runs));
+      },
+      130,
+    );
+    legend(
+      card,
+      outcomes.map(([, label, color]) => [label, color]),
+    );
+  }
+  function renderWaterfall() {
+    const utility = data.utility,
+      items = utility.waterfall || [],
+      card = chart(
+        "utility",
+        "Measured utility",
+        ["Component", "Change", "From", "To"],
+        items.map((item) => [item.name, preciseMoney(item.value), preciseMoney(item.from), preciseMoney(item.to)]),
+        utility.scored,
+        "Net savings need comparable decisions with the same acceptance test and horizon. Record both arms as a pair, or supply evidenced estimates of avoided research, rework, verification, and harm.",
+        "utility-chart",
+      );
+    let command = card.section.querySelector(".utility-command");
+    if (!utility.scored) {
+      if (!command) {
+        command = node(
+          "code",
+          "subconscious utility record FILE",
+          "utility-command",
+        );
+        card.section.append(command);
+      }
+      return;
+    }
+    if (command) command.remove();
+    card.status.textContent =
+      number(utility.scored) +
+      " scored decisions · " +
+      number(utility.paired) +
+      " paired · " +
+      (utility.net_usd == null ? "Known subtotal with incomplete coverage" : "Complete population coverage");
+    card.status.hidden = false;
+    if (!items.length) return;
+    card.svg.hidden = false;
+    card.readout.hidden = false;
+    const min = Math.min(0, ...items.flatMap((item) => [item.from, item.to])),
+      max = Math.max(0, ...items.flatMap((item) => [item.from, item.to])),
+      range = max - min || 1,
+      left = 66,
+      right = 18,
+      top = 22,
+      bottom = 200,
+      width = card.width - left - right,
+      slot = width / items.length,
+      barWidth = Math.min(24, slot * 0.6),
+      y = (value) => bottom - ((value - min) / range) * (bottom - top);
+    for (let i = 0; i <= 4; i++) {
+      const value = min + (range * i) / 4,
+        cy = y(value);
+      line(card, left, cy, card.width - right, cy, value === 0 ? "baseline" : "gridline");
+      text(card, left - 9, cy + 4, money(value), "end");
+    }
+    line(card, left, y(0), card.width - right, y(0), "baseline");
+    const short = {
+      "avoided research": "Research",
+      "avoided rework": "Rework",
+      "extra verification": "Verify",
+      "extra harm": "Harm",
+      "paired comparison delta": "Paired",
+      "background spend": "Spend",
+      net: "Net",
+    };
+    items.forEach((item, i) => {
+      const x = left + slot * (i + 0.5),
+        height = Math.abs(y(item.to) - y(item.from)),
+        isNet = i === items.length - 1,
+        color = isNet ? 2 : item.value >= 0 ? 0 : 1;
+      bar(
+        card,
+        x - barWidth / 2,
+        Math.min(y(item.from), y(item.to)),
+        barWidth,
+        Math.max(1, height),
+        color,
+        item.name + " · " + preciseMoney(item.value) + " · " + preciseMoney(item.from) + " to " + preciseMoney(item.to),
+        "utility-" + i,
+        true,
+      );
+      if (i < items.length - 1)
+        line(card, x + barWidth / 2, y(item.to), x + slot - barWidth / 2, y(item.to), "waterfall-connector");
+      text(card, x, bottom + 23, short[item.name] || item.name, "middle");
+    });
+    legend(card, [
+      ["Avoided cost", 0],
+      ["Added cost", 1],
+      ["Net", 2],
+    ]);
+  }
+  function renderAnalytics() {
+    if (!data) return;
+    const focus = document.activeElement?.dataset.mark;
+    renderFunnel();
+    renderTrend();
+    renderTimeline("used_rate", "Cumulative used rate by mind", data.used_rate || []);
+    renderProbation();
+    renderSpend();
+    renderSpendPerUsed();
+    renderStimuli();
+    renderWords();
+    renderCauses();
+    renderLag();
+    renderCost();
+    renderHeatmap();
+    renderTimeline("intervals", "Wake interval history", data.intervals || [], true);
+    renderProjects();
+    renderWaterfall();
+    if (focus) {
+      const target = Array.from(document.querySelectorAll("[data-mark]")).find((el) => el.dataset.mark === focus);
+      if (target) target.focus({ preventScroll: true });
+    }
+  }
+  function filterQuery() {
+    return new URLSearchParams(filterIDs.map((id) => [id, $(id).value]).filter(([, value]) => value !== ""));
+  }
+  async function refresh(changed = false) {
+    if (document.hidden) return;
+    if (pending && !changed) return;
+    if (pending) pending.abort();
+    const controller = new AbortController();
+    pending = controller;
+    const version = generation;
+    if (changed) document.body.classList.add("refreshing");
+    try {
+      const response = await fetch("/data.json?" + filterQuery(), {
+        headers: etag ? { "If-None-Match": etag } : {},
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (version !== generation || document.hidden) return;
+      if (response.status === 304) {
+        if ($("connection").textContent === "Disconnected, retrying") write("connection", lastUpdate);
+        return;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const next = await response.json();
+      if (version !== generation || document.hidden) return;
+      data = next;
+      render();
+      etag = response.headers.get("ETag") || "";
+      lastUpdate =
+        "Updated " +
+        new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+      write("connection", lastUpdate);
+    } catch (error) {
+      if (error.name !== "AbortError" && version === generation) write("connection", "Disconnected, retrying");
+    } finally {
+      if (pending === controller) {
+        pending = null;
+        document.body.classList.remove("refreshing");
+      }
+    }
+  }
+  function changed() {
+    generation++;
+    etag = "";
+    history.replaceState(null, "", location.pathname + "#" + filterQuery());
+    refresh(true);
+  }
+  for (const id of filterIDs) $(id).addEventListener("change", changed);
+  window.addEventListener("hashchange", () => {
+    const params = new URLSearchParams(location.hash.slice(1));
+    for (const id of filterIDs) {
+      const value = params.get(id) || (id === "days" ? "14" : id === "basis" ? "api" : "");
+      if (!Array.from($(id).options).some((option) => option.value === value)) {
+        const option = node("option", value);
+        option.value = value;
+        $(id).append(option);
+      }
+      $(id).value = value;
+    }
+    changed();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (pending) pending.abort();
+    } else refresh();
+  });
+  let resizeFrame = 0;
+  new ResizeObserver(() => {
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      if (data) {
+        renderAnalytics();
+        renderSparks();
+      }
+    });
+  }).observe($("analytics"));
+  refresh();
+  setInterval(refresh, 5000);
+})();

@@ -129,9 +129,6 @@ func (a app) runFollowup(runDir string) error {
 	if excerptErr == nil {
 		answer, err = a.judgeNote(start, note, excerpt)
 		if err != nil {
-			if _, ok := err.(usageLedgerError); ok {
-				return err
-			}
 			if work.Tries == 0 {
 				return a.retryFollowup(work)
 			}

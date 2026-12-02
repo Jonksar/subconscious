@@ -294,9 +294,8 @@ type utilityTotals struct {
 	Max                   *float64 `json:"max_scored_decision_net_usd"`
 }
 
-func (t *utilityTotals) addSpend(calls []pricedCall, basis string) {
-	usd, unknown := addBills(calls, basis)
-	t.Calls += max(1, len(calls))
+func (t *utilityTotals) addSpend(calls int, usd float64, unknown int) {
+	t.Calls += max(1, calls)
 	t.UnknownCalls += unknown
 	t.PricedUSD += usd
 }
@@ -376,7 +375,44 @@ type utilityReport struct {
 	Checks     map[string]*inventorCandidate `json:"offspring_checks"`
 }
 
+type utilityScope struct {
+	decision     func(decisionEvidence) bool
+	spend        func(ledgerRow) bool
+	contribution func(float64, float64)
+}
+
 func measureUtility(rows []ledgerRow, basis string) utilityReport {
+	return measureUtilityScope(rows, basis, utilityScope{})
+}
+
+func measureUtilityScope(rows []ledgerRow, basis string, scope utilityScope) utilityReport {
+	if scope.decision == nil {
+		scope.decision = func(decisionEvidence) bool { return true }
+	}
+	if scope.spend == nil {
+		scope.spend = func(ledgerRow) bool { return true }
+	}
+	if scope.contribution == nil {
+		scope.contribution = func(float64, float64) {}
+	}
+	addSpend := func(row ledgerRow, included bool, totals ...*utilityTotals) {
+		if !scope.spend(row) {
+			return
+		}
+		usd, unknown := addBills(row.Calls, basis)
+		for _, total := range totals {
+			total.addSpend(len(row.Calls), usd, unknown)
+			if included {
+				total.IncludedUSD += usd
+			}
+		}
+		if len(row.Calls) > unknown {
+			if included {
+				usd = 0
+			}
+			scope.contribution(row.At, -usd)
+		}
+	}
 	result := utilityReport{Schema: 1, Basis: basis, Mode: "shadow", Versions: map[string]*utilityVersion{}, Cohorts: map[string]*utilityTotals{}, Checks: map[string]*inventorCandidate{}}
 	x := indexEvidence(rows)
 	statuses := mindStatuses(rows)
@@ -411,7 +447,7 @@ func measureUtility(rows []ledgerRow, basis string) utilityReport {
 			for _, id := range e.IncludedJobs {
 				jobCohort[id] = e.Cohort
 			}
-			if e.Basis == basis {
+			if e.Basis == basis && scope.decision(e) {
 				decisions = append(decisions, e)
 				if _, method := e.delta(); method == "paired" {
 					for _, id := range e.IncludedJobs {
@@ -428,23 +464,21 @@ func measureUtility(rows []ledgerRow, basis string) utilityReport {
 	}
 	callsByJob := map[string][]pricedCall{}
 	terminal := map[string]bool{}
-	reserved := map[string]string{}
+	reserved := map[string]ledgerRow{}
 	pending := map[string]ledgerRow{}
 	seen := map[[2]string]bool{}
 	var own utilityTotals
 	for _, r := range rows {
 		switch r.Event {
 		case "inventor_call_started":
-			reserved[r.Attempt] = r.Cohort
+			reserved[r.Attempt] = r
 			continue
 		case "inventor_call_finished":
 			if _, exists := reserved[r.Attempt]; !exists {
 				continue
 			}
 			delete(reserved, r.Attempt)
-			own.addSpend(r.Calls, basis)
-			cohort(r.Cohort).addSpend(r.Calls, basis)
-			result.Population.addSpend(r.Calls, basis)
+			addSpend(r, false, &own, cohort(r.Cohort), &result.Population)
 			continue
 		case "utility_attempt_started":
 			pending[r.Attempt] = r
@@ -484,15 +518,7 @@ func measureUtility(rows []ledgerRow, basis string) utilityReport {
 		}
 		version := ensureVersion(*v)
 		group := cohort(c)
-		version.addSpend(r.Calls, basis)
-		group.addSpend(r.Calls, basis)
-		result.Population.addSpend(r.Calls, basis)
-		if included[r.Job] {
-			usd, _ := addBills(r.Calls, basis)
-			version.IncludedUSD += usd
-			group.IncludedUSD += usd
-			result.Population.IncludedUSD += usd
-		}
+		addSpend(r, included[r.Job], &version.utilityTotals, group, &result.Population)
 		if r.Job != "" {
 			bills := r.Calls
 			if len(bills) == 0 {
@@ -501,10 +527,9 @@ func measureUtility(rows []ledgerRow, basis string) utilityReport {
 			callsByJob[r.Job] = append(callsByJob[r.Job], bills...)
 		}
 	}
-	for _, c := range reserved {
-		own.addSpend(nil, basis)
-		cohort(c).addSpend(nil, basis)
-		result.Population.addSpend(nil, basis)
+	for _, row := range reserved {
+		row.Calls = nil
+		addSpend(row, false, &own, cohort(row.Cohort), &result.Population)
 	}
 	for _, row := range pending {
 		v := row.Version
@@ -518,9 +543,8 @@ func measureUtility(rows []ledgerRow, basis string) utilityReport {
 		if c == "" {
 			c = x.cohorts[v.ID]
 		}
-		ensureVersion(*v).addSpend(nil, basis)
-		cohort(c).addSpend(nil, basis)
-		result.Population.addSpend(nil, basis)
+		row.Calls = nil
+		addSpend(row, false, &ensureVersion(*v).utilityTotals, cohort(c), &result.Population)
 		if row.Job != "" {
 			callsByJob[row.Job] = append(callsByJob[row.Job], pricedCall{})
 		}
@@ -538,9 +562,8 @@ func measureUtility(rows []ledgerRow, basis string) utilityReport {
 		if c == "" {
 			c = x.cohorts[v.ID]
 		}
-		ensureVersion(*v).addSpend(nil, basis)
-		cohort(c).addSpend(nil, basis)
-		result.Population.addSpend(nil, basis)
+		row.Calls = nil
+		addSpend(row, false, &ensureVersion(*v).utilityTotals, cohort(c), &result.Population)
 	}
 	for _, e := range decisions {
 		diff, method := e.delta()
@@ -563,6 +586,10 @@ func measureUtility(rows []ledgerRow, basis string) utilityReport {
 			if complete && !math.IsNaN(n) {
 				net = &n
 			}
+		}
+		if method == "paired" || method == "estimated" {
+			at := float64(e.ResolvedAt.Unix()) + float64(e.ResolvedAt.Nanosecond())/1e9
+			scope.contribution(at, diff)
 		}
 		result.Decisions = append(result.Decisions, replayDecision{e.Population, len(e.Jobs), e.Decision, e.Control, e.Version, e.Cohort, method, e.OutcomeControl, e.OutcomeCandidate, net})
 		versions[e.Version].addDecision(e, method, diff, net)

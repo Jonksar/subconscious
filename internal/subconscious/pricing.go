@@ -231,17 +231,26 @@ type meteredAttempt struct {
 	Version               *agentVersion
 }
 
-func (a app) beginMetered(phase, agent, job string, v *agentVersion) (meteredAttempt, error) {
+func (a app) beginMetered(phase, agent, job string, v *agentVersion) meteredAttempt {
 	id, err := randomHex(16)
 	attempt := meteredAttempt{id, phase, agent, job, v}
-	if err != nil {
-		return attempt, err
+	if err == nil {
+		err = a.meteredLedger("utility_attempt_started", attempt, nil)
 	}
-	return attempt, a.meteredLedger("utility_attempt_started", attempt, nil)
+	a.reportMeteringError(err)
+	return attempt
 }
 
-func (a app) endMetered(attempt meteredAttempt, bills []pricedCall) error {
-	return a.meteredLedger("utility_attempt_finished", attempt, bills)
+func (a app) endMetered(attempt meteredAttempt, bills []pricedCall) {
+	if attempt.ID != "" {
+		a.reportMeteringError(a.meteredLedger("utility_attempt_finished", attempt, bills))
+	}
+}
+
+func (a app) reportMeteringError(err error) {
+	if err != nil && a.meteringErrors != nil {
+		fmt.Fprintf(a.meteringErrors, "subconscious metering: %v\n", err)
+	}
 }
 
 func (a app) meteredLedger(event string, attempt meteredAttempt, bills []pricedCall) error {
@@ -253,7 +262,3 @@ func (a app) meteredLedger(event string, attempt meteredAttempt, bills []pricedC
 	return a.ledger(map[string]any{"event": event, "attempt_id": attempt.ID, "agent": attempt.Agent,
 		"job": attempt.Job, "phase": attempt.Phase, "agent_version": attempt.Version, "priced_calls": bills})
 }
-
-type usageLedgerError struct{ error }
-
-func (e usageLedgerError) Unwrap() error { return e.error }

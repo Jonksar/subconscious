@@ -12,6 +12,7 @@ import (
 )
 
 type app struct {
+	meteringErrors  io.Writer
 	state           string
 	spawn           func(string) (int, error)
 	spawnFollowup   func(string) (int, error)
@@ -20,7 +21,7 @@ type app struct {
 	tuneCommand     func(model, prompt string) ([]byte, error)
 }
 
-const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,inventor,policy,off,on} ..."
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,inventor,policy,dashboard,off,on} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
@@ -42,6 +43,7 @@ func Main() {
 }
 
 func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
+	a.meteringErrors = stderr
 	if len(args) > 0 {
 		switch args[0] {
 		case "hook":
@@ -50,10 +52,12 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 			return 0
 		case "worker":
+			a.meteringErrors = nil
 			if len(args) == 2 {
 				return reportError(stderr, a.runWorker(args[1]))
 			}
 		case "followup":
+			a.meteringErrors = nil
 			if len(args) == 2 {
 				return reportError(stderr, a.runFollowup(args[1]))
 			}
@@ -82,19 +86,18 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 				}
 				v := selected.version()
 				j.Version = &v
-				attempt, err := a.beginMetered("manual_research", j.Agent, "", j.Version)
-				if err != nil {
-					return reportError(stderr, err)
-				}
+				attempt := a.beginMetered("manual_research", j.Agent, "", j.Version)
 				at := time.Now()
 				book, _ := readPrices()
 				result := a.research(j, runDir)
 				path := filepath.Join(runDir, "codex.log")
 				bill := codexBill(path, result.Model, lastUsage(path), book, at)
-				if err := a.endMetered(attempt, []pricedCall{bill}); err != nil {
-					return reportError(stderr, err)
-				}
+				a.endMetered(attempt, []pricedCall{bill})
 				return reportError(stderr, printJSON(out, result, " "))
+			}
+		case "dashboard":
+			if addr, ok := dashboardArgs(args[1:]); ok {
+				return reportError(stderr, a.serveDashboard(out, addr))
 			}
 		case "utility":
 			return reportError(stderr, a.utilityCLI(args[1:], out))
@@ -157,6 +160,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  revive NAME")
 			fmt.Fprintln(out, "  utility {show,replay,record FILE} [BASIS]")
 			fmt.Fprintln(out, "  policy {benchmark,pair FILE}")
+			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
 			fmt.Fprintln(out, "  inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")
 			return 0
 		}

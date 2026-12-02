@@ -136,6 +136,10 @@ func (a app) lockState() (*os.File, error) {
 	if err := os.MkdirAll(a.state, 0777); err != nil {
 		return nil, err
 	}
+	return a.lockExistingState()
+}
+
+func (a app) lockExistingState() (*os.File, error) {
 	dir, err := os.Open(a.state)
 	if err != nil {
 		return nil, err
@@ -262,22 +266,31 @@ type ledgerRow struct {
 	Verdict      string          `json:"verdict"`
 	RetireCheck  bool            `json:"retirement_check"`
 	InputTokens  *int64          `json:"input_tokens"`
-	CachedTokens int64           `json:"cached_input_tokens"`
+	CachedTokens *int64          `json:"cached_input_tokens"`
+	OutputTokens *int64          `json:"output_tokens"`
+	Model        string          `json:"model"`
 }
 
-func (a app) readLedger() ([]ledgerRow, error)       { return a.ledgerRows(false) }
-func (a app) readLedgerStrict() ([]ledgerRow, error) { return a.ledgerRows(true) }
+func (a app) readLedger() ([]ledgerRow, error) {
+	rows, _, err := a.ledgerRows(false)
+	return rows, err
+}
 
-func (a app) ledgerRows(strict bool) ([]ledgerRow, error) {
+func (a app) readLedgerStrict() ([]ledgerRow, error) {
+	rows, _, err := a.ledgerRows(true)
+	return rows, err
+}
+
+func (a app) ledgerRows(strict bool) ([]ledgerRow, int, error) {
 	data, err := os.ReadFile(filepath.Join(a.state, "ledger.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var rows []ledgerRow
-	i := 0
+	i, unreadable := 0, 0
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		i++
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -286,14 +299,15 @@ func (a app) ledgerRows(strict bool) ([]ledgerRow, error) {
 		var row ledgerRow
 		if json.Unmarshal(line, &row) != nil || row.Event == "" {
 			if strict {
-				return nil, fmt.Errorf("ledger.jsonl has an unreadable event on line %d", i)
+				return nil, 0, fmt.Errorf("ledger.jsonl has an unreadable event on line %d", i)
 			}
+			unreadable++
 			continue
 		}
 		row.Agent = agentName(row.Agent)
 		rows = append(rows, row)
 	}
-	return rows, nil
+	return rows, unreadable, nil
 }
 
 func (a app) showLog(w io.Writer, count int) {

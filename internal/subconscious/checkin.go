@@ -70,7 +70,9 @@ func (a app) showStats(out io.Writer) error {
 			if row.InputTokens != nil {
 				measured++
 				input += *row.InputTokens
-				cached += row.CachedTokens
+				if row.CachedTokens != nil {
+					cached += *row.CachedTokens
+				}
 			}
 		case "delivered":
 			delivered[row.Job] = row.Via
@@ -212,9 +214,6 @@ func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
 	}
 	answer, err := a.judgeNote(start, note, excerpt)
 	if err != nil {
-		if _, ok := err.(usageLedgerError); ok {
-			return false, err
-		}
 		fmt.Fprintln(out, delivered.Job, "failed")
 		return true, nil
 	}
@@ -411,17 +410,12 @@ func (a app) judgeNote(start ledgerRow, note, excerpt string) (verdict, error) {
 	}
 	task := strings.NewReplacer("{when}", when, "{stimulus}", stimulus, "{prompt}", cut(start.Prompt, 6000),
 		"{note}", note, "{excerpt}", excerpt).Replace(judgeTemplate)
-	attempt, err := a.beginMetered("judge", start.Agent, start.Job, start.Version)
-	if err != nil {
-		return verdict{}, usageLedgerError{err}
-	}
+	attempt := a.beginMetered("judge", start.Agent, start.Job, start.Version)
 	at, model := time.Now(), researchModel()
 	book, _ := readPrices()
 	data, err := runCodex(dir, task, judgeSchema, false, "")
 	path := filepath.Join(dir, "codex.log")
-	if saveErr := a.endMetered(attempt, []pricedCall{codexBill(path, model, lastUsage(path), book, at)}); saveErr != nil {
-		return verdict{}, usageLedgerError{saveErr}
-	}
+	a.endMetered(attempt, []pricedCall{codexBill(path, model, lastUsage(path), book, at)})
 	if err != nil {
 		return verdict{}, err
 	}
