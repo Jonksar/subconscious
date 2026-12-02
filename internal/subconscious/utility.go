@@ -484,9 +484,6 @@ func measureUtilityScope(rows []ledgerRow, basis string, scope utilityScope) uti
 			pending[r.Attempt] = r
 			continue
 		case "utility_attempt_finished":
-			if _, exists := pending[r.Attempt]; !exists {
-				continue
-			}
 			delete(pending, r.Attempt)
 		case "finished":
 		default:

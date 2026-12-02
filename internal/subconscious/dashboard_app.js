@@ -67,6 +67,7 @@
     descending = true,
     etag = "",
     generation = 0,
+    renderedGeneration = 0,
     pending = null,
     lastUpdate = "";
   const filterIDs = ["days", "mind", "project", "basis"];
@@ -232,7 +233,7 @@
     $("per-used").classList.toggle("words", !data.used);
     write("per-used-detail", priced ? unpriced(spend) : data.used ? "All runs in range ÷ notes judged used" : "");
     const measured = utility.scored > 0;
-    write("net", measured ? netLabel(utility) : "Not measured yet · 0 paired decisions");
+    write("net", measured ? netLabel(utility) : "Not measured yet · " + number(utility.paired) + " paired decisions");
     $("net").classList.toggle("words", !measured || utility.net_usd == null);
     write(
       "net-detail",
@@ -413,7 +414,7 @@
       wrap.append(svg, legend, readout);
       section.append(heading, takeaway, status, wrap, tableWrap);
       $(container).append(section);
-      card = { section, button, takeaway, status, wrap, svg, readout, legend, tableWrap, head: head.firstChild, body };
+      card = { section, h, button, takeaway, status, wrap, svg, readout, legend, tableWrap, head: head.firstChild, body };
       cards.set(id, card);
       button.addEventListener("click", () => {
         const showTable = card.tableWrap.hidden;
@@ -424,6 +425,8 @@
         if (!showTable) renderAnalytics();
       });
     }
+    card.h.textContent = title;
+    card.svg.setAttribute("aria-label", title);
     const previous = card.readout.textContent;
     card.head.replaceChildren(...headings.map((label) => node("th", label)));
     rowsForChart(card.body, values, headings.length);
@@ -1630,13 +1633,15 @@
       if (version !== generation || document.hidden) return;
       data = next;
       render();
+      renderedGeneration = version;
       etag = response.headers.get("ETag") || "";
       lastUpdate =
         "Updated " +
         new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
       write("connection", lastUpdate);
     } catch (error) {
-      if (error.name !== "AbortError" && version === generation) write("connection", "Disconnected, retrying");
+      if (error.name !== "AbortError" && version === generation)
+        write("connection", (data && renderedGeneration !== generation ? "Showing previous selection · " : "") + "Disconnected, retrying");
     } finally {
       if (pending === controller) {
         pending = null;
@@ -1647,6 +1652,7 @@
   function changed() {
     generation++;
     etag = "";
+    write("connection", (data ? "Showing previous selection · " : "") + "Loading selection");
     history.replaceState(null, "", location.pathname + "#" + filterQuery());
     refresh(true);
   }

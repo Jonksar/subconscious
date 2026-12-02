@@ -71,6 +71,31 @@ printf '%s' '{"verdict":"unclear","reason":"Continued without enough evidence."}
 	if strings.Count(out.String(), "unclear") != 2 || !strings.Contains(stderr.String(), "metering") || len(hookEvents(t, a.state, "reviewed")) != 2 {
 		t.Fatalf("review output %q, stderr %q", &out, &stderr)
 	}
+	rows, err := a.readLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := measureUtility(rows, "api").Population; got.Calls != 4 || got.UnknownCalls != 4 || got.Net != nil {
+		t.Fatalf("review accounting = %+v", got)
+	}
+}
+
+func TestMeteringFinishWithoutStartCountsOnce(t *testing.T) {
+	a := app{state: t.TempDir()}
+	version := agentVersion{Agent: "research", ID: "research-version"}
+	finish := map[string]any{"event": "utility_attempt_finished", "attempt_id": "orphan", "agent_version": version,
+		"priced_calls": []pricedCall{{USD: usdPtr(.25), Rate: &priceRate{Basis: "api"}}, {}}}
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), finish, finish)
+	rows, err := a.readLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := measureUtility(rows, "api")
+	for _, got := range []utilityTotals{report.Population, report.Versions[version.ID].utilityTotals, *report.Cohorts["unassigned"]} {
+		if got.Calls != 2 || got.UnknownCalls != 1 || !near(got.PricedUSD, .25) || !near(got.KnownNet, -.25) || got.Net != nil {
+			t.Fatalf("orphan accounting = %+v", got)
+		}
+	}
 }
 
 func TestFollowupRetriesWhenJudgeAndMeteringFail(t *testing.T) {
