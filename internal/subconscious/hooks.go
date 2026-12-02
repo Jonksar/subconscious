@@ -198,17 +198,34 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			return nil
 		}
 	}
+	matchedText, matched := "", false
 	match := sync.OnceValue(func() string {
+		matched = true
 		if tool {
-			return toolText(event)
+			matchedText = toolText(event)
+		} else {
+			matchedText = strings.ToLower(prompt)
 		}
-		return strings.ToLower(prompt)
+		return matchedText
+	})
+	shadowText := sync.OnceValue(func() string {
+		if matched {
+			return cut(matchedText, shadowTextLimit)
+		}
+		if tool {
+			// Extra shadow matching never parses an unbounded tool payload.
+			if len(event.ToolName)+len(event.ToolInput)+len(event.ToolResponse) > shadowTextLimit {
+				return ""
+			}
+			return match()
+		}
+		return strings.ToLower(cut(prompt, shadowTextLimit))
 	})
 	retired, err := a.readRetired()
 	if err != nil {
 		return err
 	}
-	agents, err := loadAgents(retired, false)
+	agents, err := a.loadMinds(retired, false)
 	if err != nil || len(agents) == 0 {
 		return nil
 	}
@@ -225,6 +242,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	recent := sync.OnceValue(func() string { return recentWork(event.TranscriptPath) })
 	limit := parallelLimit()
 	session := safeSession(event.Session)
+	var liveSnapshot map[string]bool
 	for _, mind := range agents {
 		wake, word, steps := "", "", 0
 		if tool {
@@ -239,42 +257,64 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		} else if long {
 			wake = "prompt"
 		}
-		if !enabled {
-			continue
-		}
-		if wake == "" {
+		if enabled && wake == "" {
 			for _, term := range mind.Words {
 				if !state.Words[mind.Name+"/"+term] && containsWord(match(), term) {
 					word = term
 					break
 				}
 			}
-			if word == "" {
-				continue
+			if word != "" {
+				wake = "word"
 			}
-			wake = "word"
 		}
-		if len(live()) >= limit {
+		var observation *policyObservation
+		if accountingShadowEnabled() && mind.Name == "accounting-practice" {
+			observation = accountingOpportunity(mind, state, shadowText(), tool, wake)
+		}
+		if !enabled || wake == "" {
+			capacity := "ready"
+			if !enabled {
+				capacity = "disabled"
+			} else if observation != nil {
+				capacity = a.shadowCapacity(session, mind.Name, limit, liveSnapshot)
+			}
+			a.recordPolicyObservation(session, state, observation, capacity)
+			continue
+		}
+		if liveSnapshot == nil {
+			liveSnapshot = live()
+		}
+		if len(liveSnapshot) >= limit {
+			a.recordPolicyObservation(session, state, observation, "busy")
 			continue
 		}
 		name := agentLock(session, mind.Name)
-		if live()[name] {
+		if liveSnapshot[name] {
+			a.recordPolicyObservation(session, state, observation, "busy")
 			continue
 		}
 		request := prompt
 		if tool {
 			request = recent()
 		}
-		j := job{Session: session, Agent: mind.Name, Instructions: mind.Instructions, When: mind.When,
+		version := mind.version()
+		j := job{Version: &version, Session: session, Agent: mind.Name, Instructions: mind.Instructions, When: mind.When,
 			Stimulus: wake, Word: word, Steps: steps, Prompt: request, Cwd: event.Cwd, TranscriptPath: event.TranscriptPath}
-		if started, _ := a.startAgent(j); started {
-			live()[name] = true
+		if started, id, _ := a.startAgent(j); started {
+			if observation != nil {
+				observation.Job = id
+			}
+			liveSnapshot[name] = true
 			if wake == "turns" {
 				state.Turns[mind.Name] = 0
 			}
 			if word != "" {
 				state.Words[mind.Name+"/"+word] = true
 			}
+			a.recordPolicyObservation(session, state, observation, "ready")
+		} else {
+			a.recordPolicyObservation(session, state, observation, "launch_failed")
 		}
 	}
 	return nil
@@ -287,28 +327,28 @@ func agentLock(session, agent string) string {
 	return session + "+" + agent + ".lock"
 }
 
-func (a app) startAgent(j job) (bool, error) {
+func (a app) startAgent(j job) (bool, string, error) {
 	var suffix [3]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
-		return false, err
+		return false, "", err
 	}
 	j.ID, j.Created = runPrefix()+hex.EncodeToString(suffix[:]), nowSeconds()
 	runDir := filepath.Join(a.state, "runs", j.ID)
 	if err := os.MkdirAll(filepath.Dir(runDir), 0777); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if err := os.Mkdir(runDir, 0777); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if err := writeJSON(filepath.Join(runDir, "job.json"), j); err != nil {
-		return false, err
+		return false, "", err
 	}
 	started, err := a.startDetached("worker", runDir, agentLock(j.Session, j.Agent), a.spawn)
 	if !started {
-		return false, err
+		return false, "", err
 	}
 	row := map[string]any{"event": "started", "job": j.ID, "session": j.Session, "agent": j.Agent,
-		"prompt": cut(j.Prompt, 4000), "stimulus": j.Stimulus}
+		"prompt": cut(j.Prompt, 4000), "stimulus": j.Stimulus, "agent_version": j.Version}
 	if j.When != "" {
 		row["when"] = j.When
 	}
@@ -324,7 +364,7 @@ func (a app) startAgent(j job) (bool, error) {
 	if j.TranscriptPath != nil && *j.TranscriptPath != "" {
 		row["transcript"] = *j.TranscriptPath
 	}
-	return true, errors.Join(err, a.ledger(row))
+	return true, j.ID, errors.Join(err, a.ledger(row))
 }
 
 // The caller holds the state lock until the worker PID and job are published.

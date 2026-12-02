@@ -131,6 +131,17 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
 - `subconscious eval FILE` runs the decision bar in a closed run with search, memory, shell and hooks
   disabled. It uses no sub-mind files or record.
 
+### Shadow utility and invention
+
+`subconscious utility show` reports recorded spend and comparable decision evidence.
+The optional inventor worker tests candidate triggers before publication. Review and admit a candidate
+explicitly to start its probation. See the [utility and inventor runbook](inventor-utility.md) for
+price cards, evidence JSON, replay and budget settings.
+
+`subconscious policy benchmark` runs a deterministic offline accounting fixture with synthetic prices
+and outcomes. The optional accounting shadow only records proposals; the incumbent still decides live
+wakes. See the [accounting policy runbook](accounting-policy.md) for opt-in settings and paired evidence.
+
 ## Settings
 
 | Variable | Default | Meaning |
@@ -144,6 +155,9 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
 | `SUBCONSCIOUS` | | `off` disables research for that process |
+| `SUBCONSCIOUS_PRICE_CARD` | | JSON price schedule for model usage and inventor reservations |
+| `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
+| `SUBCONSCIOUS_ACCOUNTING_SHADOW` | | `1` enables accounting shadow observations; see the [runbook](accounting-policy.md#shadow-observations) |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, retirement cache, learned intervals, notes, run directories and tune backups |
 
 `subconscious research "TEXT"` defaults to the first active sub-mind and current directory. It also

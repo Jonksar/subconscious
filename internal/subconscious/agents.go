@@ -15,6 +15,7 @@ import (
 var validAgent = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 type agent struct {
+	Lineage      agentVersion
 	Name         string
 	Instructions string
 	Source       string
@@ -205,7 +206,7 @@ func (a app) showAgents(out io.Writer) error {
 		return err
 	}
 	statuses := mindStatuses(rows)
-	minds, err := loadAgents(retiredAgents(statuses), true)
+	minds, err := a.loadMinds(retiredAgents(statuses), true)
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package subconscious
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -108,8 +109,9 @@ func TestTuneDryRunAndApply(t *testing.T) {
 				if info.Mode().Perm() != 0o640 {
 					t.Fatalf("permissions = %v", info.Mode())
 				}
-			} else if len(files) != 0 || workerRead(t, filepath.Join(a.state, "ledger.jsonl")) != before {
-				t.Fatal("dry run mutated state")
+			} else if len(files) != 0 || !strings.HasPrefix(workerRead(t, filepath.Join(a.state, "ledger.jsonl")), before) ||
+				len(hookEvents(t, a.state, "tuned")) != 0 || len(hookEvents(t, a.state, "utility_attempt_finished")) != 1 {
+				t.Fatal("dry run should append spend only")
 			}
 		})
 	}
@@ -336,13 +338,21 @@ func TestTuneCommandIsIsolated(t *testing.T) {
 	bin := filepath.Join(dir, "claude")
 	t.Setenv("PATH", dir)
 	t.Setenv("SUBCONSCIOUS", "on")
-	script := "#!/bin/sh\n[ \"$SUBCONSCIOUS\" = off ] || exit 1\n[ \"$SUBCONSCIOUS_CHILD\" = 1 ] || exit 2\n[ \"$#\" = 8 ] || exit 3\n[ \"$1\" = -p ] && [ \"$2\" = --model ] && [ \"$3\" = chosen ] || exit 4\n[ \"$4\" = --tools ] && [ \"$5\" = \"\" ] || exit 5\n[ \"$6\" = --no-session-persistence ] && [ \"$7\" = --output-format ] && [ \"$8\" = text ] || exit 6\nIFS= read -r prompt\nprintf '%s' \"$prompt\"\n"
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+	script := `#!/bin/sh
+[ "$SUBCONSCIOUS" = off ] && [ "$SUBCONSCIOUS_CHILD" = 1 ] || exit 1
+[ "$1" = -p ] && [ "$2" = --model ] && [ "$3" = claude-fable-5-2 ] || exit 2
+[ "$4" = --tools ] && [ "$5" = "" ] || exit 3
+[ "$6" = --no-session-persistence ] && [ "$7" = --output-format ] && [ "$8" = json ] || exit 4
+IFS= read -r prompt
+[ "$prompt" = evidence ] || exit 5
+printf '%s' '{"type":"result","subtype":"success","result":"evidence","modelUsage":{"claude-fable-5-2":{"inputTokens":1,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"outputTokens":1}}}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	got, err := runTuneClaude("chosen", "evidence\n")
-	if err != nil || string(got) != "evidence" {
-		t.Fatalf("command output %q, err %v", got, err)
+	got, err := runClosedClaude("claude-fable-5-2", "evidence\n", 0, false, maxInventorAnswer)
+	if err != nil || got.Text != "evidence" || got.Models[got.Model] == nil {
+		t.Fatalf("command result %+v, err %v", got, err)
 	}
 }
 
@@ -410,5 +420,151 @@ func TestTuneAcceptsNoSuggestedChanges(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "@@") || !strings.Contains(out.String(), "Changes:") || workerRead(t, path) != tuneOriginal {
 		t.Fatalf("unchanged proposal returned %q", &out)
+	}
+}
+
+func TestTuneDryRunPreservesPendingIntervalFiles(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	update := intervalUpdate{Job: "0", Agent: "cache", Interval: 75}
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{"event": "finished", "job": "0", "agent": "cache", "interval": 75})
+	if err := writeJSON(filepath.Join(a.state, pendingIntervalsFile), update); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(filepath.Join(a.state, intervalsFile), intervals{"cache": 50}); err != nil {
+		t.Fatal(err)
+	}
+	pending := workerRead(t, filepath.Join(a.state, pendingIntervalsFile))
+	before := workerRead(t, filepath.Join(a.state, "ledger.jsonl"))
+	a.tuneCommand = func(_, prompt string) ([]byte, error) {
+		if !strings.Contains(prompt, "interval 75 steps") {
+			t.Errorf("pending interval missing from tune evidence")
+		}
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+	}
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"tune", "cache"}, nil, &out, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	if workerRead(t, path) != tuneOriginal || workerRead(t, filepath.Join(a.state, pendingIntervalsFile)) != pending ||
+		workerRead(t, filepath.Join(a.state, intervalsFile)) != "{\"cache\":50}\n" {
+		t.Fatal("dry run changed interval or agent files")
+	}
+	var rows []map[string]any
+	for line := range strings.SplitSeq(strings.TrimPrefix(workerRead(t, filepath.Join(a.state, "ledger.jsonl")), before), "\n") {
+		if line == "" {
+			continue
+		}
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+		if row["event"] != "utility_attempt_started" && row["event"] != "utility_attempt_finished" {
+			t.Fatalf("unexpected dry-run event %v", row)
+		}
+	}
+	if len(rows) != 2 {
+		t.Fatalf("dry-run ledger rows = %v", rows)
+	}
+}
+
+func TestTuneCLIAllowsLargeExistingFileAndChanges(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	original := tuneOriginal + strings.Repeat("Detailed public source guidance.\n", 2200)
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	response := map[string]any{"type": "result", "subtype": "success", "result": "<<<FILE\n" + original + "FILE>>>\nChanges:\n- Preserved the guidance based on rows 0 and 1.\n", "modelUsage": map[string]any{"claude-fable-5-2": map[string]int{"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 1}}}
+	data, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	answer := filepath.Join(dir, "response.json")
+	if err := os.WriteFile(answer, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TUNE_RESPONSE", answer)
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\n/bin/cat \"$TUNE_RESPONSE\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"tune", "cache"}, nil, &out, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	if !strings.Contains(out.String(), "Changes:\n- Preserved") || strings.Contains(out.String(), "@@") || workerRead(t, path) != original {
+		t.Fatalf("large unchanged tune proposal was lost")
+	}
+}
+
+func TestTuneCLIAcceptsApprovedUsageWithAuxiliaryModels(t *testing.T) {
+	for _, reported := range []string{"claude-fable-5-2", "claude-fable-5-2-20261201"} {
+		t.Run(reported, func(t *testing.T) {
+			a, path := tuneFixture(t, 10)
+			dir := t.TempDir()
+			usage := map[string]int{"inputTokens": 100, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 100}
+			response := map[string]any{"type": "result", "subtype": "success", "result": "<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n- Narrowed using rows 0 and 1.\n", "modelUsage": map[string]any{reported: usage, "auxiliary": usage}}
+			answer := filepath.Join(dir, "response.json")
+			if err := writeJSON(answer, response); err != nil {
+				t.Fatal(err)
+			}
+			card := filepath.Join(dir, "prices.json")
+			if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{
+				{Model: reported, Version: "main-v1", Effective: "2025-01-01", Basis: "api", Input: 2, Output: 3},
+				{Model: "auxiliary", Version: "aux-v1", Effective: "2025-01-01", Basis: "api", Input: 4, Output: 6},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+			t.Setenv("TUNE_RESPONSE", answer)
+			if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\n/bin/cat \"$TUNE_RESPONSE\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			var out, stderr bytes.Buffer
+			if code := a.run([]string{"tune", "cache", "--apply"}, nil, &out, &stderr); code != 0 {
+				t.Fatalf("exit %d: %s", code, &stderr)
+			}
+			if workerRead(t, path) != tuneRevised || len(hookEvents(t, a.state, "utility_attempt_finished")) != 1 {
+				t.Fatal("valid tune did not apply once")
+			}
+			out.Reset()
+			if code := a.run([]string{"utility", "show"}, nil, &out, &stderr); code != 0 {
+				t.Fatalf("utility exit %d: %s", code, &stderr)
+			}
+			var report utilityReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			if !near(report.Population.PricedUSD, .0015) {
+				t.Fatalf("all-model spend = %v, want 0.0015", report.Population.PricedUSD)
+			}
+		})
+	}
+}
+
+func TestTuneCLIRejectsUnconfirmedReportedModels(t *testing.T) {
+	for _, reported := range []string{"auxiliary", "luna", "claude-fable-5-2-invalid"} {
+		t.Run(reported, func(t *testing.T) {
+			a, path := tuneFixture(t, 10)
+			dir := t.TempDir()
+			answer := filepath.Join(dir, "response.json")
+			if err := writeJSON(answer, map[string]any{"type": "result", "subtype": "success", "result": "<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n", "modelUsage": map[string]any{reported: map[string]int{"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 1}}}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TUNE_RESPONSE", answer)
+			if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\n/bin/cat \"$TUNE_RESPONSE\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			var out, stderr bytes.Buffer
+			if code := a.run([]string{"tune", "cache", "--apply"}, nil, &out, &stderr); code == 0 {
+				t.Fatal("unconfirmed writer accepted")
+			}
+			if workerRead(t, path) != tuneOriginal || len(hookEvents(t, a.state, "tuned")) != 0 {
+				t.Fatal("unconfirmed writer changed the sub-mind")
+			}
+		})
 	}
 }

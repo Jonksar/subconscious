@@ -1,0 +1,333 @@
+package subconscious
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const dashboardAddr = "127.0.0.1:7843"
+const dashboardCSP = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
+
+func dashboardArgs(args []string) (string, bool) {
+	if len(args) == 0 {
+		return dashboardAddr, true
+	}
+	if len(args) == 2 && args[0] == "--addr" && args[1] != "" {
+		return args[1], true
+	}
+	if len(args) == 1 && strings.HasPrefix(args[0], "--addr=") && len(args[0]) > len("--addr=") {
+		return strings.TrimPrefix(args[0], "--addr="), true
+	}
+	return "", false
+}
+
+func dashboardListenAddr(addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" || strings.Trim(port, "0123456789") != "" {
+		return "", fmt.Errorf("dashboard requires a loopback HOST and numeric PORT")
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 0 || portNumber > 65535 {
+		return "", fmt.Errorf("dashboard port must be between 0 and 65535")
+	}
+	ip := net.ParseIP(host)
+	if strings.EqualFold(host, "localhost") {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil || len(addresses) == 0 {
+			return "", fmt.Errorf("cannot resolve localhost to loopback")
+		}
+		for _, address := range addresses {
+			if !address.IP.IsLoopback() || address.Zone != "" {
+				return "", fmt.Errorf("localhost resolved outside loopback")
+			}
+		}
+		ip = addresses[0].IP
+	}
+	if ip == nil || !ip.IsLoopback() {
+		return "", fmt.Errorf("dashboard must bind to a loopback address")
+	}
+	return net.JoinHostPort(ip.String(), strconv.Itoa(portNumber)), nil
+}
+
+func (a app) serveDashboard(out io.Writer, addr string) error {
+	addr, err := dashboardListenAddr(addr)
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	host, port, _ := net.SplitHostPort(listener.Addr().String())
+	server := http.Server{Handler: a.dashboardHandler(host, port), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	shutdownDone := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		shutdownDone <- server.Shutdown(shutdown)
+	}()
+	fmt.Fprintf(out, "http://%s/\n", listener.Addr())
+	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return <-shutdownDone
+}
+
+type dashboardCacheEntry struct {
+	body []byte
+	etag string
+}
+
+func (a app) dashboardHandler(host, port string) http.Handler {
+	var mu sync.Mutex
+	cache := map[dashboardFilter]dashboardCacheEntry{}
+	var snapshot string
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", dashboardCSP)
+		requestHost, requestPort, err := net.SplitHostPort(r.Host)
+		if err != nil || requestPort != port || (requestHost != host && !strings.EqualFold(requestHost, "localhost")) {
+			http.Error(w, "Local requests only", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "GET only", http.StatusMethodNotAllowed)
+			return
+		}
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, dashboardHTML)
+		case "/app.css":
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+			_, _ = io.WriteString(w, dashboardCSS)
+		case "/app.js":
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			_, _ = io.WriteString(w, dashboardJS)
+		case "/data.json":
+			filter, err := dashboardQuery(r.URL.RawQuery)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			entry, err := func() (dashboardCacheEntry, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				for range 3 {
+					now := time.Now()
+					current, err := a.dashboardSnapshot(now)
+					if err != nil {
+						return dashboardCacheEntry{}, err
+					}
+					if current != snapshot {
+						clear(cache)
+						snapshot = current
+					}
+					if entry, ok := cache[filter]; ok {
+						return entry, nil
+					}
+					data, err := a.dashboardData(filter, now)
+					if err != nil {
+						return dashboardCacheEntry{}, err
+					}
+					body, err := json.Marshal(data)
+					if err != nil {
+						return dashboardCacheEntry{}, err
+					}
+					after, err := a.dashboardSnapshot(time.Now())
+					if err != nil {
+						return dashboardCacheEntry{}, err
+					}
+					if after != current {
+						continue
+					}
+					entry := dashboardCacheEntry{body: body, etag: `"` + contentID([]any{current, filter}) + `"`}
+					if len(cache) >= 64 {
+						clear(cache)
+					}
+					cache[filter] = entry
+					return entry, nil
+				}
+				return dashboardCacheEntry{}, fmt.Errorf("dashboard state changed during read")
+			}()
+			if err != nil {
+				http.Error(w, "Cannot read dashboard state", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("ETag", entry.etag)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			for _, tag := range strings.Split(r.Header.Get("If-None-Match"), ",") {
+				tag = strings.TrimSpace(tag)
+				if tag == "*" || strings.TrimPrefix(tag, "W/") == entry.etag {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+			_, _ = w.Write(entry.body)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+type dashboardFilter struct {
+	Basis         string
+	Days          int
+	Mind, Project string
+}
+
+func dashboardQuery(raw string) (dashboardFilter, error) {
+	filter := dashboardFilter{Basis: "api", Days: 14}
+	if len(raw) > 4096 {
+		return filter, fmt.Errorf("dashboard query too long")
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return filter, fmt.Errorf("invalid dashboard query")
+	}
+	for key, value := range values {
+		if len(value) != 1 {
+			return filter, fmt.Errorf("dashboard query values must be provided once")
+		}
+		switch key {
+		case "basis":
+			if !costBasis(value[0]) {
+				return filter, fmt.Errorf("unknown cost basis")
+			}
+			filter.Basis = value[0]
+		case "days":
+			switch value[0] {
+			case "1", "7", "14", "30", "90":
+				filter.Days, _ = strconv.Atoi(value[0])
+			default:
+				return filter, fmt.Errorf("days must be 1, 7, 14, 30 or 90")
+			}
+		case "mind", "project":
+			if !dashboardDimension(value[0]) {
+				return filter, fmt.Errorf("invalid dashboard dimension")
+			}
+			if key == "mind" {
+				filter.Mind = value[0]
+			} else {
+				filter.Project = value[0]
+			}
+		default:
+			return filter, fmt.Errorf("unknown dashboard query parameter")
+		}
+	}
+	return filter, nil
+}
+
+func dashboardDimension(value string) bool {
+	return len(value) <= 255 && utf8.ValidString(value) && value != "." && value != ".." &&
+		!strings.Contains(value, "/") && !strings.ContainsFunc(value, unicode.IsControl)
+}
+
+func (a app) dashboardSnapshot(now time.Time) (string, error) {
+	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, shadowLogFile), filepath.Join(a.state, intervalsFile), filepath.Join(a.state, pendingIntervalsFile)}
+	agents, err := agentsPath()
+	if err != nil {
+		return "", err
+	}
+	priceCard := os.Getenv("SUBCONSCIOUS_PRICE_CARD")
+	if path := priceCard; filepath.IsAbs(path) {
+		paths = append(paths, path)
+	}
+	var key strings.Builder
+	fmt.Fprintf(&key, "%s\nprice %q\n", now.Local().Format(time.DateOnly), priceCard)
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(&key, "%q missing\n", path)
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&key, "%q %d %d\n", path, info.Size(), info.ModTime().UnixNano())
+	}
+	entries, err := os.ReadDir(agents)
+	fmt.Fprintf(&key, "agents %q read %v\n", agents, err)
+	for _, entry := range entries {
+		name, markdown := strings.CutSuffix(entry.Name(), ".md")
+		if !markdown || !validAgent.MatchString(name) || entry.IsDir() {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(agents, entry.Name()))
+		if err != nil {
+			fmt.Fprintf(&key, "%q unavailable %v\n", entry.Name(), err)
+			continue
+		}
+		fmt.Fprintf(&key, "%q %d %d\n", entry.Name(), info.Size(), info.ModTime().UnixNano())
+	}
+	root, err := os.OpenRoot(a.state)
+	fmt.Fprintf(&key, "admission root %v\n", err)
+	if err != nil {
+		return key.String(), nil
+	}
+	defer root.Close()
+	dir, err := root.Open(admissionDir)
+	fmt.Fprintf(&key, "admissions read %v\n", err)
+	if err != nil {
+		return key.String(), nil
+	}
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil {
+		fmt.Fprintf(&key, "admissions stat %v\n", err)
+		return key.String(), nil
+	}
+	fmt.Fprintf(&key, "%q %d %d\n", admissionDir, info.Size(), info.ModTime().UnixNano())
+	if !info.IsDir() {
+		return key.String(), nil
+	}
+	entries, err = dir.ReadDir(64)
+	if err != nil && err != io.EOF {
+		fmt.Fprintf(&key, "admissions entries %v\n", err)
+		return key.String(), nil
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	attempted := 0
+	for _, entry := range entries {
+		if attempted >= maxInventorCandidates {
+			break
+		}
+		id, jsonFile := strings.CutSuffix(entry.Name(), ".json")
+		if !jsonFile || !strictChildID.MatchString(id) || !entry.Type().IsRegular() {
+			continue
+		}
+		attempted++
+		info, err := root.Stat(filepath.Join(admissionDir, entry.Name()))
+		if err != nil {
+			fmt.Fprintf(&key, "%q unavailable %v\n", entry.Name(), err)
+			continue
+		}
+		fmt.Fprintf(&key, "%q %d %d\n", entry.Name(), info.Size(), info.ModTime().UnixNano())
+	}
+	return key.String(), nil
+}

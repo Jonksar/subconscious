@@ -11,8 +11,9 @@ import (
 )
 
 type sessionState struct {
-	Turns map[string]int  `json:"turns_by_agent"`
-	Words map[string]bool `json:"words"`
+	Turns    map[string]int  `json:"turns_by_agent"`
+	Words    map[string]bool `json:"words"`
+	ShadowID string          `json:"accounting_shadow_id,omitempty"`
 }
 
 type followup struct {

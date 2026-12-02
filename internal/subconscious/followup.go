@@ -127,7 +127,7 @@ func (a app) runFollowup(runDir string) error {
 	}
 	answer := verdict{Verdict: "unclear", Reason: "The transcript after delivery is unavailable."}
 	if excerptErr == nil {
-		answer, err = judgeNote(start, note, excerpt)
+		answer, err = a.judgeNote(start, note, excerpt)
 		if err != nil {
 			if work.Tries == 0 {
 				return a.retryFollowup(work)

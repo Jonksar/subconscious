@@ -3,12 +3,10 @@ package subconscious
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -81,9 +79,12 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if judged < 10 {
 		return fmt.Errorf("sub-mind %q needs at least 10 verdicts to tune (has %d)", name, judged)
 	}
-	learned, err := a.intervalSnapshot()
+	learned, pending, err := a.readIntervalFiles()
 	if err != nil {
 		return err
+	}
+	if pending != nil && pending.recorded(rows) {
+		learned[pending.Agent] = pending.Interval
 	}
 	starting := defaultInterval()
 	var prompt bytes.Buffer
@@ -93,15 +94,32 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 		return err
 	}
 	a.tuneEvidence(&prompt, jobs)
-	command := a.tuneCommand
-	if command == nil {
-		command = runTuneClaude
-	}
-	model := "claude-fable-5-2"
-	answer, err := command(model, prompt.String())
+	mind, err := parseAgentFile(string(original))
 	if err != nil {
-		model = "claude-opus-5-5"
-		answer, err = command(model, prompt.String())
+		return err
+	}
+	mind.Name = name
+	version := mind.version()
+	var answer []byte
+	var model string
+	book, _ := readPrices()
+	for _, model = range []string{"claude-fable-5-2", "claude-opus-5-5"} {
+		attempt := a.beginMetered("tune", name, "", &version)
+		var bills []pricedCall
+		if a.tuneCommand != nil {
+			answer, err = a.tuneCommand(model, prompt.String())
+			bills = []pricedCall{{Requested: model}}
+		} else {
+			at := time.Now()
+			// Ordinary files have no size cap. Leave the existing answer allowance for edits and Changes.
+			result, runErr := runClosedClaude(model, prompt.String(), 0, false, len(original)+maxInventorAnswer)
+			answer, err = []byte(result.Text), runErr
+			bills = result.price(book, at, model)
+		}
+		a.endMetered(attempt, bills)
+		if err == nil {
+			break
+		}
 	}
 	if err != nil {
 		return err
@@ -293,22 +311,4 @@ func printTuneDiff(out io.Writer, path, before, after, changes string) error {
 	fmt.Fprintf(&diff, "\n%s\n", changes)
 	_, err := io.WriteString(out, diff.String())
 	return err
-}
-
-func runTuneClaude(model, prompt string) ([]byte, error) {
-	path, err := exec.LookPath("claude")
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "-p", "--model", model, "--tools", "", "--no-session-persistence", "--output-format", "text")
-	cmd.Env = append(os.Environ(), "SUBCONSCIOUS=off", childEnv+"=1")
-	cmd.Stdin = strings.NewReader(prompt)
-	cmd.WaitDelay = time.Second
-	data, err := cmd.Output()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	return data, err
 }

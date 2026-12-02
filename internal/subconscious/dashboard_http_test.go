@@ -1,0 +1,393 @@
+package subconscious
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func dashboardHTTPRequest(handler http.Handler, method, target, host, etag string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, target, nil)
+	request.Host = host
+	if etag != "" {
+		request.Header.Set("If-None-Match", etag)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func TestDashboardRejectsUnboundHostsAndWrites(t *testing.T) {
+	a := app{state: t.TempDir()}
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	for _, host := range []string{"evil.example:7843", "127.0.0.1", "127.0.0.1:7844", "localhost:7844", "127.0.0.2:7843", "127.0.0.1.evil.example:7843", "[::1]:7843", "user@127.0.0.1:7843"} {
+		t.Run(host, func(t *testing.T) {
+			response := dashboardHTTPRequest(handler, "GET", "/", host, "")
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403", response.Code)
+			}
+		})
+	}
+	for _, host := range []string{"127.0.0.1:7843", "localhost:7843"} {
+		if response := dashboardHTTPRequest(handler, "GET", "/", host, ""); response.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", host, response.Code)
+		}
+	}
+	for _, method := range []string{"HEAD", "POST", "PUT", "DELETE", "OPTIONS"} {
+		response := dashboardHTTPRequest(handler, method, "/data.json", "127.0.0.1:7843", "")
+		if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != "GET" {
+			t.Fatalf("%s status = %d, Allow = %q", method, response.Code, response.Header().Get("Allow"))
+		}
+	}
+	entries, err := os.ReadDir(a.state)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("guard requests changed state: %v, %v", entries, err)
+	}
+}
+
+func TestDashboardServesAssetsWithSecurityHeaders(t *testing.T) {
+	handler := (app{state: t.TempDir()}).dashboardHandler("::1", "49152")
+	for _, tc := range []struct {
+		path, contentType string
+		status            int
+	}{
+		{"/", "text/html; charset=utf-8", 200},
+		{"/app.css", "text/css; charset=utf-8", 200},
+		{"/app.js", "text/javascript; charset=utf-8", 200},
+		{"/missing", "text/plain; charset=utf-8", 404},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			response := dashboardHTTPRequest(handler, "GET", tc.path, "[::1]:49152", "")
+			if response.Code != tc.status || response.Header().Get("Content-Type") != tc.contentType {
+				t.Fatalf("status/type = %d/%q", response.Code, response.Header().Get("Content-Type"))
+			}
+			if response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("X-Content-Type-Options") != "nosniff" || response.Header().Get("Content-Security-Policy") != dashboardCSP {
+				t.Fatalf("security headers = %v", response.Header())
+			}
+			if response.Header().Get("Refresh") != "" {
+				t.Fatalf("unexpected page refresh: %v", response.Header())
+			}
+		})
+	}
+}
+
+func TestDashboardValidatesQueryParameters(t *testing.T) {
+	handler := (app{state: t.TempDir()}).dashboardHandler("127.0.0.1", "7843")
+	for _, query := range []string{"basis=", "basis=nope", "basis=api&basis=api", "days=", "days=0", "days=91", "days=-1", "days=1.5", "days=%2B1", "days=1&days=2", "days=%zz", "days=1;basis=api", "unknown=1", "days=3", "mind=a&mind=b", "mind=%FF", "project=a%2Fb", "project=..", "project=%00", "mind=" + strings.Repeat("x", 256)} {
+		t.Run(query, func(t *testing.T) {
+			response := dashboardHTTPRequest(handler, "GET", "/data.json?"+query, "localhost:7843", "")
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, body = %s", response.Code, response.Body)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		query, basis string
+		days         int
+	}{
+		{"", "api", 14}, {"basis=quota_estimate&days=90", "quota_estimate", 90}, {"days=1", "api", 1},
+	} {
+		filter, err := dashboardQuery(tc.query)
+		if err != nil || filter.Basis != tc.basis || filter.Days != tc.days {
+			t.Fatalf("%q = %q/%d/%v", tc.query, filter.Basis, filter.Days, err)
+		}
+	}
+}
+
+func TestDashboardCachesReadOnlyAndInvalidatesMalformedAppend(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	a := app{state: t.TempDir()}
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	original := []byte("{\"event\":\"started\",\"job\":\"test\",\"agent\":\"alpha\",\"at\":1}\n")
+	if err := os.WriteFile(ledger, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+	etag := first.Header().Get("ETag")
+	if first.Code != http.StatusOK || etag == "" {
+		t.Fatalf("first status = %d, etag = %q, body = %s", first.Code, etag, first.Body)
+	}
+	lock, err := a.lockState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag) }()
+	select {
+	case response := <-done:
+		if response.Code != http.StatusNotModified || response.Body.Len() != 0 || response.Header().Get("ETag") != etag {
+			t.Errorf("cached response = %d/%s/%v", response.Code, response.Body, response.Header())
+		}
+	case <-time.After(time.Second):
+		lock.Close()
+		<-done
+		t.Fatal("cached request waited for state lock")
+	}
+	lock.Close()
+	var requests sync.WaitGroup
+	for range 8 {
+		requests.Go(func() {
+			response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), first.Body.Bytes()) {
+				t.Errorf("concurrent cache response = %d/%s", response.Code, response.Body)
+			}
+		})
+	}
+	requests.Wait()
+	malformed := append(bytes.Clone(original), []byte("{\"event\":\"finished\",\"job\":\"test\",\"at\":2}\n{broken\n")...)
+	if err := os.WriteFile(ledger, malformed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag)
+	var payload dashboardPayload
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || response.Header().Get("ETag") == etag || payload.LedgerRows != 2 || payload.UnreadableLines != 1 {
+		t.Fatalf("malformed append response = %d/%v", response.Code, response.Header())
+	}
+	after, err := os.ReadFile(ledger)
+	if err != nil || !bytes.Equal(after, malformed) {
+		t.Fatalf("dashboard changed malformed ledger: %q, %v", after, err)
+	}
+	entries, err := os.ReadDir(a.state)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "ledger.jsonl" {
+		t.Fatalf("dashboard changed state files: %v, %v", entries, err)
+	}
+}
+
+func TestDashboardSnapshotTracksAllInputsAndCalendarDay(t *testing.T) {
+	testAgentsDir(t)
+	a := app{state: t.TempDir()}
+	price := filepath.Join(t.TempDir(), "prices.json")
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", price)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
+	before, err := a.dashboardSnapshot(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "accounting-shadow.jsonl"), filepath.Join(a.state, "intervals.json"), filepath.Join(a.state, "intervals.pending.json"), price} {
+		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		after, err := a.dashboardSnapshot(now)
+		if err != nil || after == before {
+			t.Fatalf("%s did not invalidate snapshot: %v", path, err)
+		}
+		before = after
+		modified := now.Add(time.Second)
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		after, err = a.dashboardSnapshot(now)
+		if err != nil || after == before {
+			t.Fatalf("%s mtime did not invalidate snapshot: %v", path, err)
+		}
+		before = after
+	}
+	sameDay, err := a.dashboardSnapshot(now.Add(time.Hour))
+	if err != nil || sameDay != before {
+		t.Fatalf("same day changed snapshot: %v", err)
+	}
+	nextDay, err := a.dashboardSnapshot(now.AddDate(0, 0, 1))
+	if err != nil || nextDay == before {
+		t.Fatalf("next day did not invalidate snapshot: %v", err)
+	}
+}
+
+func TestDashboardCacheTracksAgentFilesAndAdmissions(t *testing.T) {
+	agents := testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	writeAgentFile(t, agents, "alpha.md", " ")
+	a := app{state: t.TempDir()}
+	child := admissionFixtureCandidate("dashboard-cache")
+	now := time.Now().Unix()
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"at": now, "event": "started", "job": "alpha-job", "agent": "alpha"},
+		map[string]any{"at": now, "event": "started", "job": "child-job", "agent": child.Lineage.Agent},
+	)
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	etag := ""
+	check := func(alpha, invented int) {
+		t.Helper()
+		response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag)
+		var data dashboardPayload
+		if response.Code != http.StatusOK || response.Header().Get("ETag") == etag || json.Unmarshal(response.Body.Bytes(), &data) != nil {
+			t.Fatalf("changed sources = %d/%s", response.Code, response.Body)
+		}
+		groups := map[string]int{}
+		for _, mind := range data.Minds {
+			groups[mind.Name] = mind.Group
+		}
+		if groups["alpha"] != alpha || groups[child.Lineage.Agent] != invented || len(groups) != 2 {
+			t.Fatalf("groups = %v, want alpha=%d child=%d", groups, alpha, invented)
+		}
+		etag = response.Header().Get("ETag")
+		if cached := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag); cached.Code != http.StatusNotModified {
+			t.Fatalf("unchanged sources = %d/%s", cached.Code, cached.Body)
+		}
+	}
+	check(2, 2)
+	dirInfo, err := os.Stat(agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAgentFile(t, agents, "alpha.md", "Find cache facts.")
+	if err := os.Chtimes(agents, dirInfo.ModTime(), dirInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 2)
+	if err := os.Remove(filepath.Join(agents, "alpha.md")); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 2)
+	dir := filepath.Join(a.state, admissionDir)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, child.Lineage.Child+".json")
+	if err := writeJSON(path, child); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 0)
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 2)
+	if err := writeJSON(path, child); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 0)
+	if err := a.changeAdmission(io.Discard, child.Lineage.Child, false); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 2)
+}
+
+func TestDashboardCachesUnavailableMindSources(t *testing.T) {
+	agents := testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	a := app{state: t.TempDir()}
+	for _, path := range []string{agents, filepath.Join(a.state, admissionDir)} {
+		if err := os.WriteFile(path, []byte("not a directory"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+	var data dashboardPayload
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &data) != nil {
+		t.Fatalf("fallback sources = %d/%s", response.Code, response.Body)
+	}
+	etag := response.Header().Get("ETag")
+	for _, path := range []string{agents, filepath.Join(a.state, admissionDir)} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response = dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag)
+	if response.Code != http.StatusOK || response.Header().Get("ETag") == etag {
+		t.Fatalf("recovered sources = %d/%s", response.Code, response.Body)
+	}
+}
+
+func TestDashboardRendersEmptyStateAndInvalidPricingReadOnly(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "relative-price-card.json")
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprint(missing), func(t *testing.T) {
+			state := t.TempDir()
+			if missing {
+				state = filepath.Join(state, "absent")
+			}
+			handler := (app{state: state}).dashboardHandler("127.0.0.1", "7843")
+			response := dashboardHTTPRequest(handler, "GET", "/data.json?basis=quota_estimate&days=1", "localhost:7843", "")
+			var data dashboardPayload
+			if err := json.Unmarshal(response.Body.Bytes(), &data); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusOK || data.Basis != "quota_estimate" || data.Days != 1 || data.PriceError == "" || data.LedgerRows != 0 {
+				t.Fatalf("empty state response = %d/%s", response.Code, response.Body)
+			}
+			entries, err := os.ReadDir(state)
+			if missing {
+				if !os.IsNotExist(err) {
+					t.Fatalf("dashboard created absent state: %v", err)
+				}
+			} else if err != nil || len(entries) != 0 {
+				t.Fatalf("dashboard wrote empty state: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestDashboardRefusesUnsafeBindAndInvalidCLI(t *testing.T) {
+	for _, addr := range []string{":7843", "0.0.0.0:7843", "[::]:7843", "192.0.2.1:7843", "example.com:7843", "127.0.0.1:http", "127.0.0.1:", "127.0.0.1:-1", "127.0.0.1:65536", "127.0.0.1:+1"} {
+		if _, err := dashboardListenAddr(addr); err == nil {
+			t.Errorf("accepted %q", addr)
+		}
+	}
+	for _, addr := range []string{"127.0.0.1:0", "127.0.0.2:7843", "[::1]:7843", "localhost:0"} {
+		if _, err := dashboardListenAddr(addr); err != nil {
+			t.Errorf("rejected %q: %v", addr, err)
+		}
+	}
+	a := app{state: t.TempDir()}
+	for _, args := range [][]string{{"dashboard", "--addr"}, {"dashboard", "--addr="}, {"dashboard", "--other"}, {"dashboard", "--addr", "0.0.0.0:7843"}} {
+		var out, stderr bytes.Buffer
+		code := a.run(args, strings.NewReader(""), &out, &stderr)
+		want := 2
+		if args[len(args)-1] == "0.0.0.0:7843" {
+			want = 1
+		}
+		if code != want || out.Len() != 0 || stderr.Len() == 0 {
+			t.Fatalf("%v = %d/%q/%q", args, code, &out, &stderr)
+		}
+	}
+	for _, args := range [][]string{nil, {"--addr", "127.0.0.1:0"}, {"--addr=127.0.0.1:0"}} {
+		addr, ok := dashboardArgs(args)
+		if !ok || (len(args) == 0 && addr != dashboardAddr) {
+			t.Fatal(fmt.Sprintf("dashboardArgs(%v) = %q/%t", args, addr, ok))
+		}
+	}
+}
+
+func TestDashboardCachesEachFilteredSelection(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	a := app{state: t.TempDir()}
+	now := time.Now().Unix()
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"at": now, "event": "started", "job": "one", "agent": "alpha", "cwd": "/src/project one"},
+		map[string]any{"at": now, "event": "started", "job": "two", "agent": "beta"},
+	)
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	get := func(query, etag string) *httptest.ResponseRecorder {
+		return dashboardHTTPRequest(handler, "GET", "/data.json?"+query, "localhost:7843", etag)
+	}
+	first := get("mind=alpha&project=project+one&days=1", "")
+	etag := first.Header().Get("ETag")
+	second := get("mind=beta&project=unknown&days=1", etag)
+	var data dashboardPayload
+	if first.Code != 200 || second.Code != 200 || etag == "" || second.Header().Get("ETag") == etag ||
+		json.Unmarshal(second.Body.Bytes(), &data) != nil || data.Mind != "beta" || data.Project != "unknown" || data.Funnel[0].Count != 1 {
+		t.Fatalf("responses = %d / %d, selection = %s", first.Code, second.Code, second.Body)
+	}
+	if cached := get("project=project+one&days=1&mind=alpha", etag); cached.Code != 304 {
+		t.Fatalf("filtered cache = %d", cached.Code)
+	}
+}

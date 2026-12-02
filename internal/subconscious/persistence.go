@@ -182,7 +182,7 @@ func (a app) revive(out io.Writer, name string) error {
 	if err != nil {
 		return err
 	}
-	minds, err := loadAgents(retired, true)
+	minds, err := a.loadMinds(retired, true)
 	if err != nil {
 		return err
 	}

@@ -106,11 +106,15 @@ to `~/.claude/settings.json`:
 | `subconscious log [-n N]` | Show recent jobs and their outcomes |
 | `subconscious research "TEXT"` | Run a sub-mind in the foreground and print its outcome |
 | `subconscious stats` | Runs, notes, cost and verdicts for the last seven days |
+| `subconscious dashboard [--addr HOST:PORT]` | Watch local research activity, spend and utility evidence |
 | `subconscious review` | Judge recent notes against what the main agent did next |
 | `subconscious record [NAME]` | Show the ledger record for one or all sub-minds |
 | `subconscious tune NAME [--apply]` | Rewrite a struggling sub-mind from its record |
 | `subconscious revive NAME` | Bring a retired sub-mind back |
 | `subconscious eval FILE` | Run an eval set against the decision bar |
+| `subconscious utility` | Report recorded spend and comparable decision evidence; [record and replay](docs/inventor-utility.md#record-and-replay-comparable-decisions) |
+| `subconscious inventor` | Inspect, run and explicitly admit optional inventor candidates; [runbook](docs/inventor-utility.md#run-the-inventor) |
+| `subconscious policy` | Run the synthetic offline benchmark or record paired shadow evidence; [runbook](docs/accounting-policy.md) |
 | `subconscious off` / `on` | Stop or resume research |
 
 Every command and setting is in [How it works](docs/how-it-works.md).
@@ -141,7 +145,8 @@ The eval set, its fields and the public benchmarks we considered are in [`evals/
 
 - Sub-minds read your project in a read-only sandbox and send web queries off the machine.
 - A note can carry something false from a web page; it is framed as context, not instruction.
-- Every run uses your Codex plan, and cost grows with the number of sub-minds.
+- Research and judging use your Codex plan. Tuning and the opt-in inventor use Claude. Cost grows
+  with the number of sub-minds and model calls.
 
 
 ## License

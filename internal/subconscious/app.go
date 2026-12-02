@@ -8,21 +8,26 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type app struct {
-	state         string
-	spawn         func(string) (int, error)
-	spawnFollowup func(string) (int, error)
-	tuneCommand   func(model, prompt string) ([]byte, error)
+	meteringErrors  io.Writer
+	state           string
+	spawn           func(string) (int, error)
+	spawnFollowup   func(string) (int, error)
+	spawnInventor   func(string) (int, error)
+	inventorCommand func(model, prompt string, cap float64) (authorResult, error)
+	tuneCommand     func(model, prompt string) ([]byte, error)
 }
 
-const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,off,on} ..."
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,inventor,policy,dashboard,off,on} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
 	args := os.Args[1:]
-	if len(args) > 0 && (args[0] == "eval" || (len(args) == 2 && args[0] == "agents" && args[1] == "init")) {
+	if len(args) > 0 && (args[0] == "eval" ||
+		(len(args) == 2 && ((args[0] == "agents" && args[1] == "init") || (args[0] == "policy" && args[1] == "benchmark")))) {
 		os.Exit((app{}).run(args, os.Stdin, os.Stdout, os.Stderr))
 	}
 	state, err := statePath()
@@ -38,6 +43,7 @@ func Main() {
 }
 
 func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
+	a.meteringErrors = stderr
 	if len(args) > 0 {
 		switch args[0] {
 		case "hook":
@@ -46,10 +52,12 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 			return 0
 		case "worker":
+			a.meteringErrors = nil
 			if len(args) == 2 {
 				return reportError(stderr, a.runWorker(args[1]))
 			}
 		case "followup":
+			a.meteringErrors = nil
 			if len(args) == 2 {
 				return reportError(stderr, a.runFollowup(args[1]))
 			}
@@ -76,8 +84,35 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 				if err != nil {
 					return reportError(stderr, err)
 				}
+				v := selected.version()
+				j.Version = &v
+				attempt := a.beginMetered("manual_research", j.Agent, "", j.Version)
+				at := time.Now()
+				book, _ := readPrices()
 				result := a.research(j, runDir)
+				path := filepath.Join(runDir, "codex.log")
+				bill := codexBill(path, result.Model, lastUsage(path), book, at)
+				a.endMetered(attempt, []pricedCall{bill})
 				return reportError(stderr, printJSON(out, result, " "))
+			}
+		case "dashboard":
+			if addr, ok := dashboardArgs(args[1:]); ok {
+				return reportError(stderr, a.serveDashboard(out, addr))
+			}
+		case "utility":
+			return reportError(stderr, a.utilityCLI(args[1:], out))
+		case "policy":
+			if len(args) == 2 && args[1] == "benchmark" {
+				return reportError(stderr, printJSON(out, policyBenchmark(), "  "))
+			}
+			if len(args) == 3 && args[1] == "pair" {
+				return reportError(stderr, a.recordPolicyPair(args[2], out))
+			}
+		case "inventor":
+			return reportError(stderr, a.inventorCLI(args[1:], out))
+		case "inventor-background":
+			if len(args) == 2 && args[1] == a.state {
+				return reportError(stderr, a.runInventor(io.Discard, true))
 			}
 		case "eval":
 			return runEval(args[1:], out, stderr)
@@ -123,6 +158,10 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  record [NAME]")
 			fmt.Fprintln(out, "  tune NAME [--apply]")
 			fmt.Fprintln(out, "  revive NAME")
+			fmt.Fprintln(out, "  utility {show [BASIS],replay [BASIS],record FILE}")
+			fmt.Fprintln(out, "  policy {benchmark,pair FILE}")
+			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
+			fmt.Fprintln(out, "  inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")
 			return 0
 		}
 	}
@@ -141,7 +180,7 @@ func (a app) researchMind(name string) (agent, error) {
 		return agent{}, err
 	}
 	retired := retiredAgents(mindStatuses(rows))
-	minds, err := loadAgents(retired, name != "")
+	minds, err := a.loadMinds(retired, name != "")
 	if err != nil {
 		return agent{}, err
 	}
