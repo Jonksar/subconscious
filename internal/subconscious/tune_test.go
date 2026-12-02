@@ -108,8 +108,9 @@ func TestTuneDryRunAndApply(t *testing.T) {
 				if info.Mode().Perm() != 0o640 {
 					t.Fatalf("permissions = %v", info.Mode())
 				}
-			} else if len(files) != 0 || workerRead(t, filepath.Join(a.state, "ledger.jsonl")) != before {
-				t.Fatal("dry run mutated state")
+			} else if len(files) != 0 || !strings.HasPrefix(workerRead(t, filepath.Join(a.state, "ledger.jsonl")), before) ||
+				len(hookEvents(t, a.state, "tuned")) != 0 || len(hookEvents(t, a.state, "utility_attempt_finished")) != 1 {
+				t.Fatal("dry run should append spend only")
 			}
 		})
 	}
@@ -336,13 +337,21 @@ func TestTuneCommandIsIsolated(t *testing.T) {
 	bin := filepath.Join(dir, "claude")
 	t.Setenv("PATH", dir)
 	t.Setenv("SUBCONSCIOUS", "on")
-	script := "#!/bin/sh\n[ \"$SUBCONSCIOUS\" = off ] || exit 1\n[ \"$SUBCONSCIOUS_CHILD\" = 1 ] || exit 2\n[ \"$#\" = 8 ] || exit 3\n[ \"$1\" = -p ] && [ \"$2\" = --model ] && [ \"$3\" = chosen ] || exit 4\n[ \"$4\" = --tools ] && [ \"$5\" = \"\" ] || exit 5\n[ \"$6\" = --no-session-persistence ] && [ \"$7\" = --output-format ] && [ \"$8\" = text ] || exit 6\nIFS= read -r prompt\nprintf '%s' \"$prompt\"\n"
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+	script := `#!/bin/sh
+[ "$SUBCONSCIOUS" = off ] && [ "$SUBCONSCIOUS_CHILD" = 1 ] || exit 1
+[ "$1" = -p ] && [ "$2" = --model ] && [ "$3" = claude-fable-5-2 ] || exit 2
+[ "$4" = --tools ] && [ "$5" = "" ] || exit 3
+[ "$6" = --no-session-persistence ] && [ "$7" = --output-format ] && [ "$8" = json ] || exit 4
+IFS= read -r prompt
+[ "$prompt" = evidence ] || exit 5
+printf '%s' '{"type":"result","subtype":"success","result":"evidence","modelUsage":{"claude-fable-5-2":{"inputTokens":1,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"outputTokens":1}}}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	got, err := runTuneClaude("chosen", "evidence\n")
-	if err != nil || string(got) != "evidence" {
-		t.Fatalf("command output %q, err %v", got, err)
+	got, err := runClosedClaude("claude-fable-5-2", "evidence\n", 0, false)
+	if err != nil || got.Text != "evidence" || got.Models[got.Model] == nil {
+		t.Fatalf("command result %+v, err %v", got, err)
 	}
 }
 

@@ -24,10 +24,11 @@ const defaultModel = "gpt-6-luna"
 const answerSchema = `{"type":"object","additionalProperties":false,"required":["useful","note","sources"],"properties":{"useful":{"type":"boolean"},"note":{"type":"string"},"sources":{"type":"array","items":{"type":"string"}}}}`
 
 type job struct {
-	When           string `json:"when,omitempty"`
-	Stimulus       string `json:"stimulus,omitempty"`
-	Word           string `json:"word,omitempty"`
-	Steps          int    `json:"steps,omitempty"`
+	Version        *agentVersion `json:"agent_version,omitempty"`
+	When           string        `json:"when,omitempty"`
+	Stimulus       string        `json:"stimulus,omitempty"`
+	Word           string        `json:"word,omitempty"`
+	Steps          int           `json:"steps,omitempty"`
 	record         string
 	Agent          string  `json:"agent"`
 	Instructions   string  `json:"instructions"`
@@ -400,9 +401,14 @@ func (a app) runWorker(runDir string) error {
 	}
 	var result outcome
 	var usage map[string]json.RawMessage
+	var calls []pricedCall
 	if jobErr == nil {
+		book, _ := readPrices()
+		at := time.Now()
 		result = a.research(j, runDir)
-		usage = lastUsage(filepath.Join(runDir, "codex.log"))
+		path := filepath.Join(runDir, "codex.log")
+		usage = lastUsage(path)
+		calls = []pricedCall{codexBill(path, result.Model, usage, book, at)}
 	} else {
 		result = outcome{Model: researchModel(), Exit: "error: " + jobErr.Error(), Woke: true, Sources: []string{}}
 	}
@@ -421,6 +427,7 @@ func (a app) runWorker(runDir string) error {
 	row := map[string]any{
 		"event": "finished", "job": j.ID, "session": j.Session, "agent": j.Agent, "model": result.Model, "exit": result.Exit,
 		"woke": result.Woke, "useful": result.Useful, "note": result.Note, "sources": result.Sources, "seconds": result.Seconds,
+		"agent_version": j.Version, "priced_calls": calls,
 	}
 	for _, key := range []string{"input_tokens", "cached_input_tokens", "output_tokens"} {
 		var tokens *int64

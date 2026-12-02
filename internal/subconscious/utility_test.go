@@ -1,0 +1,169 @@
+package subconscious
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPriceSeparatesCacheAndLeavesUnknownUnpriced(t *testing.T) {
+	card := priceRate{Model: "example", Version: "v1", Effective: "2026-01-01", Basis: "api", Input: 2, CacheRead: 1, CacheWrite: 3, Output: 4}
+	tokens := tokenUsage{Input: 100, CacheRead: 50, CacheWrite: 20, Output: 30}
+	bill := priceCall(card.Model, &tokens, &card)
+	if bill.USD == nil || math.Abs(*bill.USD-0.00043) > 1e-12 {
+		t.Fatalf("bill = %#v", bill)
+	}
+	if priceCall(card.Model, nil, &card).USD != nil || priceCall("other", &tokens, &card).USD != nil {
+		t.Fatal("missing usage or exact model price was priced")
+	}
+}
+
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-10 }
+
+func TestUtilityAttributionAndCoverage(t *testing.T) {
+	good := agentVersion{Agent: "good", ID: "version-good", Child: "child-good", Run: "run"}
+	bad := agentVersion{Agent: "bad", ID: "version-bad", Child: "child-bad", Run: "run"}
+	usd := func(amount float64) []pricedCall {
+		return []pricedCall{{USD: &amount, Rate: &priceRate{Basis: "api"}}}
+	}
+	a, b := fixtureEvidence(good.ID, "good"), fixtureEvidence(bad.ID, "bad")
+	a.Paired = &pairedCosts{usdPtr(1), usdPtr(.20)}
+	a.Jobs = []string{"good-job"}
+	b.Paired = nil
+	b.Estimated = &avoidedCosts{usdPtr(.20), usdPtr(0), usdPtr(.10), usdPtr(.15)}
+	b.Jobs = []string{"bad-job"}
+	duplicate := a
+	duplicate.Decision = "duplicate"
+	duplicate.Control = "alternate-control"
+	rows := []ledgerRow{
+		{Event: "inventor_published", Cohort: "cache", Version: &good},
+		{Event: "inventor_published", Cohort: "cache", Version: &bad},
+		{Event: "inventor_call_started", Attempt: "run/writing", Reserve: .10, Cohort: "cache"},
+		{Event: "inventor_call_finished", Attempt: "run/writing", Calls: usd(.10), Cohort: "cache"},
+		{Event: "started", Job: "good-job", Session: a.Session, Version: &good},
+		{Event: "finished", Job: "good-job", Version: &good, Calls: usd(.07)},
+		{Event: "utility_attempt_started", Attempt: "judge", Job: "good-job", Version: &good},
+		{Event: "utility_attempt_finished", Attempt: "judge", Job: "good-job", Version: &good, Calls: usd(.03)},
+		{Event: "started", Job: "bad-job", Session: b.Session, Version: &bad},
+		{Event: "finished", Job: "bad-job", Version: &bad, Calls: usd(.15)},
+		{Event: "retired", Agent: "bad"},
+		{Event: "utility_decision", Decision: &a},
+		{Event: "utility_decision", Decision: &duplicate},
+		{Event: "utility_decision", Decision: &b},
+	}
+	report := measureUtility(rows, "api")
+	if len(report.Decisions) != 2 || !near(*report.Versions[good.ID].Net, .70) ||
+		!near(*report.Versions[bad.ID].Net, -.20) || !near(*report.Inventor.Net, .40) ||
+		!near(*report.Population.Net, .40) || !near(report.Cohorts["cache"].EstimatedHarm, .15) {
+		t.Fatalf("wrong attribution: %+v, decisions=%+v", report, report.Decisions)
+	}
+	rows = append(rows, ledgerRow{Event: "started", Job: "other-wake", Version: &bad}, ledgerRow{Event: "finished", Job: "other-wake", Version: &bad})
+	report = measureUtility(rows, "api")
+	if report.Inventor.Net != nil || report.Versions[bad.ID].UnknownCalls != 1 || !near(report.Inventor.KnownNet, .40) {
+		t.Fatalf("missing usage disappeared: %+v", report.Inventor)
+	}
+}
+
+func TestUptakeAndReducedCorrectnessDoNotEarnCredit(t *testing.T) {
+	v := agentVersion{Agent: "ordinary", ID: "version-ordinary"}
+	e := fixtureEvidence(v.ID, "reduced-correctness")
+	e.OutcomeCandidate = "failed"
+	rows := []ledgerRow{
+		{Event: "started", Job: "job", Version: &v},
+		{Event: "finished", Job: "job", Version: &v, Calls: []pricedCall{{USD: usdPtr(.1), Rate: &priceRate{Basis: "api"}}}},
+		{Event: "reviewed", Job: "job", Version: &v, Verdict: "used"},
+		{Event: "utility_decision", Decision: &e},
+	}
+	report := measureUtility(rows, "api")
+	if report.Population.KnownNet != -.1 || report.Population.Net != nil || report.Population.UnknownQuality != 1 || report.Population.Paired != 0 {
+		t.Fatalf("unverified correctness received credit: %+v", report.Population)
+	}
+}
+
+func TestCodexCostRequiresReportedModelAndDisjointUsage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "codex.log")
+	const entry = `{"type":"turn.completed","usage":{"input_tokens":210,"cached_input_tokens":50,"output_tokens":10,"reasoning_output_tokens":8}}`
+	file := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	card := priceRate{Model: "requested", Version: "v1", Effective: "2025-01-01", Basis: "quota_estimate", Input: 2, CacheRead: 1, Output: 4}
+	book := priceBook{Schema: 1, Rates: []priceRate{card}}
+	file(entry)
+	if bill := codexBill(path, "requested", lastUsage(path), book, time.Now()); bill.USD != nil || bill.Usage.Input != 160 {
+		t.Fatalf("requested model treated as observed: %+v", bill)
+	}
+	file(strings.Replace(entry, `"usage":`, `"model":"requested","usage":`, 1))
+	bill := codexBill(path, "requested", lastUsage(path), book, time.Now())
+	if bill.USD == nil || !near(*bill.USD, .00041) || bill.Rate.Basis != "quota_estimate" {
+		t.Fatalf("wrong quota estimate or double-counted reasoning: %+v", bill)
+	}
+	file("OpenAI Codex v1\nmodel: requested\n--------\n" + strings.Repeat("x", 256*1024) + "\n" +
+		strings.Replace(entry, `"usage":`, `"model":"other","usage":`, 1))
+	bill = codexBill(path, "requested", lastUsage(path), book, time.Now())
+	if bill.USD != nil || bill.Rate != nil || bill.Model != "" {
+		t.Errorf("incomplete model scan was priced: %+v", bill)
+	}
+	if bill.Usage == nil || *bill.Usage != (tokenUsage{Input: 160, CacheRead: 50, Output: 10}) {
+		t.Errorf("incomplete model scan lost parsed usage: %+v", bill)
+	}
+}
+
+func TestPairedTotalsDoNotChargeIncludedIncumbentSpendTwice(t *testing.T) {
+	incumbent := agentVersion{Agent: "incumbent", ID: "version-incumbent"}
+	candidate := agentVersion{Agent: "child", ID: "version-child", Child: "child", Run: "run"}
+	e := fixtureEvidence(candidate.ID, "matched")
+	e.Jobs = []string{"candidate-job"}
+	e.IncludedJobs = []string{"incumbent-job"}
+	bill := func(amount float64) []pricedCall { return []pricedCall{{USD: &amount, Rate: &priceRate{Basis: "api"}}} }
+	rows := []ledgerRow{
+		{Event: "inventor_published", Cohort: "cache", Version: &candidate},
+		{Event: "started", Job: "candidate-job", Session: e.Session, Version: &candidate},
+		{Event: "finished", Job: "candidate-job", Version: &candidate, Calls: bill(.05)},
+		{Event: "started", Job: "incumbent-job", Session: e.Session, Version: &incumbent},
+		{Event: "finished", Job: "incumbent-job", Version: &incumbent, Calls: bill(.10)},
+		{Event: "utility_decision", Decision: &e},
+	}
+	for _, state := range []string{"known", "unfinished", "missing-usage"} {
+		t.Run(state, func(t *testing.T) {
+			current := append([]ledgerRow(nil), rows...)
+			switch state {
+			case "unfinished":
+				current = append(current[:4], current[5:]...)
+			case "missing-usage":
+				current[4].Calls = nil
+			}
+			report := measureUtility(current, "api")
+			if len(report.Decisions) != 1 {
+				t.Fatalf("decisions = %+v", report.Decisions)
+			}
+			for _, result := range []struct {
+				name string
+				net  *float64
+			}{
+				{"decision", report.Decisions[0].Net},
+				{"candidate", report.Versions[candidate.ID].Net},
+				{"inventor", report.Inventor.Net},
+				{"cohort", report.Cohorts[e.Cohort].Net},
+				{"population", report.Population.Net},
+			} {
+				if state == "known" {
+					if result.net == nil || !near(*result.net, .45) {
+						t.Errorf("%s net = %v, want 0.45", result.name, result.net)
+					}
+				} else if result.net != nil {
+					t.Errorf("%s net = %g, want unknown", result.name, *result.net)
+				}
+			}
+			if state == "known" && (!near(report.Population.PricedUSD, .15) || !near(report.Population.IncludedUSD, .10)) {
+				t.Fatalf("included spend double counted: %+v", report.Population)
+			}
+		})
+	}
+}

@@ -107,12 +107,16 @@ func readJSONOptional(path string, value any) error {
 	return err
 }
 
-func appendJSON(path string, value any) error {
+func appendJSON(path string, value any, durable bool) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
 	if err != nil {
 		return err
 	}
-	return errors.Join(encodeJSON(file, value), file.Close())
+	err = encodeJSON(file, value)
+	if err == nil && durable {
+		err = file.Sync()
+	}
+	return errors.Join(err, file.Close())
 }
 
 func (a app) ledger(record map[string]any) error {
@@ -122,7 +126,9 @@ func (a app) ledger(record map[string]any) error {
 	if _, ok := record["at"]; !ok {
 		record["at"] = roundSeconds(nowSeconds())
 	}
-	return appendJSON(filepath.Join(a.state, "ledger.jsonl"), record)
+	event, _ := record["event"].(string)
+	durable := event == "inventor_call_started" || event == "inventor_call_finished" || event == "inventor_published"
+	return appendJSON(filepath.Join(a.state, "ledger.jsonl"), record, durable)
 }
 
 // Lock the state directory across cap checks, PID publication and note claims.
@@ -216,6 +222,20 @@ func (a app) liveLocks() map[string]bool {
 }
 
 type ledgerRow struct {
+	BillingBasis string             `json:"billing_basis"`
+	Stage        string             `json:"stage"`
+	Version      *agentVersion      `json:"agent_version"`
+	Decision     *decisionEvidence  `json:"decision"`
+	Candidate    *inventorCandidate `json:"candidate"`
+	Trial        *inventorTrial     `json:"trial"`
+	Attempt      string             `json:"attempt_id"`
+	Calls        []pricedCall       `json:"priced_calls"`
+	Reserve      float64            `json:"reserved_usd"`
+	Cohort       string             `json:"cohort"`
+	Scope        string             `json:"scope"`
+	Cursor       int                `json:"cursor"`
+	Phase        string             `json:"phase"`
+
 	Cwd          string          `json:"cwd"`
 	When         string          `json:"when"`
 	Stimulus     string          `json:"stimulus"`
@@ -245,7 +265,10 @@ type ledgerRow struct {
 	CachedTokens int64           `json:"cached_input_tokens"`
 }
 
-func (a app) readLedger() ([]ledgerRow, error) {
+func (a app) readLedger() ([]ledgerRow, error)       { return a.ledgerRows(false) }
+func (a app) readLedgerStrict() ([]ledgerRow, error) { return a.ledgerRows(true) }
+
+func (a app) ledgerRows(strict bool) ([]ledgerRow, error) {
 	data, err := os.ReadFile(filepath.Join(a.state, "ledger.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -254,12 +277,21 @@ func (a app) readLedger() ([]ledgerRow, error) {
 		return nil, err
 	}
 	var rows []ledgerRow
+	i := 0
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
-		var row ledgerRow
-		if json.Unmarshal(line, &row) == nil && row.Event != "" {
-			row.Agent = agentName(row.Agent)
-			rows = append(rows, row)
+		i++
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
 		}
+		var row ledgerRow
+		if json.Unmarshal(line, &row) != nil || row.Event == "" {
+			if strict {
+				return nil, fmt.Errorf("ledger.jsonl has an unreadable event on line %d", i)
+			}
+			continue
+		}
+		row.Agent = agentName(row.Agent)
+		rows = append(rows, row)
 	}
 	return rows, nil
 }

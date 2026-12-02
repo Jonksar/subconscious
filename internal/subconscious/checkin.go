@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -20,7 +21,7 @@ func (a app) showStats(out io.Writer) error {
 		return err
 	}
 	statuses := mindStatuses(rows)
-	minds, err := loadAgents(retiredAgents(statuses), true)
+	minds, err := a.loadMinds(retiredAgents(statuses), true)
 	if err != nil {
 		return err
 	}
@@ -209,8 +210,11 @@ func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
 	if err != nil || (messages < 3 && nowSeconds()-delivered.At < noteTTL.Seconds()) {
 		return false, nil
 	}
-	answer, err := judgeNote(start, note, excerpt)
+	answer, err := a.judgeNote(start, note, excerpt)
 	if err != nil {
+		if _, ok := err.(usageLedgerError); ok {
+			return false, err
+		}
 		fmt.Fprintln(out, delivered.Job, "failed")
 		return true, nil
 	}
@@ -296,7 +300,7 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 	}
 	row := map[string]any{"event": "reviewed", "job": start.Job, "agent": agent, "by": by,
 		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence,
-		"retirement_check": true}
+		"retirement_check": true, "agent_version": start.Version}
 	wider := answer.Verdict == "ignored" && answer.Cause != "late"
 	if start.Stimulus == "turns" && (wider || answer.Verdict == "used") {
 		err = a.ledgerInterval(row, agent, start.Job, wider)
@@ -389,7 +393,7 @@ type verdict struct {
 	Reason   string `json:"reason"`
 }
 
-func judgeNote(start ledgerRow, note, excerpt string) (verdict, error) {
+func (a app) judgeNote(start ledgerRow, note, excerpt string) (verdict, error) {
 	dir, err := os.MkdirTemp("", "subconscious-review-")
 	if err != nil {
 		return verdict{}, err
@@ -407,7 +411,17 @@ func judgeNote(start ledgerRow, note, excerpt string) (verdict, error) {
 	}
 	task := strings.NewReplacer("{when}", when, "{stimulus}", stimulus, "{prompt}", cut(start.Prompt, 6000),
 		"{note}", note, "{excerpt}", excerpt).Replace(judgeTemplate)
+	attempt, err := a.beginMetered("judge", start.Agent, start.Job, start.Version)
+	if err != nil {
+		return verdict{}, usageLedgerError{err}
+	}
+	at, model := time.Now(), researchModel()
+	book, _ := readPrices()
 	data, err := runCodex(dir, task, judgeSchema, false, "")
+	path := filepath.Join(dir, "codex.log")
+	if saveErr := a.endMetered(attempt, []pricedCall{codexBill(path, model, lastUsage(path), book, at)}); saveErr != nil {
+		return verdict{}, usageLedgerError{saveErr}
+	}
 	if err != nil {
 		return verdict{}, err
 	}

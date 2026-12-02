@@ -166,7 +166,7 @@ func (a app) showRecord(out io.Writer, name string) error {
 	if name != "" {
 		return printRecord(out, rows, name, learned.current(name, starting), starting, statuses[name])
 	}
-	agents, err := loadAgents(retiredAgents(statuses), true)
+	agents, err := a.loadMinds(retiredAgents(statuses), true)
 	if err != nil {
 		return err
 	}
