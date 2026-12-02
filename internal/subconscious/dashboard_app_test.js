@@ -143,13 +143,18 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   $("basis").events.change();
   await succeed(requests.at(-1), false, 0, {
     spend: metered, used: 1,
+    spend_per_used: [{ name: "research", used: 1, spend: metered }],
     trend: [...days(metered), { day: "2026-12-04", runs: 1, used: 0, spend: unmetered }],
   });
   assert.equal(spendSVG.hidden, false);
   assert.equal(readout.textContent, "Hover or focus a mark for exact values.");
-  assert.match($("total-spend").textContent, /130 tokens · metered runs only/);
-  assert.match($("per-used").textContent, /130 tokens · metered runs only/);
+  assert.equal($("total-spend").textContent, "130 tokens");
+  assert.equal($("per-used").textContent, "130 tokens");
+  assert.equal($("total-spend-detail").textContent, "Metered runs only · 20 cached · 100 fresh input · 10 output");
   assert.equal($("per-used-detail").textContent, "Metered runs only ÷ notes judged used");
+  assert.equal($("total-spend-spark-table").querySelector("tbody").firstChild.children[1].textContent, "130 tokens");
+  assert.equal($("spend_per_used-table").querySelector("tbody").firstChild.children[3].textContent, "130 tokens");
+  assert.ok($("spend_per_used-plot").querySelector("svg").children.some((el) => el.textContent === "130 tokens per used note · 1 used"));
   assert.equal(spendRows()[0].children[4].textContent, "130");
   assert.equal(spendRows()[3].children[4].textContent, "—");
   assert.equal($("spend-table").querySelector("thead").firstChild.children[4].textContent, "Metered total");

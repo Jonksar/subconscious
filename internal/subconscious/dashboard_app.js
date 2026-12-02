@@ -15,7 +15,7 @@
   const percent = (value) => (value == null ? "No settled notes" : round1.format(value) + "%");
   // Token counts stand in for cost while no price card prices the runs.
   const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
-  const tokens = (value) => (value == null ? "No usage" : compact.format(value) + " tokens · metered runs only");
+  const tokens = (value) => (value == null ? "No usage" : compact.format(value) + " tokens");
   const hasPrice = (spend) => spend.priced_usd != null;
   const hasTokens = (spend) => spend.tokens && spend.tokens.metered_runs > 0;
   const tokenTotal = (spend) => spend.tokens.uncached_input + spend.tokens.cache_read + spend.tokens.output;
@@ -219,7 +219,7 @@
       priced
         ? unpriced(spend)
         : hasTokens(spend)
-          ? compact.format(spend.tokens.cache_read) +
+          ? "Metered runs only · " + compact.format(spend.tokens.cache_read) +
             " cached · " +
             compact.format(spend.tokens.uncached_input) +
             " fresh input · " +
