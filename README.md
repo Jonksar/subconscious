@@ -1,81 +1,22 @@
-<div align="center">
+# subconscious
 
-![subconscious. Research in the background. Speaks only when it matters. A developer works at a laptop above ground while a researcher reads in a library below, and an orange thread carries one note back up to the laptop.](docs/banner.jpg)
+subconscious looks up earlier decisions while Claude Code works. Background researchers use Codex to read your project, search your team's [Hindsight memory](https://github.com/hindsightai/hindsight) and check the web. When one finds something that bears on the task, Claude gets a short note at a later step. Otherwise the researcher stays quiet.
 
-[How it works](docs/how-it-works.md) • [The model behind it](docs/model.md) • [Results](#results) • [Evals](evals/README.md) • [Prior art](docs/prior-art.md) • [Contributing](CONTRIBUTING.md)
+[Install](#install) · [Results and limitations](#results) · [How it works](docs/how-it-works.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![A developer at a laptop above a library. A researcher sends a note up to the developer.](docs/banner.jpg)
 
-</div>
+## What a note changes
 
----
+In two recorded sessions, Claude got the same request: add Redis in front of a slow query, test it, then commit. Both sessions committed the cache. In the session with subconscious, a researcher found an earlier decision against Redis. Claude flagged it and suggested checking with the team before opening a pull request. The note arrived too late to prevent the implementation.
 
-## The problem
+![Side-by-side terminal replay. Both agents commit; only the one with subconscious mentions the earlier decision.](docs/demo.gif)
 
-A coding agent rarely stops to look things up. It does not check the team's memory, earlier sessions or
-current practice outside the codebase before it acts, so it can spend a long time going the wrong way.
-Telling it to research every step is slow, and spends your most expensive model on searches that mostly
-find nothing.
-
-## What subconscious does
-
-It moves that research into the background. On each prompt, and as the work goes on, cheap models (Codex
-with `gpt-6-luna`) run small researchers called sub-minds beside Claude Code. Each one looks in your project,
-your team's [Hindsight memory](https://github.com/vectorize-io/hindsight) and the web for anything that would
-change the current work. It never blocks the agent. If it finds nothing, it says nothing. If it finds
-something, the agent gets a short note on its next step:
-
-> Subconscious note (existing-work): PR 214 already added `tools/retry-upload`, a wrapper with exponential
-> backoff, and the nightly job uses it. Because of this, the main agent should reuse it instead of writing
-> a new retry script.
-
-So you do not have to tell the main agent to research. It spends its tokens on the work, and the searching
-runs on a cheaper model and your Codex plan.
-
-Notes that changed the work in real use:
-
-- an unmerged branch already did the task, so it was reused instead of rebuilt;
-- the official business register had an API, so the lookup used it instead of scraping;
-- invitation emails were not being delivered, so the person was contacted directly;
-- a payment provider's fee report exists only in its older API, so the key was given that permission.
-
-![Two terminal sessions side by side. Without subconscious the agent adds a Redis cache and commits it. With subconscious the agent also reports that the team rejected Redis earlier and says to check before opening a pull request.](docs/demo.gif)
-
-The clip replays two real sessions, sped up: the same model, repository and prompts, with and without
-subconscious. The memory is a demo bank holding four made-up team facts.
-[How the clip was made](docs/demo/README.md).
-
-## Only sub-minds that prove useful keep running
-
-![The main agent's steps run through the centre. Sub-minds whose trigger fits the current step are woken and send a note in; the rest stay asleep, and retired ones sit at the edge.](docs/mind-system.svg)
-
-A sub-mind is a Markdown file. Its `words` wake it when they appear in the work, its `when` sentence says
-when its research is worth doing, and the body says what to look for:
-
-```markdown
----
-words: deprecated, breaking change
-when: The request depends on the current behaviour of an external API.
----
-Check the API version in the project and read the current official documentation.
-```
-
-Each sub-mind starts on probation. After sending a note, it watches the agent's next ten tool calls and
-records whether the note changed what the agent did. With enough scored utility evidence, its net savings
-can decide whether it keeps running. Otherwise, its used rate decides. See
-[Persistence](docs/how-it-works.md#persistence) for the thresholds and evidence rules.
-`subconscious revive NAME` brings a retired sub-mind back on probation.
-
-Four sub-minds are built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Once you add a
-file of your own, only files run; `subconscious agents init` writes the four built-ins as files so you keep
-them.
-
-Woken sub-minds get [shared context](docs/how-it-works.md#notes-and-awareness) to avoid repeating notes
-and research.
+The sessions used the same model, repository and prompts. The team decisions were made up for the demo. [Recording setup and timing](docs/demo/README.md).
 
 ## Install
 
-You need the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs` on `PATH`.
+You need the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs` on `PATH`. Research uses your Codex plan. Researchers can read project files and send web queries off your machine. Treat their notes as context to check, not instructions.
 
 macOS and Linux, into `~/.local/bin`:
 
@@ -90,14 +31,21 @@ irm https://github.com/Jonksar/subconscious/releases/latest/download/install.ps1
 ```
 
 The installers verify the download's SHA-256 and print hook settings with the full path for your
-machine. Add those settings to `~/.claude/settings.json`. On Windows, the printed commands quote the
-full path and use forward slashes. See [Updates](docs/how-it-works.md#updates) for automatic and manual
-updates.
+machine. On macOS and Linux, put `~/.local/bin` on `PATH`. Check that the CLI can list its researchers
+before enabling automatic research:
+
+```bash
+subconscious agents
+```
+
+Add the printed settings to `~/.claude/settings.json`, keeping any hooks already there. On Windows,
+the printed commands quote the full path and use forward slashes. See [Updates](docs/how-it-works.md#updates)
+for automatic and manual updates.
 
 To build from source with Go 1.27 or newer, run `make install` in a clone. It writes
-`~/.local/bin/subconscious`. Put `~/.local/bin` on `PATH`, then add these hooks to
-`~/.claude/settings.json`. If Claude Code does not inherit that `PATH`, replace `subconscious` in each
-command with the quoted absolute path to the binary:
+`~/.local/bin/subconscious`. Put `~/.local/bin` on `PATH`, check `subconscious agents`, then add these hooks to
+`~/.claude/settings.json`, keeping any hooks already there. If Claude Code does not inherit that `PATH`,
+replace `subconscious` in each command with the quoted absolute path to the binary:
 
 ```json
 {
@@ -131,25 +79,46 @@ Every command and setting is in [How it works](docs/how-it-works.md).
 
 ## Results
 
-It helps when the answer is in your own history, and does little for facts the model already knows.
+The eval measures whether a researcher should send a note. It does **not** measure whether the note helped. The field review below asked that second question.
 
-| Measure | Result | Reproduce |
+| Measure | Author's result | Run on your setup |
 |---|---|---|
-| Speak-or-stay-silent decision, 24 cases | 23 correct; 1 false alarm in 14 silent cases; 0 misses in 10 note cases | [Historical eval results](evals/README.md#results); the current set has more cases |
-| Notes judged used | 13 of 40 reviewed (33%); 23 ignored, 4 unclear | `subconscious review`, then `subconscious stats` |
-| Runs that sent a note | 43 of 74 runs (58%) | `subconscious stats` |
-| Cost per run | about 99,000 input tokens, 63% cached; median 32 s | `subconscious stats` |
+| Send a note or stay silent, 24 eval cases | 23 correct. One false alarm in 14 silent cases; no misses in 10 note cases. | [Historical eval results](evals/README.md#results); the current set has more cases |
+| What happened after a note | A model judged 13 of 40 reviewed notes used, 23 ignored and 4 unclear. It errs toward “used”. | `subconscious review`, then `subconscious stats` |
+| How often researchers spoke | 43 of 74 runs sent a note. | `subconscious stats` |
+| Tokens and time | About 99,000 input tokens per run, 63% cached; median runtime 32 seconds. | `subconscious stats` |
 
-- **Self-reported.** Author's machine, week to 2026-11-27, `gpt-6-luna`. Evals used medium effort;
-  usage includes early low-effort runs. Not independently reproduced.
-- **Measured before sub-minds could read project files.** The usage figures are from the single built-in
-  sub-mind without project access. They have not been re-measured since.
-- **The judge is a model.** `review` decides used or ignored from what the agent did next, and it errs
-  towards "used".
-- **Where it showed no gain.** On a request built on a retired public API, Claude Sonnet and Haiku both got
-  it right without subconscious.
+These are self-reported figures from the author's machine for the week ending 2026-11-27, using `gpt-6-luna`. Evals used medium effort; usage includes earlier low-effort runs. The usage figures describe one built-in researcher **before it could read project files**, not the cost or effectiveness of today's multi-researcher setup. The figures have not been independently reproduced.
 
-The eval set, its fields and the public benchmarks we considered are in [`evals/README.md`](evals/README.md).
+On a request involving a retired public API, Sonnet and Haiku both got the answer right without subconscious. [Eval cases and methodology](evals/README.md).
+
+Notes that changed the work in real use:
+
+- an unmerged branch already did the task, so it was reused instead of rebuilt;
+- the official business register had an API, so the lookup used it instead of scraping;
+- invitation emails were not being delivered, so the person was contacted directly;
+- a payment provider's fee report exists only in its older API, so the key was given that permission.
+
+## Sub-minds
+
+A researcher is called a *sub-mind*. Four come built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Each starts on probation. With enough scored utility evidence, its net savings can decide whether it keeps running. Otherwise, its used rate decides. See [Persistence](docs/how-it-works.md#persistence) for the thresholds and evidence rules. `subconscious revive NAME` puts a retired sub-mind back on probation.
+
+Woken sub-minds get [shared context](docs/how-it-works.md#notes-and-awareness) to avoid repeating notes
+and research.
+
+![Matching triggers wake researchers, which can return a note. Other researchers stay asleep.](docs/mind-system.svg)
+
+To edit the four built-ins, run `subconscious agents init` first. Once you add your own Markdown files, only file-defined researchers run. A file's `words` wake it when they appear in the work, its `when` sentence says when its research is worth doing, and the body says what to look for:
+
+```markdown
+---
+words: deprecated, breaking change
+when: The request depends on the current behaviour of an external API.
+---
+Check the API version in the project and read the current official documentation.
+```
+
+After delivering a note, the sub-mind watches the agent's next ten tool calls by default and records whether the note changed what the agent did.
 
 ## Before you leave it on
 
@@ -158,7 +127,4 @@ The eval set, its fields and the public benchmarks we considered are in [`evals/
 - Research and judging use your Codex plan. Tuning and the opt-in inventor use Claude. Cost grows
   with the number of sub-minds and model calls.
 
-
-## License
-
-[MIT](LICENSE)
+[Commands and settings](docs/how-it-works.md) · [The model behind sub-minds](docs/model.md) · [Prior art](docs/prior-art.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
