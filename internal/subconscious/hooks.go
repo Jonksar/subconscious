@@ -142,9 +142,7 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	}
 	enabled := stateErr == nil && !a.disabled() && !gateWorktree(event)
 	tool := via == "tool"
-	if !tool {
-		clear(state.Turns)
-	}
+
 	// Schedule existing follow-ups before delivering any new notes on this call.
 	pending, queueErr := a.readFollowups(session)
 	var queue *[]followup
@@ -306,9 +304,8 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 				observation.Job = id
 			}
 			liveSnapshot[name] = true
-			if wake == "turns" {
-				state.Turns[mind.Name] = 0
-			}
+			// Any started research resets this sub-mind's counter; nothing else does.
+			state.Turns[mind.Name] = 0
 			if word != "" {
 				state.Words[mind.Name+"/"+word] = true
 			}
