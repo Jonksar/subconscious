@@ -15,7 +15,7 @@
   const percent = (value) => (value == null ? "No settled notes" : round1.format(value) + "%");
   // Token counts stand in for cost while no price card prices the runs.
   const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
-  const tokens = (value) => (value == null ? "No usage" : compact.format(value) + " tokens");
+  const tokens = (value) => (value == null ? "No usage" : compact.format(value) + " tokens · metered runs only");
   const hasPrice = (spend) => spend.priced_usd != null;
   const hasTokens = (spend) => spend.tokens && spend.tokens.metered_runs > 0;
   const tokenTotal = (spend) => spend.tokens.uncached_input + spend.tokens.cache_read + spend.tokens.output;
@@ -225,13 +225,13 @@
             " fresh input · " +
             compact.format(spend.tokens.output) +
             " output"
-          : "No runs in this range",
+          : spend.unpriced_runs ? "Runs without usage data" : "No runs in this range",
     );
     write("total-used", number(data.used));
     write("per-used-label", priced ? "Spend per used note" : "Tokens per used note");
     write("per-used", data.used ? costPerUsed(spend) : "No used notes yet");
     $("per-used").classList.toggle("words", !data.used);
-    write("per-used-detail", priced ? unpriced(spend) : data.used ? "All runs in range ÷ notes judged used" : "");
+    write("per-used-detail", priced ? unpriced(spend) : data.used ? "Metered runs only ÷ notes judged used" : "");
     const measured = utility.scored > 0;
     write("net", measured ? netLabel(utility) : "Not measured yet · " + number(utility.paired) + " paired decisions");
     $("net").classList.toggle("words", !measured || utility.net_usd == null);
@@ -427,7 +427,6 @@
     }
     card.h.textContent = title;
     card.svg.setAttribute("aria-label", title);
-    const previous = card.readout.textContent;
     card.head.replaceChildren(...headings.map((label) => node("th", label)));
     rowsForChart(card.body, values, headings.length);
     card.takeaway.textContent = (data.takeaways || {})[id] || "";
@@ -446,7 +445,7 @@
     card.width = Math.max(280, Math.round(card.svg.clientWidth || card.section.clientWidth - 30 || 600));
     card.height = 240;
     card.svg.setAttribute("viewBox", "0 0 " + card.width + " " + card.height);
-    card.readout.textContent = previous;
+    card.readout.textContent = "Hover or focus a mark for exact values.";
     return card;
   }
   function rowsForChart(body, values, columns) {
@@ -844,11 +843,11 @@
     const card = chart(
       "spend",
       "Daily tokens spent on research",
-      ["Day", ...tokenParts.map((part) => part[1]), "Total", "Metered runs"],
+      ["Day", ...tokenParts.map((part) => part[1]), "Metered total", "Metered runs"],
       days.map((day) => [
         day.day,
-        ...tokenParts.map(([key]) => number(day.spend.tokens[key])),
-        number(tokenTotal(day.spend)),
+        ...tokenParts.map(([key]) => hasTokens(day.spend) ? number(day.spend.tokens[key]) : "—"),
+        hasTokens(day.spend) ? number(tokenTotal(day.spend)) : "—",
         number(day.spend.tokens.metered_runs),
       ]),
       days.filter((day) => hasTokens(day.spend)).length,
@@ -875,7 +874,7 @@
           width,
           height,
           color,
-          day.day + " · " + number(day.spend.tokens[key]) + " " + label.toLowerCase() + " tokens · " + number(total) + " total",
+          day.day + " · " + number(day.spend.tokens[key]) + " " + label.toLowerCase() + " tokens · " + number(total) + " metered total",
           day.day + "tokens" + key,
           true,
         );
@@ -908,7 +907,7 @@
           item.used ? unitFormat(perUsed(item)) : "No used notes",
         ]),
         items.filter((item) => item.used && perUsed(item) != null).length,
-        "No used notes in this slice yet.",
+        usd ? "No used notes in this slice yet." : "No token usage for used notes in this slice.",
       );
     // Cheapest first: the sub-mind that turns the least cost into a used note leads.
     const ranked = [...items].sort((a, b) => {
@@ -918,6 +917,7 @@
     });
     horizontal(card, ranked, Math.max(usd ? 0.0001 : 1, ...ranked.map((item) => (item.used ? perUsed(item) || 0 : 0))), (item, p) => {
       const value = item.used ? perUsed(item) : null;
+      const missing = item.used ? (usd ? "Unpriced" : "No usage data") : "No used notes";
       const desc =
         item.name +
         " · " +
@@ -925,14 +925,14 @@
         " used · " +
         total(item) +
         " in total · " +
-        (value != null ? unitFormat(value) + " per used note" : "No used notes");
+        (value != null ? unitFormat(value) + " per used note" : missing);
       if (value != null) bar(card, p.x, p.y, (value / p.max) * p.width, 20, 0, desc, "per-used-" + item.name);
       text(
         card,
         p.x,
         p.y + 34,
         value == null
-          ? "No used notes · " + total(item) + " spent"
+          ? missing + " · " + total(item) + " spent"
           : unitFormat(value) + " per used note · " + number(item.used) + " used",
       );
     });
@@ -1398,7 +1398,7 @@
     card.legend.append(forms);
     card.status.textContent =
       (card.status.textContent ? card.status.textContent + " " : "") +
-      (usd ? "Priced runs only. " : "") + "Range boxes show the middle 50% of runs.";
+      (usd ? "Priced runs only. " : "Metered runs only. ") + "Range boxes show the middle 50% of runs.";
     card.status.hidden = false;
   }
   function renderHeatmap() {

@@ -58,8 +58,8 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     spend: { priced_usd: priced ? 1 : null, tokens: { metered_runs: 1, uncached_input: 100, cache_read: 20, output: 10 } },
     utility: { scored: 0, paired, eligible: paired, inventor: {} }, shadow: { percent: 0 },
   });
-  async function succeed(request, priced, paired = 0) {
-    request.resolve({ status: 200, ok: true, json: async () => payload(priced, paired), headers: { get: () => "etag" } });
+  async function succeed(request, priced, paired = 0, fields = {}) {
+    request.resolve({ status: 200, ok: true, json: async () => ({ ...payload(priced, paired), ...fields }), headers: { get: () => "etag" } });
     await flush();
     assert.match($("connection").textContent, /^Updated /);
   }
@@ -111,4 +111,57 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("connection").textContent, status);
   checkUnits(false);
   assert.equal($("net").textContent, "Not measured yet · 1 paired decisions");
+
+  const unmetered = { priced_usd: null, unpriced_runs: 1, tokens: { metered_runs: 0, uncached_input: 0, cache_read: 0, output: 0 } };
+  const days = (spend) => ["2026-12-01", "2026-12-02", "2026-12-03"].map((day) => ({ day, runs: 1, used: 0, spend }));
+  poll();
+  await succeed(requests.at(-1), false, 0, {
+    spend: unmetered, used: 1, trend: days(unmetered),
+    spend_per_used: [{ name: "research", used: 1, spend: unmetered }, { name: "unused", used: 0, spend: unmetered }],
+  });
+  assert.equal($("total-spend").textContent, "—");
+  assert.equal($("total-spend-detail").textContent, "Runs without usage data");
+  assert.equal($("per-used").textContent, "—");
+  const spendRows = () => $("spend-table").querySelector("tbody").children;
+  assert.deepEqual(spendRows()[0].children.map((cell) => cell.textContent), ["2026-12-01", "—", "—", "—", "—", "0"]);
+  const perUsedRows = $("spend_per_used-table").querySelector("tbody").children;
+  assert.equal(perUsedRows[0].children[3].textContent, "—");
+  assert.equal(perUsedRows[1].children[3].textContent, "No used notes");
+  const perUsedLabels = $("spend_per_used-plot").querySelector("svg").children.map((el) => el.textContent);
+  assert.ok(perUsedLabels.includes("No usage data · — spent"));
+  assert.ok(perUsedLabels.includes("No used notes · — spent"));
+
+  const priced = payload(true).spend;
+  poll();
+  await succeed(requests.at(-1), true, 0, { trend: days(priced) });
+  const spendSVG = $("spend-plot").querySelector("svg");
+  const readout = $("spend-plot").querySelector(".chart-readout");
+  spendSVG.children.find((el) => el.dataset.mark).events.pointerenter();
+  assert.match(readout.textContent, /\$1/);
+  const metered = { ...payload(false).spend, per_used_tokens: 130 };
+  $("basis").value = "quota_estimate";
+  $("basis").events.change();
+  await succeed(requests.at(-1), false, 0, {
+    spend: metered, used: 1,
+    trend: [...days(metered), { day: "2026-12-04", runs: 1, used: 0, spend: unmetered }],
+  });
+  assert.equal(spendSVG.hidden, false);
+  assert.equal(readout.textContent, "Hover or focus a mark for exact values.");
+  assert.match($("total-spend").textContent, /130 tokens · metered runs only/);
+  assert.match($("per-used").textContent, /130 tokens · metered runs only/);
+  assert.equal($("per-used-detail").textContent, "Metered runs only ÷ notes judged used");
+  assert.equal(spendRows()[0].children[4].textContent, "130");
+  assert.equal(spendRows()[3].children[4].textContent, "—");
+  assert.equal($("spend-table").querySelector("thead").firstChild.children[4].textContent, "Metered total");
+  spendSVG.children.find((el) => el.dataset.mark).events.focus();
+  assert.match(readout.textContent, /130 metered total/);
+  const costCard = $("analytics").children.find((el) => el.attributes["aria-labelledby"] === "cost-chart-heading");
+  assert.match(costCard.querySelector(".chart-status").textContent, /Metered runs only/);
+
+  poll();
+  await succeed(requests.at(-1), false, 0, { trend: days({ ...unmetered, tokens: { ...unmetered.tokens, metered_runs: 1 } }) });
+  assert.deepEqual(spendRows()[0].children.map((cell) => cell.textContent), ["2026-12-01", "0", "0", "0", "0", "1"]);
+  poll();
+  await succeed(requests.at(-1), false, 0, { spend: { ...unmetered, unpriced_runs: 0 } });
+  assert.equal($("total-spend-detail").textContent, "No runs in this range");
 });
