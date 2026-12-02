@@ -75,36 +75,60 @@ func TestDashboardLegacyUsageStaysUnpricedWithMatchingCard(t *testing.T) {
 		map[string]any{"at": now, "event": "finished", "job": "declined", "model": current.Model, "woke": false, "input_tokens": 40, "cached_input_tokens": 10, "output_tokens": 5},
 		map[string]any{"at": now, "event": "started", "job": "modern", "agent": "alpha"},
 		map[string]any{"at": now, "event": "finished", "job": "modern", "woke": true, "priced_calls": []pricedCall{bill}},
+		map[string]any{"at": now, "event": "started", "job": "unrated", "agent": "alpha"},
+		map[string]any{"at": now, "event": "finished", "job": "unrated", "woke": true, "priced_calls": []pricedCall{{Model: current.Model, Usage: &usage}}},
 		map[string]any{"at": now, "event": "reviewed", "job": "legacy", "verdict": "used"},
 	)
-	data := dashboardJSON(t, a, "days=1")
-	want := dashboardTokens{Uncached: 125, Cached: 40, Output: 18, Runs: 3}
-	for _, spend := range []dashboardSpend{data.Spend, data.Trend[0].Spend, data.Minds[0].Spend, data.SpendPerUsed[0].Spend} {
-		if spend.PricedUSD == nil || !near(*spend.PricedUSD, .000057) || spend.UnpricedRuns != 2 || spend.Tokens != want || spend.PerUsedTokens == nil || *spend.PerUsedTokens != 183 || spend.PerUsedUSD == nil || !near(*spend.PerUsedUSD, .000057) {
-			t.Fatalf("legacy and modern spend = %+v", spend)
+	for _, family := range []string{"utility_attempt", "inventor_call"} {
+		checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+			map[string]any{"at": now, "event": family + "_started", "attempt_id": family, "agent": "alpha"},
+			map[string]any{"at": now, "event": family + "_finished", "attempt_id": family, "agent": "alpha", "priced_calls": []pricedCall{{Model: current.Model, Usage: &usage}}},
+		)
+	}
+	for _, basis := range []string{"api", "quota_estimate"} {
+		data := dashboardJSON(t, a, "days=1&basis="+basis)
+		unknown, dollars := 6, 0.0
+		if basis == "api" {
+			unknown, dollars = 5, .000057
 		}
-	}
-	if data.Used != 1 || data.SpendPerUsed[0].Used != 1 || len(data.Cost) != 1 || data.Cost[0].Research == nil || data.Cost[0].Research.Count != 1 || !near(data.Cost[0].Research.Median, .000057) || data.Cost[0].Declined != nil || data.Cost[0].ResearchTokens == nil || data.Cost[0].ResearchTokens.Count != 2 || data.Cost[0].ResearchTokens.Median != 69 || data.Cost[0].DeclinedTokens == nil || data.Cost[0].DeclinedTokens.Median != 45 {
-		t.Fatalf("legacy quartiles and used denominator = %+v", data)
-	}
-	var out, stderr bytes.Buffer
-	if code := a.run([]string{"utility", "show"}, nil, &out, &stderr); code != 0 {
-		t.Fatalf("utility show exit %d: %s", code, &stderr)
-	}
-	var report utilityReport
-	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-		t.Fatal(err)
-	}
-	if !near(report.Population.PricedUSD, *data.Spend.PricedUSD) || report.Population.UnknownCalls != data.Spend.UnpricedRuns || report.Population.Net != nil || !near(data.Utility.KnownNetUSD, report.Population.KnownNet) {
-		t.Fatalf("dashboard spend %+v disagrees with utility %+v", data.Spend, report.Population)
-	}
-	repriced := app{state: t.TempDir()}
-	checkinRows(t, filepath.Join(repriced.state, "ledger.jsonl"), map[string]any{
-		"at": now, "event": "finished", "job": "modern", "priced_calls": []pricedCall{{Model: current.Model, Usage: &usage}},
-	})
-	modern := dashboardJSON(t, repriced, "days=1")
-	if modern.Spend.PricedUSD == nil || !near(*modern.Spend.PricedUSD, .00057) || modern.Spend.UnpricedRuns != 0 {
-		t.Fatalf("confirmed modern repricing = %+v", modern.Spend)
+		for _, spend := range []dashboardSpend{data.Spend, data.Trend[0].Spend} {
+			if spend.UnpricedRuns != unknown || spend.Tokens != (dashboardTokens{Uncached: 185, Cached: 55, Output: 27, Runs: 6}) || spend.PerUsedTokens == nil || *spend.PerUsedTokens != 267 || (spend.PricedUSD != nil) != (basis == "api") || spend.PricedUSD != nil && !near(*spend.PricedUSD, dollars) || (spend.PerUsedUSD != nil) != (basis == "api") || spend.PerUsedUSD != nil && !near(*spend.PerUsedUSD, dollars) {
+				t.Fatalf("%s total/day spend = %+v", basis, spend)
+			}
+		}
+		for _, mind := range data.Minds {
+			want := dashboardTokens{Uncached: 165, Cached: 50, Output: 24, Runs: 5}
+			missing, priced := unknown-1, basis == "api"
+			if mind.Name == "inventor" {
+				want = dashboardTokens{Uncached: 20, Cached: 5, Output: 3, Runs: 1}
+				missing, priced = 1, false
+			}
+			if mind.Spend.Tokens != want || mind.Spend.UnpricedRuns != missing || (mind.Spend.PricedUSD != nil) != priced || mind.Spend.PricedUSD != nil && !near(*mind.Spend.PricedUSD, dollars) {
+				t.Fatalf("%s mind spend = %+v", basis, mind)
+			}
+		}
+		for _, item := range data.SpendPerUsed {
+			if item.Name == "alpha" && (item.Used != 1 || item.Spend.PerUsedTokens == nil || *item.Spend.PerUsedTokens != 239 || item.Spend.UnpricedRuns != unknown-1 || (item.Spend.PerUsedUSD != nil) != (basis == "api") || item.Spend.PerUsedUSD != nil && !near(*item.Spend.PerUsedUSD, dollars)) {
+				t.Fatalf("%s per-used spend = %+v", basis, item)
+			}
+			if item.Name == "inventor" && (item.Used != 0 || item.Spend.PerUsedTokens != nil || item.Spend.PerUsedUSD != nil) {
+				t.Fatalf("%s zero-used spend = %+v", basis, item)
+			}
+		}
+		if data.Used != 1 || len(data.Cost) != 1 || (data.Cost[0].Research != nil) != (basis == "api") || data.Cost[0].Research != nil && (data.Cost[0].Research.Count != 1 || !near(data.Cost[0].Research.Median, .000057)) || data.Cost[0].Declined != nil || data.Cost[0].ResearchTokens == nil || data.Cost[0].ResearchTokens.Count != 3 || data.Cost[0].ResearchTokens.Median != 28 || data.Cost[0].DeclinedTokens == nil || data.Cost[0].DeclinedTokens.Median != 45 {
+			t.Fatalf("%s quartiles and used denominator = %+v", basis, data)
+		}
+		var out, stderr bytes.Buffer
+		if code := a.run([]string{"utility", "show", basis}, nil, &out, &stderr); code != 0 {
+			t.Fatalf("utility show exit %d: %s", code, &stderr)
+		}
+		var report utilityReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		if !near(report.Population.PricedUSD, dollars) || report.Population.UnknownCalls != data.Spend.UnpricedRuns || report.Population.Net != nil || !near(data.Utility.KnownNetUSD, report.Population.KnownNet) {
+			t.Fatalf("%s dashboard spend %+v disagrees with utility %+v", basis, data.Spend, report.Population)
+		}
 	}
 }
 

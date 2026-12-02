@@ -124,6 +124,7 @@ There is no second contribution from the rollup.
 Run `subconscious dashboard` and open the printed URL, normally `http://127.0.0.1:7843/`.
 Use `--addr HOST:PORT` to choose another loopback address or port. The dashboard is read-only
 and refreshes every five seconds while visible. Press Ctrl-C to stop it.
+Dollar totals use recorded costs and rates; changing a price card does not reprice recorded calls.
 
 Choose a local calendar range (including today), sub-mind, project, and billing basis above the
 charts. Selections stay in the URL fragment. Project is the last component of the run's working

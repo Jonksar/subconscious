@@ -175,4 +175,10 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   poll();
   await succeed(requests.at(-1), false, 0, { spend: { ...unmetered, unpriced_runs: 0 } });
   assert.equal($("total-spend-detail").textContent, "No runs in this range");
+  poll();
+  await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "api", price_card: "configured.json" });
+  assert.equal($("price-warning").textContent, "No recorded API rate for reported. Price card: configured.json.");
+  poll();
+  await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "quota_estimate" });
+  assert.match($("price-warning").textContent, /No recorded quota estimate rate for reported.*price future calls\./);
 });

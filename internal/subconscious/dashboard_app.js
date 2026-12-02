@@ -251,14 +251,14 @@
     const warnings = [];
     if (data.missing_rate_model)
       warnings.push(
-        "No " +
+        "No recorded " +
           (data.basis === "api" ? "API" : "quota estimate") +
           " rate for " +
           data.missing_rate_model +
           ". " +
           (data.price_card
             ? "Price card: " + data.price_card + "."
-            : "Costs are shown in tokens. Set SUBCONSCIOUS_PRICE_CARD to a price card to see dollars."),
+            : "Costs are shown in tokens. Set SUBCONSCIOUS_PRICE_CARD to price future calls."),
       );
     if (data.price_error) warnings.push("Price card: " + data.price_error);
     $("price-warning").hidden = !warnings.length;

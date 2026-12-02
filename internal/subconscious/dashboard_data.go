@@ -176,8 +176,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 		LedgerRows: len(rows), UnreadableLines: unreadable, StateDir: a.state,
 		PriceCard: os.Getenv("SUBCONSCIOUS_PRICE_CARD"),
 	}
-	book, err := readPrices()
-	if err != nil {
+	if _, err := readPrices(); err != nil {
 		data.PriceError = err.Error()
 	}
 	dayIndex := make(map[string]*dashboardDay, days)
@@ -202,7 +201,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	}
 	models, rated := map[string]int{}, map[string]bool{}
 	addSpend := func(row *ledgerRow, day *dashboardDay, name string) (*float64, *int64) {
-		bills := dashboardBills(row, book, basis)
+		bills := dashboardBills(row)
 		var tokens dashboardTokens
 		for _, bill := range bills {
 			if u := bill.Usage; u != nil {
@@ -400,9 +399,8 @@ func (day *dashboardDay) addRun(job recordJob) {
 	}
 }
 
-func dashboardBills(row *ledgerRow, book priceBook, basis string) []pricedCall {
-	bills := slices.Clone(row.Calls)
-	if len(bills) == 0 && row.Event == "finished" {
+func dashboardBills(row *ledgerRow) []pricedCall {
+	if len(row.Calls) == 0 && row.Event == "finished" {
 		var usage *tokenUsage
 		in, cached, out := row.InputTokens, row.CachedTokens, row.OutputTokens
 		if in != nil && cached != nil && out != nil && *cached >= 0 && *in >= *cached && *out >= 0 {
@@ -410,18 +408,7 @@ func dashboardBills(row *ledgerRow, book priceBook, basis string) []pricedCall {
 		}
 		return []pricedCall{{Requested: row.Model, Usage: usage}}
 	}
-	at := dashboardTime(row.At)
-	for i, bill := range bills {
-		if bill.Usage != nil && bill.Rate != nil && bill.Rate.Basis == basis && bill.USD != nil && money(*bill.USD) {
-			continue
-		}
-		rate := book.rate(bill.Model, at)
-		if rate != nil && rate.Basis != basis {
-			rate = nil
-		}
-		bills[i] = priceCall(bill.Model, bill.Usage, rate)
-	}
-	return bills
+	return row.Calls
 }
 
 func dashboardAttempts(rows []ledgerRow) []*ledgerRow {
