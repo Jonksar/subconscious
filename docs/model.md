@@ -57,7 +57,7 @@ flowchart TB
 | Follow-up | Results are evaluated and the evaluation reaches the process that produced them | The sub-mind reads what the main agent did after its note and records a verdict |
 | Record | What a sub-mind has learned about its own worth | Its wakes, declines, notes and verdicts, read on its next run |
 | Checking in | Looking on a rhythm instead of waiting to notice | The wake every N steps |
-| Interval | Content that is consistently passed over is presented less often | Each sub-mind's steps between unprompted wakes; widens when those wakes come to nothing, narrows when a note from one is used |
+| Interval | Content that is consistently passed over is presented less often | Each sub-mind's learned tool-call interval for [periodic checks](how-it-works.md#which-prompts-are-researched) |
 | Retirement | Content that is consistently passed over stops being presented | A sub-mind that fails its [persistence check](how-it-works.md#persistence) stops waking until revived |
 | Reprogramming | Deliberate, repeated correction changes the automatic response | `subconscious tune`, which rewrites a sub-mind's file from its record |
 
