@@ -285,6 +285,9 @@ type ledgerRow struct {
 	Transcript   string          `json:"transcript"`
 	Verdict      string          `json:"verdict"`
 	RetireCheck  bool            `json:"retirement_check"`
+	SelectedBy   string          `json:"selected_by"`
+	Scored       int             `json:"scored"`
+	NetUSD       *float64        `json:"net_usd"`
 	InputTokens  *int64          `json:"input_tokens"`
 	CachedTokens *int64          `json:"cached_input_tokens"`
 	OutputTokens *int64          `json:"output_tokens"`

@@ -271,6 +271,11 @@ func (a app) recordDecision(out io.Writer, e decisionEvidence) error {
 	if err := a.ledger(map[string]any{"event": "utility_decision", "decision": e, "agent_version": x.versions[e.Version]}); err != nil {
 		return err
 	}
+	if rows, err := a.readLedger(); err != nil {
+		return err
+	} else if _, err := a.syncRetirements(rows); err != nil {
+		return err
+	}
 	status := a.queueInventor(e, x.versions[e.Version])
 	return printJSON(out, map[string]string{"decision_id": e.Decision, "inventor": status}, "  ")
 }

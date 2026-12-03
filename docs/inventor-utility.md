@@ -1,7 +1,8 @@
 # Shadow utility and the inventor
 
-Utility estimates the model spend needed to reach a correct decision. It runs in shadow mode. The
-ordinary used-rate rule still controls agent retirement and revival. The inventor is a separate worker
+Utility estimates the model spend needed to reach a correct decision. Once a sub-mind has enough
+scored decisions, utility decides its retirement; see [Persistence](how-it-works.md#persistence).
+Utility never changes when a sub-mind wakes. The inventor is a separate worker
 with a versioned identity. Its trials never enter the agent fitness selection paths, including ledger
 recovery. There is no expiry date or automatic switch to fitness selection.
 

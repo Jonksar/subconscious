@@ -82,6 +82,21 @@ verdicts do not count. Automatic follow-ups and manual review both count.
 - With at least 20 settled verdicts and less than 20% `used`, it retires.
 - Revival resets the window and starts probation again.
 
+Utility overrides the used rate once a sub-mind's versions have 10 scored decisions (paired or
+complete estimates) on one price basis, API first. Their nets are summed with the sub-mind's
+background spend:
+
+- If the known subtotal is below zero, it retires. Unpriced research can only lower the net further,
+  so the known subtotal is enough.
+- If every cost is priced and the net is above zero, it persists, even below a 20% used rate. A
+  `utility_kept` row records this.
+- Otherwise the used-rate rule applies.
+
+Utility rows carry `selected_by: utility`, the price basis, the decision count and `net_usd`. Status
+reads `retired on utility -$0.4100 over 10 decisions` or `persists on utility +$0.3900 over 10 decisions`.
+After revival, utility waits for 10 new decisions before it judges the sub-mind again. Selection runs
+after each verdict and after each `utility record`.
+
 After each new verdict, subconscious checks the window under the state lock. It takes the verdicts in
 ledger row order. When a sub-mind retires, subconscious writes a `retired` ledger row with the name and
 the used and settled counts. It stays retired until a later `revived` row. Retirement stops prompt, word

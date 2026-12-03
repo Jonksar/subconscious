@@ -10,6 +10,15 @@
 
 ---
 
+## Only sub-minds that prove useful keep running
+
+subconscious runs read-only research sub-minds beside Claude Code. Each starts on probation. Money decides
+first: once a sub-mind has 10 scored utility decisions, it retires if their known net is below zero and
+persists if their fully priced net is above zero, whatever its used rate. Until then, a sub-mind with at
+least 20 settled verdicts retires if fewer than 20% of its last 30 settled verdicts since its latest
+revival are used. Settled verdicts are `used`, or `ignored` with a cause other than `late`. `unclear` does
+not count.
+
 ## The problem
 
 A coding agent rarely stops to look things up. It does not check the team's memory, earlier sessions or
