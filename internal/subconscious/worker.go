@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
+
 	"time"
 )
 
@@ -65,6 +65,7 @@ func recall(query string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, envOr("SUBCONSCIOUS_HS_BIN", "hs"), "recall", cut(query, 500))
+	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), childEnv+"=1")
 	cmd.WaitDelay = 100 * time.Millisecond
 	var stdout bytes.Buffer
@@ -284,6 +285,7 @@ func runCodex(runDir, task, schema string, allowSearch bool, cwd string) ([]byte
 	defer cancel()
 	command := codexCommand(runDir, allowSearch, cwd)
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), childEnv+"=1")
 	cmd.WaitDelay = 100 * time.Millisecond
 	cmd.Stdin = strings.NewReader(task)
@@ -341,8 +343,8 @@ func research(j job, runDir string) (result outcome) {
 		}
 	case *exec.ExitError:
 		result.Exit = exit.ExitCode()
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			result.Exit = -int(status.Signal())
+		if signal, ok := signalExit(exit); ok {
+			result.Exit = signal
 		}
 	default:
 		if errors.Is(err, context.DeadlineExceeded) {

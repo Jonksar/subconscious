@@ -77,17 +77,29 @@ them.
 
 ## Install
 
-You need Go 1.27 or newer, the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs`
-on `PATH`.
+You need the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs` on `PATH`.
+
+macOS and Linux, into `~/.local/bin`:
 
 ```bash
-git clone https://github.com/Jonksar/subconscious
-cd subconscious
-make install
+curl -fsSL https://github.com/Jonksar/subconscious/releases/latest/download/install.sh | sh
 ```
 
-`make install` builds the binary into `~/.local/bin`. Put that directory on `PATH`, then add the two hooks
-to `~/.claude/settings.json`:
+Windows (PowerShell), into `%LOCALAPPDATA%\Programs\subconscious`, added to your user `PATH`:
+
+```powershell
+irm https://github.com/Jonksar/subconscious/releases/latest/download/install.ps1 | iex
+```
+
+The installers verify the download's SHA-256 and print hook settings with the full path for your
+machine. Add those settings to `~/.claude/settings.json`. On Windows, the printed commands quote the
+full path and use forward slashes. See [Updates](docs/how-it-works.md#updates) for automatic and manual
+updates.
+
+To build from source with Go 1.27 or newer, run `make install` in a clone. It writes
+`~/.local/bin/subconscious`. Put `~/.local/bin` on `PATH`, then add these hooks to
+`~/.claude/settings.json`. If Claude Code does not inherit that `PATH`, replace `subconscious` in each
+command with the quoted absolute path to the binary:
 
 ```json
 {

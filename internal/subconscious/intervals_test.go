@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+
 	"testing"
 	"time"
 )
@@ -103,9 +103,7 @@ func TestLedgerIntervalReadsRecoveryLedgerOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	ledger := filepath.Join(a.state, "ledger.jsonl")
-	if err := syscall.Mkfifo(ledger, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mkfifo(t, ledger)
 	done := make(chan error, 1)
 	go func() {
 		// Only the first read gets the snapshot. Later reads fail without blocking.

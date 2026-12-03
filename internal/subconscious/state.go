@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -140,7 +139,7 @@ func (a app) lockState() (*os.File, error) {
 }
 
 func (a app) lockExistingState() (*os.File, error) {
-	dir, err := os.Open(a.state)
+	dir, err := openStateLock(a.state)
 	if err != nil {
 		return nil, err
 	}
@@ -149,15 +148,6 @@ func (a app) lockExistingState() (*os.File, error) {
 		return nil, err
 	}
 	return dir, nil
-}
-
-func lockExclusive(file *os.File) error {
-	for {
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
-		if err != syscall.EINTR {
-			return err
-		}
-	}
 }
 
 func (a app) disabled() bool {
@@ -213,7 +203,7 @@ func (a app) liveLocks() map[string]bool {
 			continue
 		}
 		pid, pidErr := lockPID(path)
-		if time.Since(info.ModTime()) > ttl || (pidErr == nil && pid > 0 && syscall.Kill(pid, 0) == syscall.ESRCH) {
+		if time.Since(info.ModTime()) > ttl || (pidErr == nil && pid > 0 && processGone(pid)) {
 			if os.Remove(path) == nil {
 				continue
 			}
