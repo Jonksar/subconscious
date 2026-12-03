@@ -133,6 +133,22 @@ select:hover {
   line-height: 1.45;
   letter-spacing: -0.2px;
 }
+.verdict {
+  margin-top: 8px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.gain {
+  color: var(--gain);
+}
+.loss {
+  color: var(--loss);
+}
+.tile-lead {
+  background: var(--lead);
+  border-radius: 7px 0 0 7px;
+}
 .detail,
 .scope {
   font-size: 12px;
@@ -384,6 +400,9 @@ footer {
   main {
     padding: 24px 20px;
   }
+  .tile-lead {
+    border-radius: 7px 0 0 0;
+  }
   .tile:nth-child(3) {
     border-left: 0;
     border-top: 1px solid var(--grid);
@@ -422,6 +441,9 @@ footer {
   }
 }
 :root {
+  --gain: #0a7a2c;
+  --loss: #c42b2b;
+  --lead: #f4f7fb;
   --series-0: #257de0;
   --series-1: #f47230;
   --series-2: #00b894;
@@ -453,6 +475,9 @@ footer {
     --axis: #474747;
     --wash: #202c3a;
     --track: #263c54;
+    --gain: #4fd47a;
+    --loss: #ff7a7a;
+    --lead: #202020;
     --series-0: #338ced;
     --series-1: #e76624;
     --series-2: #00a888;
@@ -485,6 +510,9 @@ footer {
   --axis: #474747;
   --wash: #202c3a;
   --track: #263c54;
+  --gain: #4fd47a;
+  --loss: #ff7a7a;
+  --lead: #202020;
   --series-0: #338ced;
   --series-1: #e76624;
   --series-2: #00a888;
