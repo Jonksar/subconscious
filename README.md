@@ -112,7 +112,7 @@ to `~/.claude/settings.json`:
 | `subconscious tune NAME [--apply]` | Rewrite a struggling sub-mind from its record |
 | `subconscious revive NAME` | Bring a retired sub-mind back |
 | `subconscious eval FILE` | Run an eval set against the decision bar |
-| `subconscious utility` | Report recorded spend and comparable decision evidence; [record and replay](docs/inventor-utility.md#record-and-replay-comparable-decisions) |
+| `subconscious utility` | Report recorded spend and comparable decision evidence; [price, record and replay](docs/inventor-utility.md#record-and-replay-comparable-decisions) |
 | `subconscious inventor` | Inspect, run and explicitly admit optional inventor candidates; [runbook](docs/inventor-utility.md#run-the-inventor) |
 | `subconscious policy` | Run the synthetic offline benchmark or record paired shadow evidence; [runbook](docs/accounting-policy.md) |
 | `subconscious off` / `on` | Stop or resume research |

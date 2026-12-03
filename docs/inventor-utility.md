@@ -44,6 +44,19 @@ its reservation and pauses further invention.
 
 ## Record and replay comparable decisions
 
+For API pricing of a replay, run `subconscious utility price USAGE.json` with
+`SUBCONSCIOUS_PRICE_CARD` set. A usage manifest is `{"schema":1,"control":[...],"candidate":[...]}`.
+Each array contains the main-agent calls through verification, each with its exact `billed_model`,
+UTC or offset timestamp `at`, and disjoint integer counts: `uncached_input`, `cache_read`,
+`cache_write_5m`, `cache_write_1h`, and `output`. Explicit zero means the provider reported no
+usage in that class. Don't infer a duration from an aggregate cache write count. A card's
+`cache_write_per_million` supplies the five-minute rate for this quote; optional
+`cache_write_1h_per_million` supplies the one-hour rate. The quote refuses missing usage or prices
+and prints each arm's main-agent total and the dated rates used. It neither writes the ledger
+nor verifies correctness. When importing a comparison, add any incumbent work to the arm totals
+and link the candidate's separate background jobs as described below; do not treat the quote
+alone as net savings.
+
 Run `subconscious utility show [api|quota_estimate]` for active version IDs, population and cohort
 totals, known subtotals, and coverage. Run `subconscious utility record FILE` to import one pair.
 A recording is an immutable attribution to one primary version for one decision. Reuse its canonical

@@ -22,14 +22,15 @@ type tokenUsage struct {
 }
 
 type priceRate struct {
-	Model      string  `json:"model"`
-	Version    string  `json:"version"`
-	Effective  string  `json:"effective"`
-	Basis      string  `json:"basis"`
-	Input      float64 `json:"uncached_input_per_million"`
-	CacheRead  float64 `json:"cache_read_per_million"`
-	CacheWrite float64 `json:"cache_write_per_million"`
-	Output     float64 `json:"output_per_million"`
+	Model        string   `json:"model"`
+	Version      string   `json:"version"`
+	Effective    string   `json:"effective"`
+	Basis        string   `json:"basis"`
+	Input        float64  `json:"uncached_input_per_million"`
+	CacheRead    float64  `json:"cache_read_per_million"`
+	CacheWrite   float64  `json:"cache_write_per_million"`
+	CacheWrite1h *float64 `json:"cache_write_1h_per_million,omitempty"`
+	Output       float64  `json:"output_per_million"`
 }
 
 func (rate *priceRate) UnmarshalJSON(data []byte) error {
@@ -116,7 +117,7 @@ func readPrices() (priceBook, error) {
 		key, version := [2]string{rate.Model, rate.Effective}, [2]string{rate.Model, rate.Version}
 		if err != nil || date.Format(time.DateOnly) != rate.Effective || rate.Model == "" || rate.Version == "" ||
 			!costBasis(rate.Basis) || !money(rate.Input) || rate.Input == 0 || !money(rate.CacheRead) || !money(rate.CacheWrite) ||
-			!money(rate.Output) || rate.Output == 0 || seenDates[key] || seenVersions[version] {
+			(rate.CacheWrite1h != nil && !money(*rate.CacheWrite1h)) || !money(rate.Output) || rate.Output == 0 || seenDates[key] || seenVersions[version] {
 			return priceBook{}, fmt.Errorf("invalid or duplicate price rate for model %q", rate.Model)
 		}
 		seenDates[key], seenVersions[version] = true, true
