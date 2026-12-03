@@ -20,7 +20,6 @@ type app struct {
 	spawnInventor   func(string) (int, error)
 	inventorCommand func(model, prompt string, cap float64) (authorResult, error)
 	tuneCommand     func(model, prompt string) ([]byte, error)
-	spawnUpdate     func() error
 }
 
 const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,inventor,policy,dashboard,off,on,update,version} ..."

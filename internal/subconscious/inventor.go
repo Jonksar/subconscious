@@ -715,6 +715,7 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswer
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "claude", args...)
+	hideWindow(cmd)
 	if isolated {
 		dir, err := os.MkdirTemp("", "subconscious-inventor-")
 		if err != nil {

@@ -73,10 +73,16 @@ func processGone(pid int) bool {
 // detach starts the child outside the hook's process group with a hidden
 // console, so it outlives the hook and the tools it runs open no windows.
 func detach(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | createNoWindow,
-		HideWindow:    true,
+	hideWindow(cmd)
+	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
+}
+
+func hideWindow(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
+	cmd.SysProcAttr.CreationFlags |= createNoWindow
+	cmd.SysProcAttr.HideWindow = true
 }
 
 // signalExit never applies on Windows: processes end with an exit code.

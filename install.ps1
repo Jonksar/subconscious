@@ -10,6 +10,7 @@ if (-not $base) { $base = 'https://github.com/Jonksar/subconscious/releases/late
 $base = $base.TrimEnd('/')
 $dir = $env:SUBCONSCIOUS_INSTALL_DIR
 if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA 'Programs\subconscious' }
+$dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir)
 
 $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { 'amd64' }

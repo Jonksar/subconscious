@@ -3,13 +3,16 @@ package subconscious
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -19,7 +22,6 @@ import (
 
 // version is set at release build time with
 // -ldflags "-X github.com/Jonksar/subconscious/internal/subconscious.version=vX.Y.Z".
-// Builds from source keep "dev" and never update themselves.
 var version = "dev"
 
 const (
@@ -29,8 +31,7 @@ const (
 	maxAssetBytes     = 200 << 20
 )
 
-// executablePath is replaced in tests.
-var executablePath = func() (string, error) {
+func executablePath() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -104,8 +105,8 @@ func fetch(url string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func latestVersion() (string, error) {
-	data, err := fetch(releaseURL()+"/VERSION", 64)
+func latestVersion(base string) (string, error) {
+	data, err := fetch(base+"/VERSION", 64)
 	if err != nil {
 		return "", err
 	}
@@ -137,16 +138,40 @@ type updateResult struct {
 // newer (or when this is a dev build). With check set it only reports.
 func selfUpdate(check bool) (updateResult, error) {
 	result := updateResult{From: version}
-	latest, err := latestVersion()
+	exe, err := executablePath()
+	if err != nil {
+		return result, err
+	}
+	if !check {
+		lock, err := os.OpenFile(exe+".update.lock", os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return result, err
+		}
+		defer lock.Close()
+		if err := lockExclusive(lock); err != nil {
+			return result, err
+		}
+	}
+	result.From, err = executableVersion(exe)
+	if err != nil {
+		return result, err
+	}
+	base := releaseURL()
+	latest, err := latestVersion(base)
 	if err != nil {
 		return result, err
 	}
 	result.To = latest
-	if !newerVersion(latest, version) || check {
+	if !newerVersion(latest, result.From) || check {
 		return result, nil
 	}
+	if u, err := url.Parse(base); err == nil && strings.EqualFold(u.Hostname(), "github.com") && strings.HasSuffix(u.Path, "/releases/latest/download") {
+		u.Path = strings.TrimSuffix(u.Path, "/latest/download") + "/download/" + latest
+		u.RawPath = ""
+		base = u.String()
+	}
 	name := assetName(runtime.GOOS, runtime.GOARCH)
-	sums, err := fetch(releaseURL()+"/checksums.txt", 1<<20)
+	sums, err := fetch(base+"/checksums.txt", 1<<20)
 	if err != nil {
 		return result, err
 	}
@@ -154,7 +179,7 @@ func selfUpdate(check bool) (updateResult, error) {
 	if err != nil {
 		return result, err
 	}
-	binary, err := fetch(releaseURL()+"/"+name, maxAssetBytes)
+	binary, err := fetch(base+"/"+name, maxAssetBytes)
 	if err != nil {
 		return result, err
 	}
@@ -162,11 +187,11 @@ func selfUpdate(check bool) (updateResult, error) {
 	if got := hex.EncodeToString(sum[:]); got != want {
 		return result, fmt.Errorf("%s checksum %s, want %s", name, got, want)
 	}
-	exe, err := executablePath()
-	if err != nil {
-		return result, err
+	pattern := ".subconscious-update-*"
+	if runtime.GOOS == "windows" {
+		pattern += ".exe"
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(exe), ".subconscious-update-*")
+	tmp, err := os.CreateTemp(filepath.Dir(exe), pattern)
 	if err != nil {
 		return result, err
 	}
@@ -175,11 +200,35 @@ func selfUpdate(check bool) (updateResult, error) {
 	if err = errors.Join(err, tmp.Close(), os.Chmod(tmp.Name(), 0o755)); err != nil {
 		return result, err
 	}
+	candidate, err := executableVersion(tmp.Name())
+	if err != nil {
+		return result, err
+	}
+	if candidate != latest {
+		return result, fmt.Errorf("release asset version %q, want %q", candidate, latest)
+	}
 	if err := replaceExecutable(tmp.Name(), exe); err != nil {
 		return result, err
 	}
 	result.Updated = true
 	return result, nil
+}
+
+func executableVersion(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "version")
+	cmd.WaitDelay = time.Second
+	hideWindow(cmd)
+	data, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("read executable version: %w", err)
+	}
+	v := strings.TrimSpace(string(data))
+	if _, ok := parseVersion(v); !ok && v != "dev" {
+		return "", fmt.Errorf("executable version %q is not dev or vMAJOR.MINOR.PATCH", v)
+	}
+	return v, nil
 }
 
 func (a app) runUpdate(args []string, out io.Writer) error {
@@ -190,7 +239,7 @@ func (a app) runUpdate(args []string, out io.Writer) error {
 	result, err := selfUpdate(check)
 	if err != nil {
 		if a.state != "" {
-			_ = a.ledger(map[string]any{"event": "update-failed", "from": version, "via": "manual", "error": cut(err.Error(), 300)})
+			_ = a.ledger(map[string]any{"event": "update-failed", "from": result.From, "via": "manual", "error": cut(err.Error(), 300)})
 		}
 		return err
 	}
@@ -200,10 +249,10 @@ func (a app) runUpdate(args []string, out io.Writer) error {
 			_ = a.ledger(map[string]any{"event": "updated", "from": result.From, "to": result.To, "via": "manual"})
 		}
 		fmt.Fprintf(out, "updated %s -> %s\n", result.From, result.To)
-	case newerVersion(result.To, version):
-		fmt.Fprintf(out, "%s available (running %s); run: subconscious update\n", result.To, version)
+	case newerVersion(result.To, result.From):
+		fmt.Fprintf(out, "%s available (running %s); run: subconscious update\n", result.To, result.From)
 	default:
-		fmt.Fprintf(out, "up to date (%s)\n", version)
+		fmt.Fprintf(out, "up to date (%s)\n", result.From)
 	}
 	return nil
 }
@@ -219,19 +268,26 @@ func (a app) scheduleUpdateCheck() {
 	if !autoUpdateEnabled() {
 		return
 	}
+	if os.MkdirAll(a.state, 0o777) != nil {
+		return
+	}
+	lock, err := openStateLock(a.state)
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+	if locked, err := tryLockExclusive(lock); err != nil || !locked {
+		return
+	}
 	stamp := filepath.Join(a.state, updateCheckFile)
 	if info, err := os.Stat(stamp); err == nil && time.Since(info.ModTime()) < updateInterval {
 		return
 	}
-	if os.MkdirAll(a.state, 0o777) != nil || os.WriteFile(stamp, nil, 0o666) != nil {
+	if os.WriteFile(stamp, nil, 0o666) != nil {
 		return
 	}
 	now := time.Now()
 	_ = os.Chtimes(stamp, now, now)
-	if a.spawnUpdate != nil {
-		_ = a.spawnUpdate()
-		return
-	}
 	_, _ = a.spawnDetached("auto-update", a.state)
 }
 
@@ -244,18 +300,10 @@ func (a app) autoUpdate() {
 	if os.MkdirAll(a.state, 0o777) != nil {
 		return
 	}
-	lock, err := os.OpenFile(filepath.Join(a.state, ".update.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return
-	}
-	defer lock.Close()
-	if lockExclusive(lock) != nil {
-		return
-	}
 	result, err := selfUpdate(false)
 	switch {
 	case err != nil:
-		_ = a.ledger(map[string]any{"event": "update-failed", "from": version, "via": "auto", "error": cut(err.Error(), 300)})
+		_ = a.ledger(map[string]any{"event": "update-failed", "from": result.From, "via": "auto", "error": cut(err.Error(), 300)})
 	case result.Updated:
 		_ = a.ledger(map[string]any{"event": "updated", "from": result.From, "to": result.To, "via": "auto"})
 	}

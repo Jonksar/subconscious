@@ -65,6 +65,7 @@ func recall(query string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, envOr("SUBCONSCIOUS_HS_BIN", "hs"), "recall", cut(query, 500))
+	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), childEnv+"=1")
 	cmd.WaitDelay = 100 * time.Millisecond
 	var stdout bytes.Buffer
@@ -284,6 +285,7 @@ func runCodex(runDir, task, schema string, allowSearch bool, cwd string) ([]byte
 	defer cancel()
 	command := codexCommand(runDir, allowSearch, cwd)
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), childEnv+"=1")
 	cmd.WaitDelay = 100 * time.Millisecond
 	cmd.Stdin = strings.NewReader(task)

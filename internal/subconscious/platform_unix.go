@@ -26,6 +26,8 @@ func processGone(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH }
 // detach starts the child in its own session so it outlives the hook.
 func detach(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
+func hideWindow(*exec.Cmd) {}
+
 // signalExit returns the negated signal number when the process was killed by a signal.
 func signalExit(exit *exec.ExitError) (int, bool) {
 	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {

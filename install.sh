@@ -7,6 +7,13 @@ set -eu
 base="${SUBCONSCIOUS_UPDATE_URL:-https://github.com/Jonksar/subconscious/releases/latest/download}"
 base="${base%/}"
 dir="${SUBCONSCIOUS_INSTALL_DIR:-$HOME/.local/bin}"
+case "$dir" in
+  /*) ;;
+  *)
+    install_cwd="$(pwd -P; printf .)"
+    dir="${install_cwd%??}/$dir"
+    ;;
+esac
 
 fail() { echo "subconscious install: $*" >&2; exit 1; }
 
@@ -57,14 +64,36 @@ case ":$PATH:" in
   *) echo "Add $dir to PATH to run subconscious from a shell." ;;
 esac
 
+json_string() {
+  LC_ALL=C awk '
+    BEGIN {
+      printf "\""
+      for (i = 1; i < 32; i++) escapes[sprintf("%c", i)] = sprintf("\\u%04x", i)
+    }
+    {
+      if (NR > 1) printf "\\n"
+      for (i = 1; i <= length($0); i++) {
+        c = substr($0, i, 1)
+        if (c == "\"" || c == "\\") printf "\\%s", c
+        else if (c in escapes) printf "%s", escapes[c]
+        else printf "%s", c
+      }
+    }
+    END { printf "\"" }
+  '
+}
+command="'$(printf '%s' "$dir/subconscious" | sed "s/'/'\\\\''/g")'"
+prompt_command="$(printf '%s hook prompt' "$command" | json_string)"
+tool_command="$(printf '%s hook tool' "$command" | json_string)"
+
 cat <<EOF
 
 Add these hooks to ~/.claude/settings.json:
 
 {
   "hooks": {
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "$dir/subconscious hook prompt", "timeout": 5}]}],
-    "PostToolUse": [{"hooks": [{"type": "command", "command": "$dir/subconscious hook tool", "timeout": 5}]}]
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": $prompt_command, "timeout": 5}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": $tool_command, "timeout": 5}]}]
   }
 }
 
