@@ -97,5 +97,5 @@ Add these hooks to ~/.claude/settings.json:
   }
 }
 
-subconscious updates itself once a day. Set SUBCONSCIOUS_AUTO_UPDATE=off to stop that.
+subconscious checks for updates when hooks run, at most once every 24 hours. Set SUBCONSCIOUS_AUTO_UPDATE=off to stop that.
 EOF
