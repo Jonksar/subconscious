@@ -108,7 +108,7 @@ and research.
 
 ![Matching triggers wake researchers, which can return a note. Other researchers stay asleep.](docs/mind-system.svg)
 
-To edit the four built-ins, run `subconscious agents init` first. Once you add your own Markdown files, only file-defined researchers run. A file's `words` wake it when they appear in the work, its `when` sentence says when its research is worth doing, and the body says what to look for:
+To edit the four built-ins, run `subconscious agents init` first. Once you add a valid Markdown file to the agents directory, only file-defined researchers run. A file's `words` wake it when they appear in the work, its `when` sentence says when its research is worth doing, and the body says what to look for:
 
 ```markdown
 ---
