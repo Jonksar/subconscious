@@ -727,6 +727,13 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswer
 	cmd.Env = append(os.Environ(), "SUBCONSCIOUS=off", childEnv+"=1")
 	if isolated {
 		cmd.Env = append(cmd.Env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS=2048")
+		token, err := bareClaudeToken(ctx)
+		if err != nil {
+			return result, err
+		}
+		if token != "" {
+			cmd.Env = append(cmd.Env, "ANTHROPIC_AUTH_TOKEN="+token)
+		}
 	}
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.WaitDelay = time.Second

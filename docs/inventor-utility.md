@@ -231,7 +231,10 @@ does not send session IDs, prompts, notes, transcripts or local ledger reference
 model. Optional `control_approach` and `candidate_approach` fields classify evidenced approaches
 as `direct`, `authoritative`, `outside_practice` or `prior_local`. The inventor receives only
 the aggregate correct and failed counts for these categories. Held-out contexts go only to evaluation. The isolated Claude invocation uses a scratch
-working directory, disables tools, and requires credentials that work with Claude's bare mode.
+working directory, disables tools, and requires credentials that work with Claude's bare mode. Bare
+mode ignores your Claude login. Set `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` to the absolute path of an
+executable that prints one API token; subconscious passes it to that call as `ANTHROPIC_AUTH_TOKEN` and
+stores it nowhere.
 Use the exact Fable 5.2 or Opus 5.5 ID reported in its usage result. Missing or unexpected identity
 halts the trial.
 
