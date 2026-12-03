@@ -224,6 +224,40 @@ func TestHookWordUsesRecentWorkOncePerSession(t *testing.T) {
 	}
 }
 
+func TestPeriodicWakeAcrossPromptAndWordEvents(t *testing.T) {
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_EVERY", "25")
+	dir := os.Getenv("SUBCONSCIOUS_AGENTS")
+	writeAgentFile(t, dir, "accounting-practice.md", "Check accounting decisions.")
+	writeAgentFile(t, dir, "history.md", "---\nwords: deadlock\n---\nCheck earlier incidents.")
+	event := hookTestEvent("s")
+	if err := h.a.writeSession("s", sessionState{Turns: map[string]int{"accounting-practice": 24, "history": 24}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, prompt := range []string{"<task-notification>finished</task-notification>", "ok", "deadlock"} {
+		event["prompt"] = prompt
+		hookRun(t, h.a, []string{"hook", "prompt"}, event)
+	}
+	state, err := h.a.readSession("s")
+	if err != nil || state.Turns["accounting-practice"] != 24 || state.Turns["history"] != 0 {
+		t.Fatalf("after word wake: turns=%v err=%v", state.Turns, err)
+	}
+	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "0")
+	hookRun(t, h.a, []string{"hook", "tool"}, event)
+	event["prompt"] = "Investigate the treatment of these outstanding entries please"
+	hookRun(t, h.a, []string{"hook", "prompt"}, event)
+	state, err = h.a.readSession("s")
+	if err != nil || state.Turns["accounting-practice"] != 25 {
+		t.Fatalf("after blocked wake: turns=%v err=%v", state.Turns, err)
+	}
+	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
+	hookRun(t, h.a, []string{"hook", "tool"}, event)
+	rows := hookEvents(t, h.a.state, "started")
+	if len(rows) != 2 || rows[1]["agent"] != "accounting-practice" || rows[1]["stimulus"] != "turns" {
+		t.Fatalf("started = %v", rows)
+	}
+}
+
 func TestHookTurnCounterAndPromptReset(t *testing.T) {
 	h := newHookHarness(t)
 	t.Setenv("SUBCONSCIOUS_EVERY", "25")
@@ -287,7 +321,7 @@ func TestHookUsesEachSubMindInterval(t *testing.T) {
 	event["prompt"] = "OK"
 	call("prompt")
 	wakes := map[int]string{25: "learned/25", 50: "default/50fast/50learned/25"}
-	for i := 1; i <= 50; i++ {
+	for i := 10; i <= 50; i++ {
 		before := len(h.calls)
 		call("tool")
 		got := ""

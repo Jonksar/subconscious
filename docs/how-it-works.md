@@ -34,7 +34,7 @@ Check the API version in the project and read the current official documentation
 The optional front matter starts on the first line and ends at the next `---` line. `words` accepts
 up to 20 comma-separated literal terms of 2 to 40 characters each. Matching ignores case. `when` is
 the sub-mind's trigger, one sentence of up to 400 characters. Put the research instructions in the
-body. All sub-minds start at 50 main-agent tool calls between turns wakes by default, configurable
+body. All sub-minds start with a periodic interval of 50 main-agent tool calls by default, configurable
 with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Plain Markdown files also use learned intervals
 and have no trigger or words.
 
@@ -81,7 +81,7 @@ configured. Use `record NAME` to read any sub-mind's history.
 
 ## Which prompts are researched
 
-- A user prompt resets each eligible sub-mind's tool call counter. A `prompt` stimulus wakes all eligible
+- A `prompt` stimulus wakes all eligible
   sub-minds and needs at least 40 characters and five words. Bare slash commands, leading tagged blocks and
   automation prefixes such as `issue-watch report` are skipped. Add prefixes with
   `SUBCONSCIOUS_SKIP_PREFIXES`, one per line.
@@ -89,8 +89,10 @@ configured. Use `record NAME` to read any sub-mind's history.
   response. A short prompt can also wake it this way if it passes the other prompt rules. Letters
   and digits mark the edges of a match. Each word wakes its sub-mind at most once per session.
 - Each main-agent tool call increments each eligible sub-mind's counter. A sub-mind wakes with a `turns`
-  stimulus when its counter reaches its current interval, and its own counter resets when the job
-  starts. A due turns wake takes precedence over a word match for that sub-mind.
+  stimulus when its counter reaches its current interval. Only starting research (prompt, word or turns)
+  resets that sub-mind's counter. Skipped prompts, notifications and failed launches leave it alone.
+  If a slot is busy, a due check stays due for the next main-agent tool call. A due turns wake takes
+  precedence over a word match.
 
 Turns wakes change the interval for that sub-mind across sessions. A decline, a successful run
 without a note, an undelivered note that expires, or an `ignored` verdict with a cause other than
