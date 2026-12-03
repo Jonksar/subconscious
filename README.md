@@ -91,12 +91,15 @@ Windows (PowerShell), into `%LOCALAPPDATA%\Programs\subconscious`, added to your
 irm https://github.com/Jonksar/subconscious/releases/latest/download/install.ps1 | iex
 ```
 
-The installers verify the download's SHA-256 and print the hook settings with the full path for your
-machine. Installed copies update themselves once a day; `SUBCONSCIOUS_AUTO_UPDATE=off` stops that, and
-`subconscious update` updates now. To build from source with Go 1.27 or newer, run `make install` in a
-clone; source builds do not update themselves.
+The installers verify the download's SHA-256 and print hook settings with the full path for your
+machine. Add those settings to `~/.claude/settings.json`. On Windows, the printed commands quote the
+full path and use forward slashes. See [Updates](docs/how-it-works.md#updates) for automatic and manual
+updates.
 
-Add the two hooks to `~/.claude/settings.json`:
+To build from source with Go 1.27 or newer, run `make install` in a clone. It writes
+`~/.local/bin/subconscious`. Put `~/.local/bin` on `PATH`, then add these hooks to
+`~/.claude/settings.json`. If Claude Code does not inherit that `PATH`, replace `subconscious` in each
+command with the quoted absolute path to the binary:
 
 ```json
 {

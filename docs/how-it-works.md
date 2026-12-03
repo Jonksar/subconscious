@@ -159,8 +159,8 @@ wakes. See the [accounting policy runbook](accounting-policy.md) for opt-in sett
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
 | `SUBCONSCIOUS_ACCOUNTING_SHADOW` | | `1` enables accounting shadow observations on macOS and Linux; see the [runbook](accounting-policy.md#shadow-observations). Windows does not write this private log. |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, retirement cache, learned intervals, notes, run directories and tune backups |
-| `SUBCONSCIOUS_AUTO_UPDATE` | | `off` stops the daily update check |
-| `SUBCONSCIOUS_UPDATE_URL` | `https://github.com/Jonksar/subconscious/releases/latest/download` | Where `update` and the installers fetch `VERSION`, `checksums.txt` and the binaries |
+| `SUBCONSCIOUS_AUTO_UPDATE` | | `off` disables automatic updates |
+| `SUBCONSCIOUS_UPDATE_URL` | `https://github.com/Jonksar/subconscious/releases/latest/download` | Release asset base URL for the updater and installers |
 
 `~` is the home directory on every OS, so on Windows the defaults are under `%USERPROFILE%`.
 
@@ -169,14 +169,22 @@ takes `--agent NAME` and `--cwd DIR`.
 
 ## Updates
 
-Release builds update themselves. At most once a day a hook starts a detached `subconscious auto-update`
-worker; the hook itself does no network work and prints nothing. The worker reads the release's `VERSION`,
-and when it is newer downloads this OS and architecture's binary, checks it against `checksums.txt` and
-renames it over the installed binary. On Windows the running `.exe` is renamed to `.exe.old` first and
-removed on the next start. The outcome is a ledger row: `updated`, or `update-failed` with the error. A
-failure leaves the current binary in place. `subconscious update` does the same in the foreground, and
-`--check` only reports. Builds from source report `dev` from `subconscious version` and never update
-themselves.
+Release builds check for updates when hooks run. A hook starts a detached `subconscious auto-update`
+worker at most once every 24 hours, using the modification time of `update-check` in the state directory.
+Scheduling adds no network calls or output to the hook. Without hook activity, no automatic check runs.
+
+The worker reads the release's `VERSION`. When it is newer, the worker downloads this OS and architecture's
+binary, verifies its SHA-256 against `checksums.txt`, checks the binary's version and replaces the installed
+binary. On macOS and Linux, a single rename replaces it. On Windows, the running `.exe` moves to `.exe.old`
+first; the next start removes it. Successful updates record an `updated` ledger row. Failures are silent,
+leave the current binary in place and record `update-failed` with the error. An up-to-date check records
+no row.
+
+`subconscious update` checks and installs in the foreground, reporting errors to the terminal.
+`subconscious update --check` only reports whether a newer release is available. The updater never
+downgrades. Builds from source report `dev` from `subconscious version` and never update automatically;
+a manual `subconscious update` installs the latest release over a `dev` build. Both installers fetch the
+platform binary and `checksums.txt` directly, without reading `VERSION`.
 
 ## Layout
 
