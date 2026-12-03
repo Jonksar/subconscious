@@ -190,6 +190,9 @@ func (x utilityEvidenceIndex) accept(e decisionEvidence) error {
 }
 
 func (a app) utilityCLI(args []string, out io.Writer) error {
+	if len(args) == 2 && args[0] == "price" {
+		return quoteReplayUsage(args[1], out)
+	}
 	if len(args) == 2 && args[0] == "record" {
 		var e decisionEvidence
 		if err := readStrictFile(args[1], &e); err != nil {
@@ -201,7 +204,7 @@ func (a app) utilityCLI(args []string, out io.Writer) error {
 		args = []string{"show"}
 	}
 	if len(args) > 2 || (args[0] != "show" && args[0] != "replay") {
-		return fmt.Errorf("usage: subconscious utility {record FILE,show [BASIS],replay [BASIS]}")
+		return fmt.Errorf("usage: subconscious utility {price FILE,record FILE,show [BASIS],replay [BASIS]}")
 	}
 	basis := "api"
 	if len(args) == 2 {
