@@ -51,8 +51,8 @@ flowchart TB
 | Words | A signal strong enough to capture attention unasked | Literal terms that wake one sub-mind, matched without a model call |
 | Trigger | A sub-mind takes only what is relevant to its job | One sentence saying when this research is worth doing; the sub-mind reads it first and declines if it does not fit |
 | Note | Content projected into consciousness | The finding a sub-mind sends |
-| Tuned in | Only sub-minds receiving what is in consciousness can learn from it | Every woken sub-mind sees the notes already in the main agent's awareness and how notes have been received lately |
-| Lingua franca | Sub-minds exchange information in a form they all understand | Every note has a kind, a claim, an action and sources |
+| Tuned in | Only sub-minds receiving what is in consciousness can learn from it | Each research task receives a snapshot of [shared context](how-it-works.md#notes-and-awareness) |
+| Lingua franca | Sub-minds exchange information in a form they all understand | A [structured note](how-it-works.md#notes-and-awareness) |
 | Peripheral awareness | Content is present, not yet acted on | A delivered note |
 | Attention | The system takes the content up | A note judged `used` |
 | Blocked | The system looks and lets it pass | A note judged `ignored`, with a cause |
@@ -66,7 +66,7 @@ flowchart TB
 ## Where the tool follows the model
 
 - **Each sub-mind decides alone.** There is no router. A sub-mind reads its own trigger and declines or
-  researches. Its task includes recent notes and feedback from other sub-minds.
+  researches.
 - **The response is the feedback.** The main agent is never asked to grade a note. What it did next is the
   evidence.
 - **Importance depends on the situation.** The record is shown overall and for the current working

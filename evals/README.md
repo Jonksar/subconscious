@@ -49,6 +49,8 @@ history and are made up.
 
 ## Results
 
+These runs used the original 24 cases, before the three shared-awareness cases were added.
+
 | Date | Model, effort | Correct | False alarms | Misses |
 |---|---|---|---|---|
 | 2026-11-26 | gpt-6-luna, medium | 23/24 | 1/14 (`already-has-it`: it repeated a fact the main agent had) | 0/10 |

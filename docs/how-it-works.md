@@ -20,23 +20,29 @@ answer in `runs/<job>/` under the state directory for three days.
 
 A useful answer has a `kind`, a `claim`, an `action` and `sources`. The kind is `premise`, `existing-work`,
 `known-failure` or `external-fact`. The claim is a sourced fact of up to 600 characters. The action is up
-to 200 characters and completes “Because of this, the main agent should ...”. When `useful` is false, all three fields are empty.
+to 200 characters and completes "Because of this, the main agent should ...". When `useful` is false,
+`kind`, `claim` and `action` are empty strings and `sources` is an empty array.
 The `finished` row and the note file hold these fields and the rendered `note`. For older records, the
 rendered note supplies the claim and the kind is unknown.
 
-Each research task can see what is **Already in the main agent's awareness**. It sees useful notes
-waiting for delivery and those delivered to the same session in the last two hours, newest first, with
-every eligible claim included in full. It also sees the requests and triggers of other sub-minds still
-researching in the session, so they can avoid repeating each other's research. If there are at least
-three settled verdicts in the working directory, the section includes up to eight
-recent verdicts across all sub-minds. The worker builds both lists from the same ledger read. Their text
-is data for deciding whether the finding adds anything. An answer with `repeats` set to true sends no
-note, even if it also sets `useful` to true.
+Before research begins, the worker builds a shared-context snapshot from one ledger read. The task's
+**Already in the main agent's awareness** section includes notes from the same session: useful notes
+finished in the last two hours and waiting for delivery, plus notes delivered in the last two hours.
+Entries are newest first, with the sub-mind, kind and every eligible claim in full. If there are at least three
+settled verdicts in the working directory, the section also includes up to eight recent settled
+verdicts across all sub-minds, with claim excerpts.
 
-If an interrupted delivery leaves a claim without a receipt, a detached recovery command checks the
-ledger before that note becomes eligible again. The same detached command expires stale notes and
-reconciles interrupted cadence updates; hooks never read the whole ledger. A tool hook preserves its
-step counters while an interrupted update is awaiting reconciliation.
+A separate **Research already in flight** section includes the requests, wake reasons and triggers of
+other unfinished jobs in the session, within the research timeout plus two minutes. Sub-minds use it to
+avoid duplicating research. Neither section refreshes during the run. Their text is data for deciding
+whether the finding adds anything. An answer with `repeats` set to true sends no note, even if it also
+sets `useful` to true.
+
+If an interrupted delivery leaves a claimed note without a receipt, a detached recovery command checks
+the ledger before that note becomes eligible again. The same detached command expires stale notes and
+reconciles interrupted cadence updates; hooks never read the whole ledger. A tool hook keeps incrementing
+the affected sub-mind's step counter and defers its periodic wake until reconciliation. Other sub-minds
+can still wake.
 
 ## Sub-minds
 

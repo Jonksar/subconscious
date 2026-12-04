@@ -72,7 +72,8 @@ Four sub-minds are built in: `existing-work`, `premise`, `known-failure` and `ex
 file of your own, only files run; `subconscious agents init` writes the four built-ins as files so you keep
 them.
 
-Woken sub-minds see the notes already in the main agent's context, so they do not repeat each other.
+Woken sub-minds get [shared context](docs/how-it-works.md#notes-and-awareness) to avoid repeating notes
+and research.
 
 ## Install
 
@@ -136,7 +137,7 @@ It helps when the answer is in your own history, and does little for facts the m
 
 | Measure | Result | Reproduce |
 |---|---|---|
-| Speak-or-stay-silent decision, 24 cases | 23 correct; 1 false alarm in 14 silent cases; 0 misses in 10 note cases | `subconscious eval evals/gate.jsonl` |
+| Speak-or-stay-silent decision, 24 cases | 23 correct; 1 false alarm in 14 silent cases; 0 misses in 10 note cases | [Historical eval results](evals/README.md#results); the current set has more cases |
 | Notes judged used | 13 of 40 reviewed (33%); 23 ignored, 4 unclear | `subconscious review`, then `subconscious stats` |
 | Runs that sent a note | 43 of 74 runs (58%) | `subconscious stats` |
 | Cost per run | about 99,000 input tokens, 63% cached; median 32 s | `subconscious stats` |
