@@ -210,6 +210,9 @@ func slices_contains(list []string, part string) bool {
 // Tests deliver every note unless they say otherwise, and never scan the real transcripts.
 func init() {
 	os.Setenv("SUBCONSCIOUS_WITHHOLD", "0")
+	if _, set := os.LookupEnv("SUBCONSCIOUS_PRICE_CARD"); !set {
+		os.Setenv("SUBCONSCIOUS_PRICE_CARD", "") // never the developer's own card
+	}
 	os.Setenv("SUBCONSCIOUS_TRANSCRIPTS", filepath.Join(os.TempDir(), "subconscious-no-transcripts"))
 }
 

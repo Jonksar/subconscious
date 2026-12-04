@@ -8,7 +8,9 @@ recovery. There is no expiry date or automatic switch to fitness selection.
 
 ## Price cards
 
-Set `SUBCONSCIOUS_PRICE_CARD` to an absolute path to a JSON file. Supply one row per model and effective date. Give
+Put the price card at `~/.config/subconscious/prices.json`, or set `SUBCONSCIOUS_PRICE_CARD` to an
+absolute path to another JSON file (set it empty for no card). The default location makes every
+session price alike, whatever project it runs in. Supply one row per model and effective date. Give
 each row a durable version and use the exact model identifier reported by the harness. Each call
 retains a snapshot of the rate in effect on the UTC date of the call. All four categories are required.
 Explicit zero is valid for an unbilled cache category. Use `quota_estimate` for estimated subscription

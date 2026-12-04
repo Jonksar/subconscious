@@ -287,7 +287,7 @@ func meanOf(x []float64, weights ...[]float64) estimate {
 
 // betaRate is a Beta posterior for k successes in n trials, shrunk toward prior.
 func betaRate(k, n int, prior float64) [3]float64 {
-	prior = min(max(prior, .01), .99)
+	prior, k = min(max(prior, .01), .99), min(max(k, 0), n)
 	b := distuv.Beta{Alpha: float64(k) + priorStrength*prior, Beta: float64(n-k) + priorStrength*(1-prior)}
 	return [3]float64{b.Quantile(interval90), b.Mean(), b.Quantile(1 - interval90)}
 }
@@ -437,7 +437,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			if usd, ok := known(row.Calls); ok {
 				j.rule.research = append(j.rule.research, usd)
 			}
-		case row.Event == "delivered":
+		case row.Event == "delivered" && !j.delivered: // a note delivered again is still one note
 			j.rule.Notes++
 			j.at, j.delivered, j.held = row.At, true, row.WithholdP
 		case row.Event == "withheld":

@@ -102,7 +102,15 @@ func decodeStrict(data []byte, value any) error {
 
 func readPrices() (priceBook, error) {
 	var book priceBook
-	path := os.Getenv("SUBCONSCIOUS_PRICE_CARD")
+	path, set := os.LookupEnv("SUBCONSCIOUS_PRICE_CARD")
+	if !set { // every session prices alike, whatever project it runs in
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, ".config", "subconscious", "prices.json")
+			if _, err := os.Stat(path); err != nil {
+				path = ""
+			}
+		}
+	}
 	if path == "" {
 		return book, nil
 	}
