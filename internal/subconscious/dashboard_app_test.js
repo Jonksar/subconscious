@@ -188,8 +188,11 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "api", price_card: "configured.json" });
   assert.equal($("price-warning").textContent, "No recorded API rate for reported. Price card: configured.json.");
   poll();
-  await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "quota_estimate" });
-  assert.match($("price-warning").textContent, /No recorded quota estimate rate for reported.*price future calls\./);
+  await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "quota_estimate", price_card: "/home/test/.config/subconscious/prices.json" });
+  assert.equal($("price-warning").textContent, "No recorded quota estimate rate for reported. Price card: /home/test/.config/subconscious/prices.json.");
+  poll();
+  await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "api", price_card: "" });
+  assert.match($("price-warning").textContent, /SUBCONSCIOUS_PRICE_CARD is empty, so pricing is disabled\. Unset it to use the default card\./);
 
   poll();
   await succeed(requests.at(-1), true, 0, {

@@ -3,7 +3,9 @@ package subconscious
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,4 +72,70 @@ func TestPriceReplayArmRejectsIncompleteEvidence(t *testing.T) {
 	if _, err := priceReplayArm([]replayCall{valid}, book, now); err == nil {
 		t.Fatal("quota rate accepted")
 	}
+}
+
+func TestQuoteReplayUsageResolvesDefaultAndExplicitPriceCards(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	card := filepath.Join(home, ".config", "subconscious", "prices.json")
+	if err := os.MkdirAll(filepath.Dir(card), 0700); err != nil {
+		t.Fatal(err)
+	}
+	book := priceBook{Schema: 1, Rates: []priceRate{{Model: "main", Version: "default", Effective: "2026-01-01", Basis: "api", Input: 1, Output: 2}}}
+	if err := writeJSON(card, book); err != nil {
+		t.Fatal(err)
+	}
+	zero, million := int64(0), int64(1_000_000)
+	call := replayCall{Model: "main", At: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Input: &million, Read: &zero, Write5: &zero, Write60: &zero, Output: &zero}
+	manifest := filepath.Join(t.TempDir(), "usage.json")
+	if err := writeJSON(manifest, replayUsage{1, []replayCall{call}, []replayCall{call}}); err != nil {
+		t.Fatal(err)
+	}
+	quote := func(wantVersion, wantError string) {
+		t.Helper()
+		var out bytes.Buffer
+		err := quoteReplayUsage(manifest, &out)
+		if wantError != "" {
+			if err == nil || !strings.Contains(err.Error(), wantError) || out.Len() != 0 {
+				t.Fatalf("quote = %s, error = %v, want %q", &out, err, wantError)
+			}
+			return
+		}
+		var result struct{ Control replayArmPrice }
+		if err != nil || json.Unmarshal(out.Bytes(), &result) != nil || len(result.Control.Calls) != 1 || result.Control.Calls[0].Rate.Version != wantVersion {
+			t.Fatalf("quote = %s, error = %v", &out, err)
+		}
+	}
+	if err := os.Unsetenv("SUBCONSCIOUS_PRICE_CARD"); err != nil {
+		t.Fatal(err)
+	}
+	quote("default", "")
+	override := filepath.Join(t.TempDir(), "override.json")
+	book.Rates[0].Version = "override"
+	if err := writeJSON(override, book); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", override)
+	quote("override", "")
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	quote("", "no dated API rate")
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "relative.json")
+	quote("", "price card path must be absolute")
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", filepath.Join(t.TempDir(), "missing.json"))
+	quote("", "missing.json")
+	if err := os.Unsetenv("SUBCONSCIOUS_PRICE_CARD"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(card); err != nil {
+		t.Fatal(err)
+	}
+	quote("", "no dated API rate")
+	if err := os.Remove(filepath.Dir(card)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Dir(card), []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	quote("", "prices.json")
 }

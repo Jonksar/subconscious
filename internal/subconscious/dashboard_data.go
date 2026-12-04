@@ -154,13 +154,17 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 		active[mind.Name] = true
 	}
 
+	priceCard, _, priceError := priceCardPath()
 	data := dashboardPayload{
 		Basis: basis, Days: days, Mind: filter.Mind, Project: filter.Project, Trend: make([]dashboardDay, days), Minds: []dashboardMind{},
 		LedgerRows: len(rows), UnreadableLines: unreadable, StateDir: a.state,
-		PriceCard: os.Getenv("SUBCONSCIOUS_PRICE_CARD"),
+		PriceCard: priceCard,
 	}
-	if _, err := readPrices(); err != nil {
-		data.PriceError = err.Error()
+	if priceError == nil {
+		_, priceError = readPrices()
+	}
+	if priceError != nil {
+		data.PriceError = priceError.Error()
 	}
 	dayIndex := make(map[string]*dashboardDay, days)
 	now = now.Local()

@@ -286,8 +286,11 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 				if !takesTurn(owner, mind.Rival, group) {
 					owner = mind.Rival
 				}
+				if liveSnapshot == nil {
+					liveSnapshot = live()
+				}
 				for _, term := range common {
-					if a.wakes(owner, ruleStimulus("word", term), group) {
+					if (!liveSnapshot[agentLock(session, owner)] || state.Words[owner+"/"+term]) && a.wakes(owner, ruleStimulus("word", term), group) {
 						word, shared = term, true
 						break
 					}

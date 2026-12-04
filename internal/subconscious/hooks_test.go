@@ -30,11 +30,28 @@ func newHookHarness(t *testing.T) *hookHarness {
 	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "")
 	t.Setenv("SUBCONSCIOUS_TIMEOUT", "300")
 	h := &hookHarness{a: app{state: t.TempDir()}}
+	hookDeliveryPolicy(t, h.a, "research/")
 	h.a.spawn = func(runDir string) (int, error) {
 		h.calls = append(h.calls, runDir)
 		return os.Getpid(), nil
 	}
 	return h
+}
+
+func hookDeliveryPolicy(t *testing.T, a app, rules ...string) {
+	t.Helper()
+	policy := a.policy()
+	for _, rule := range rules {
+		p, known := policy[rule]
+		p.Need = 0
+		if !known {
+			p.Wake = 1
+		}
+		policy[rule] = p
+	}
+	if err := writeJSON(filepath.Join(a.state, "rules.json"), policy); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func hookRun(t *testing.T, a app, args []string, event any) string {
@@ -233,6 +250,7 @@ printf '{"repeats":false,"useful":true,"kind":"premise","claim":"%s","action":"c
 			}
 		}
 	}
+	hookDeliveryPolicy(t, h.a, "history/prompt", "upstream/prompt")
 	text := hookToolText(t, hookRun(t, h.a, []string{"hook", "tool"}, event))
 	for _, want := range []string{"Subconscious notes (history, upstream)", "(history, premise) History fact.", "(upstream, premise) Upstream fact."} {
 		if !strings.Contains(text, want) {

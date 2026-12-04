@@ -93,7 +93,7 @@ Check the API version in the project and read the current official documentation
 The optional front matter starts on the first line and ends at the next `---` line. `words` accepts
 up to 20 comma-separated literal terms of 2 to 40 characters each. Matching ignores case. `when` is
 the sub-mind's trigger, one sentence of up to 400 characters. Put the research instructions in the
-body. All sub-minds start with a periodic interval of 50 main-agent tool calls by default, configurable
+body. All sub-minds have a fixed periodic interval of 50 main-agent tool calls by default, configurable
 with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. How often a periodic wake actually runs is the
 rule's learned wake share (see [Persistence](#persistence)). Plain Markdown files have no trigger or
 words.
@@ -107,8 +107,10 @@ sub-mind.
 
 A rule is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`).
 After research or follow-up completes, the detached worker measures each observed rule from the ledger
-and the agents' own transcripts when the last report is at least six hours old
-(`subconscious value`, [model](inventor-utility.md#rule-value)) and makes one of three calls:
+and the agents' own transcripts over the last seven days when the last report is at least six hours old.
+`subconscious value` publishes the same seven-day policy, report and history on demand.
+`subconscious value DAYS` reads an explicit 1-to-365-day window without publishing changes
+([model](inventor-utility.md#rule-value)). The report makes one of three calls:
 
 - **keep**: utility per wake is above zero even at the pessimistic end of its interval.
 - **retire**: after at least 20 wakes, utility is below zero even at the optimistic end.
@@ -184,12 +186,12 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
   by judge. Historical runs and verdicts still count in these totals. Its sub-mind line separately
   counts sub-minds the value report has valued, those not yet valued, and retired sub-minds. Its binding line
   counts groups bound, notes merged, conflicts and failed binder attempts in the seven-day stats window.
-- `subconscious record [NAME]` shows each sub-mind's totals, including merged notes, and current
-  interval. A named record also shows the starting interval and a breakdown by stimulus, word and ignored
+- `subconscious record [NAME]` shows each sub-mind's totals, including merged notes, and configured
+  fixed interval. A named record also shows a breakdown by stimulus, word and ignored
   cause, with recent verdicts. Research jobs see a short record from the first verdict, including verdicts for the
   current working directory.
 - `subconscious tune NAME` uses the `claude` CLI to propose file edits after ten verdicts. It prints a
-  diff and the reasons for the changes. Its analysis includes the current interval. It uses
+  diff and the reasons for the changes. Its analysis includes the configured interval. It uses
   `claude-fable-5-2`, retrying a failed call with `claude-opus-5-5`. Add `--apply` to back up the old
   file under `tuned/` and write the new one.
 - `subconscious eval FILE` runs the decision bar in a closed run with search, memory, shell and hooks
@@ -213,14 +215,13 @@ price cards, evidence JSON, replay and budget settings.
 | `SUBCONSCIOUS_TIMEOUT` | `300` | Default timeout in seconds for Codex jobs; binding uses 90 seconds |
 | `SUBCONSCIOUS_BIND_WAIT` | `45` | Maximum seconds from the first saved note to wait for the other jobs and the binder. Zero disables waiting. |
 | `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Research and follow-up jobs at once across all sessions |
-| `SUBCONSCIOUS_EVERY` | `50` | Default starting interval in main-agent tool calls, clamped to 25–1000. |
+| `SUBCONSCIOUS_EVERY` | `50` | Fixed periodic interval in main-agent tool calls, clamped to 25–1000. |
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
 | `SUBCONSCIOUS` | | `off` disables research for that process |
-| `SUBCONSCIOUS_PRICE_CARD` | | JSON price schedule for model usage and inventor reservations |
+| `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for model usage and inventor reservations; set empty for no card |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
 | `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` | | Optional token executable for isolated inventor calls; see the [inventor runbook](inventor-utility.md#run-the-inventor). |
-| `SUBCONSCIOUS_WITHHOLD` | `0.5` | Ceiling on the share of a rule's notes withheld for comparison; `0` turns withholding off |
 | `SUBCONSCIOUS_VARY` | | `0` stops the learning loop from writing variants of sub-minds it cannot keep |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, retirement cache, value reports and learned wake shares, variants, notes, binding groups, run directories and tune backups |
 | `SUBCONSCIOUS_AUTO_UPDATE` | | `off` disables automatic updates |

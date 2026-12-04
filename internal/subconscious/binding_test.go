@@ -57,6 +57,7 @@ func TestBindingValidation(t *testing.T) {
 
 func TestBindingHoldDeadlineAndLateNotes(t *testing.T) {
 	h := newHookHarness(t)
+	hookDeliveryPolicy(t, h.a, "first/")
 	t.Setenv("SUBCONSCIOUS_BIND_WAIT", "45")
 	path := hookPlant(t, h.a.state, "s1", "first", 0)
 	var n noteRecord
@@ -119,6 +120,7 @@ func TestBindingRunsOutsideLockAndFallsBack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			workerEnv(t)
 			h := newHookHarness(t)
+			hookDeliveryPolicy(t, h.a, "a/", "b/", "c/", "late/")
 			t.Setenv("SUBCONSCIOUS_BIND_WAIT", "45")
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
 if [ "$1" = mcp ]; then printf '%s' '[]'; exit; fi
@@ -209,6 +211,7 @@ exit "$BINDING_EXIT"`))
 
 func TestBindingDeadlinePartitionsAlreadyFinishedLateNotes(t *testing.T) {
 	h := newHookHarness(t)
+	hookDeliveryPolicy(t, h.a, "a/", "b/", "c/")
 	t.Setenv("SUBCONSCIOUS_BIND_WAIT", "45")
 	first := nowSeconds() - 50
 	for i, id := range []string{"a", "b", "c"} {
@@ -243,6 +246,7 @@ func TestBindingDeadlinePartitionsAlreadyFinishedLateNotes(t *testing.T) {
 
 func TestBindingSkipsWhenLessThanTwentySecondsRemain(t *testing.T) {
 	h := newHookHarness(t)
+	hookDeliveryPolicy(t, h.a, "a/", "b/")
 	t.Setenv("SUBCONSCIOUS_BIND_WAIT", "45")
 	for _, id := range []string{"a", "b"} {
 		path := hookPlant(t, h.a.state, "s1", id, 0)
@@ -271,6 +275,7 @@ func TestOverdueBinderReleasesNotesAndDiscardsResult(t *testing.T) {
 		t.Run(first, func(t *testing.T) {
 			workerEnv(t)
 			h := newHookHarness(t)
+			hookDeliveryPolicy(t, h.a, "a/", "b/")
 			t.Setenv("SUBCONSCIOUS_BIND_WAIT", "45")
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
 if [ "$1" = mcp ]; then printf '%s' '[]'; exit; fi
@@ -319,6 +324,7 @@ printf '%s' '{"keep":[{"id":"a","conflict":""}],"merged":[{"id":"b","into":"a"}]
 
 func TestBindingDeadWorkerReleasesGroupAndOtherNotes(t *testing.T) {
 	h := newHookHarness(t)
+	hookDeliveryPolicy(t, h.a, "a/", "b/")
 	for _, id := range []string{"a", "b"} {
 		if err := h.a.saveNote(job{ID: id, Group: "group", Session: "s1", Agent: id}, outcome{Note: "Fact " + id, Sources: []string{}}); err != nil {
 			t.Fatal(err)
@@ -344,6 +350,7 @@ func TestBindingDeadWorkerReleasesGroupAndOtherNotes(t *testing.T) {
 
 func TestBindingPublishedResultRecoversBeforeMergedRows(t *testing.T) {
 	h := newHookHarness(t)
+	hookDeliveryPolicy(t, h.a, "a/", "b/")
 	var notes []noteRecord
 	for _, id := range []string{"a", "b"} {
 		if err := h.a.saveNote(job{ID: id, Group: "group", Session: "s1", Agent: id}, outcome{Note: "Fact " + id, Sources: []string{}}); err != nil {

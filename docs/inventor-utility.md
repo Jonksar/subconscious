@@ -145,12 +145,13 @@ There is no second contribution from the rollup.
 
 ## Rule value
 
-`subconscious value [DAYS]` (default 30) estimates what each rule is worth from logs alone. A rule
+`subconscious value` estimates what each rule is worth from the last 7 days of logs and publishes
+the policy and report described below. `subconscious value DAYS` measures an explicit window of
+1 to 365 days without changing policy, the saved report or history. A rule
 is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`), so a
-word that does not pay can be dropped on its own. It runs only when invoked, calls
-no model and re-runs nothing. With a window it is read-only. The method does not assume a task
-domain: it reads
-the host's transcripts by shape (messages, tool calls, human turns).
+word that does not pay can be dropped on its own. Detached workers also refresh the standing report
+as described below. Measurement calls no model and re-runs nothing. The method does not assume a
+task domain: it reads the host's transcripts by shape (messages, tool calls, human turns).
 
 ```text
 utility per wake = P(note) × (P(used | note) × G − attention − judging) − research
@@ -212,10 +213,10 @@ notes sit in priced sessions, `G` becomes discarded work after withheld notes mi
 ones, per delivered note, weighted by the logged probabilities.
 
 Withholding costs the value of the note, so it follows the need for learning. The share for a rule
-is `SUBCONSCIOUS_WITHHOLD` (default 0.5, `0` turns it off) times that rule's need: 1 while zero sits
+is the fixed ceiling of 0.5 times that rule's need: 1 while zero sits
 in the middle of its utility interval or nothing is known, falling to 0 as the interval moves off
 zero and the keep-or-retire call is made. An even split is the fastest way to the first 20 withheld
-and 20 delivered notes, so a rule starts there. The configured ceiling cannot exceed 0.5. The draw
+and 20 delivered notes, so a rule starts there. The draw
 depends only on the job ID, and the hook reads only the policy file, never the ledger. Retrying a
 note under the same policy keeps both its probability and its withholding decision unchanged.
 
@@ -248,14 +249,13 @@ directory, or `unknown` when absent. Each chart has a table view with its exact 
 - **Delivery lag** buckets time from research finish to delivery by used and unused notes, with a separate bucket for notes that expired undelivered.
 - **Research cost per run** compares median and interquartile cost by sub-mind in dollars or tokens, with a thinner range for declines.
 - **When research happens** shows runs by local weekday and hour, using wake time or finish time for older entries without a wake.
-- **Learned intervals** shows recorded turns changes as steps, with reference lines at 25 and 1,000 turns.
+- **Wake interval history** shows historical turns changes as steps, with reference lines at 25 and 1,000 turns. Current periodic intervals stay fixed at the configured value; learned wake shares control how often those stimuli run.
 - **Projects** ranks the top 10 by completed runs and splits them by the same four outcomes as the daily trend.
 - **Utility evidence** shows decision coverage and a waterfall of known benefit, costs, and net using frozen accounting.
-- **Sub-minds** is the sortable detail view for wakes, delivery, verdicts, learned intervals, and spend.
+- **Sub-minds** is the sortable detail view for wakes, delivery, verdicts, configured intervals, and spend.
 
 Paired main-and-incumbent cost differences have their own waterfall step because those records
 store a single difference. The inventor lineage is already included in the population total.
-The accounting shadow panel shows proposals and capacity for the whole 512 KiB log.
 The footer shows ledger coverage, the latest event, and the state directory.
 
 ## Run the inventor

@@ -393,6 +393,96 @@ func TestHookDeclinedSharedWordKeepsExclusiveOpportunities(t *testing.T) {
 	}
 }
 
+func TestHookBusySharedWordOwnerKeepsExclusiveOpportunities(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, busy := range []string{"", "cache", "cache-v1"} {
+			for _, full := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/busy=%s/full=%t", via, busy, full), func(t *testing.T) {
+					h := newHookHarness(t)
+					hookRivals(t, h, "deadlock, panic, oomkilled", "panic, deadlock, deprecated")
+					if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{
+						"cache/word:deadlock": {Wake: 0}, "cache-v1/word:deadlock": {Wake: 0},
+					}); err != nil {
+						t.Fatal(err)
+					}
+					owners := map[string]bool{}
+					for i := range 32 {
+						session := fmt.Sprintf("s%d", i)
+						if err := h.a.writeSession(session, sessionState{Turns: map[string]int{"cache": 13, "cache-v1": 2}}); err != nil {
+							t.Fatal(err)
+						}
+						if busy != "" {
+							path := filepath.Join(h.a.state, "running", agentLock(session, busy))
+							if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+								t.Fatal(err)
+							}
+							if err := os.WriteFile(path, []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
+								t.Fatal(err)
+							}
+						}
+						event := hookTestEvent(session)
+						event["prompt"], event["tool_response"] = "deadlock panic oomkilled deprecated", "deadlock panic oomkilled deprecated"
+						before := len(hookEvents(t, h.a.state, "started"))
+						if full {
+							cap := "0"
+							if busy != "" {
+								cap = "1"
+							}
+							t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", cap)
+							hookRun(t, h.a, []string{"hook", via}, event)
+							state, err := h.a.readSession(session)
+							if rows := hookEvents(t, h.a.state, "started")[before:]; err != nil || len(rows) != 0 || len(state.Words) != 0 {
+								t.Fatalf("full capacity started=%v, words=%v, error=%v", rows, state.Words, err)
+							}
+						}
+						t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
+						hookRun(t, h.a, []string{"hook", via}, event)
+						rows := hookEvents(t, h.a.state, "started")[before:]
+						if len(rows) != 1 {
+							t.Fatalf("available word starts=%v, want one", rows)
+						}
+						row := rows[0]
+						owner := "cache"
+						turn := sha256.Sum256([]byte("turn cache cache-v1 " + row["group"].(string)))
+						if turn[0]&1 != 0 {
+							owner = "cache-v1"
+						}
+						owners[owner] = true
+						wantName, wantWord := owner, "panic"
+						if owner == busy {
+							wantName, wantWord = "cache", "oomkilled"
+							if busy == "cache" {
+								wantName, wantWord = "cache-v1", "deprecated"
+							}
+						}
+						if row["agent"] != wantName || row["word"] != wantWord || row["stimulus"] != "word" {
+							t.Fatalf("owner=%s, busy=%s, start=%v, want %s/%s", owner, busy, row, wantName, wantWord)
+						}
+						state, err := h.a.readSession(session)
+						if err != nil || !state.Words[wantName+"/"+wantWord] || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
+							t.Fatalf("started word state=%+v, error=%v", state, err)
+						}
+						shared := wantWord == "panic"
+						wantSeen := 1
+						if shared {
+							wantSeen = 2
+						}
+						if state.Words["cache/panic"] != shared || state.Words["cache-v1/panic"] != shared || state.Words["cache/deadlock"] || state.Words["cache-v1/deadlock"] || len(state.Words) != wantSeen {
+							t.Fatalf("word consumption=%v, shared=%t", state.Words, shared)
+						}
+						if err := os.RemoveAll(filepath.Join(h.a.state, "running")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if len(owners) != 2 {
+						t.Fatalf("did not exercise both shared owners: %v", owners)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestHookRivalsShareMatchingWordsDespiteOrder(t *testing.T) {
 	for _, via := range []string{"prompt", "tool"} {
 		t.Run(via, func(t *testing.T) {
@@ -879,6 +969,7 @@ printf '%s' '{"repeats":false,"useful":true,"kind":"premise","claim":"A finding 
 			if record.Stimulus != tc.stimulus || record.Word != tc.word {
 				t.Fatalf("note record = %+v", record)
 			}
+			hookDeliveryPolicy(t, h.a, "research/"+ruleStimulus(tc.stimulus, tc.word))
 			text := hookToolText(t, hookRun(t, h.a, []string{"hook", "tool"}, map[string]string{"session_id": "s"}))
 			if !strings.Contains(text, tc.want) || !strings.Contains(text, "A finding from research.") {
 				t.Fatalf("note = %q", text)

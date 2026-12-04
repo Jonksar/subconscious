@@ -206,6 +206,60 @@ func TestDashboardSnapshotTracksAllInputsAndCalendarDay(t *testing.T) {
 	}
 }
 
+func TestDashboardCacheTracksDefaultPriceCard(t *testing.T) {
+	testAgentsDir(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	if err := os.Unsetenv("SUBCONSCIOUS_PRICE_CARD"); err != nil {
+		t.Fatal(err)
+	}
+	card := filepath.Join(home, ".config", "subconscious", "prices.json")
+	if err := os.MkdirAll(filepath.Dir(card), 0700); err != nil {
+		t.Fatal(err)
+	}
+	handler := (app{state: t.TempDir()}).dashboardHandler("127.0.0.1", "7843")
+	etag := ""
+	check := func(path string, invalid bool) {
+		t.Helper()
+		response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag)
+		var data dashboardPayload
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &data) != nil || response.Header().Get("ETag") == etag {
+			t.Fatalf("changed price card = %d/%s/%v", response.Code, response.Body, response.Header())
+		}
+		if data.PriceCard != path || (data.PriceError != "") != invalid {
+			t.Fatalf("price card = %q, error = %q", data.PriceCard, data.PriceError)
+		}
+		etag = response.Header().Get("ETag")
+		if cached := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag); cached.Code != http.StatusNotModified {
+			t.Fatalf("unchanged price card = %d/%s", cached.Code, cached.Body)
+		}
+	}
+	check(card, false)
+	if err := os.WriteFile(card, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(card, true)
+	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{{Model: "main", Version: "v1", Effective: "2026-01-01", Basis: "api", Input: 1, Output: 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	check(card, false)
+	if err := os.Remove(card); err != nil {
+		t.Fatal(err)
+	}
+	check(card, false)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	check("", false)
+	if err := os.WriteFile(card, []byte("{broken again"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cached := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag); cached.Code != http.StatusNotModified {
+		t.Fatalf("disabled price card changed cache = %d/%s", cached.Code, cached.Body)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	check(card, true)
+}
+
 func TestDashboardCacheTracksAgentFilesAndAdmissions(t *testing.T) {
 	agents := testAgentsDir(t)
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")

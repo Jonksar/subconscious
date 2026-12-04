@@ -254,7 +254,10 @@ func (a app) dashboardSnapshot(now time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	priceCard := os.Getenv("SUBCONSCIOUS_PRICE_CARD")
+	priceCard, _, err := priceCardPath()
+	if err != nil {
+		return "", err
+	}
 	if path := priceCard; filepath.IsAbs(path) {
 		paths = append(paths, path)
 	}

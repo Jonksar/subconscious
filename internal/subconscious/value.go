@@ -25,7 +25,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -658,7 +657,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 }
 
 func (a app) valueCLI(args []string, out io.Writer) error {
-	days := 30
+	var days int
 	if len(args) > 1 {
 		return fmt.Errorf("usage: subconscious value [DAYS]")
 	}
@@ -685,9 +684,6 @@ const withholdMax = 0.5
 
 func (a app) withholdRate(note noteRecord) float64 {
 	limit := withholdMax
-	if v, err := strconv.ParseFloat(os.Getenv("SUBCONSCIOUS_WITHHOLD"), 64); err == nil && v >= 0 && v <= 0.5 {
-		limit = v
-	}
 	rule := agentName(note.Agent) + "/" + ruleStimulus(note.Stimulus, note.Word)
 	if p, known := a.policy()[rule]; known { // no report yet, or a new rule: the need is greatest
 		limit *= p.Need

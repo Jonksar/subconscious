@@ -631,9 +631,7 @@ func slices_contains(list []string, part string) bool {
 	return strings.Contains(strings.Join(list, "\n"), part)
 }
 
-// Tests deliver every note unless they say otherwise, and never scan the real transcripts.
 func init() {
-	os.Setenv("SUBCONSCIOUS_WITHHOLD", "0")
 	os.Setenv("SUBCONSCIOUS_VARY", "0")
 	if _, set := os.LookupEnv("SUBCONSCIOUS_PRICE_CARD"); !set {
 		os.Setenv("SUBCONSCIOUS_PRICE_CARD", "") // never the developer's own card
@@ -860,7 +858,6 @@ func TestLearnHonorsActiveClaimAndReleasesItOnFailure(t *testing.T) {
 }
 
 func TestWithholdingUsesSeparateTriggerWordRules(t *testing.T) {
-	t.Setenv("SUBCONSCIOUS_WITHHOLD", "0.5")
 	h := newHookHarness(t)
 	a := h.a
 	if err := writeJSON(filepath.Join(a.state, "rules.json"), map[string]rulePolicy{
@@ -895,39 +892,66 @@ func TestWithholdingUsesSeparateTriggerWordRules(t *testing.T) {
 	if rows := hookEvents(t, a.state, "withheld"); len(rows) != 1 || rows[0]["withhold_p"] != .5 {
 		t.Fatalf("learning word withholds = %v", rows)
 	}
-	if p := a.withholdRate(noteRecord{Agent: "mind", Stimulus: "word", Word: "new"}); p != .5 {
-		t.Fatalf("new word inherited another word's policy: %v", p)
+	plant("hello", "new")
+	if output := hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
+		t.Fatalf("unmeasured word reached the agent: %q", output)
+	}
+	if rows := hookEvents(t, a.state, "withheld"); len(rows) != 2 || rows[1]["withhold_p"] != .5 {
+		t.Fatalf("new word inherited another word's policy: %v", rows)
 	}
 }
 
-func TestWithholdingUsesPolicyAndStableJobHash(t *testing.T) {
-	a := app{state: t.TempDir()}
-	if err := writeJSON(filepath.Join(a.state, "rules.json"), map[string]rulePolicy{"mind/prompt": {Need: .4, Wake: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, ceiling := range []string{"0.5", "1", "invalid"} {
-		t.Setenv("SUBCONSCIOUS_WITHHOLD", ceiling)
-		for job, want := range map[string]bool{"hello": true, "world": false} {
-			for range 100 {
-				p, held := a.withhold(noteRecord{Agent: "mind", Stimulus: "prompt", Job: job})
-				if p != .2 || held != want {
-					t.Fatalf("ceiling %q, job %q: probability %v, withheld %v", ceiling, job, p, held)
+func TestHookWithholdingUsesPolicyAndStableJobHash(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		need      float64
+		known     bool
+		p         float64
+		held      bool
+		heldWorld bool
+	}{
+		{"unmeasured", 0, false, .5, true, true},
+		{"learning", .4, true, .2, true, false},
+		{"decided", 0, true, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 3 {
+				for _, job := range []string{"hello", "world"} {
+					h := newHookHarness(t)
+					policy := map[string]rulePolicy{}
+					if tc.known {
+						policy["research/"] = rulePolicy{Need: tc.need, Wake: 1}
+					}
+					if err := writeJSON(filepath.Join(h.a.state, "rules.json"), policy); err != nil {
+						t.Fatal(err)
+					}
+					hookPlant(t, h.a.state, "s1", job, 0)
+					output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1"))
+					held := tc.held
+					if job == "world" {
+						held = tc.heldWorld
+					}
+					event := "delivered"
+					if held {
+						event = "withheld"
+					}
+					if rows := hookEvents(t, h.a.state, event); len(rows) != 1 || rows[0]["withhold_p"] != tc.p || strings.Contains(output, hookNote) == held {
+						t.Fatalf("job %q: output %q, %s rows %v", job, output, event, rows)
+					}
+					if _, err := os.Stat(filepath.Join(h.a.state, "withheld.json")); !os.IsNotExist(err) {
+						t.Fatalf("withholding created counter state: %v", err)
+					}
 				}
 			}
-		}
-	}
-	t.Setenv("SUBCONSCIOUS_WITHHOLD", "0")
-	if p, held := a.withhold(noteRecord{Agent: "mind", Stimulus: "prompt", Job: "hello"}); p != 0 || held {
-		t.Fatalf("disabled withholding = %v, %v", p, held)
-	}
-	if _, err := os.Stat(filepath.Join(a.state, "withheld.json")); !os.IsNotExist(err) {
-		t.Fatalf("withholding created counter state: %v", err)
+		})
 	}
 }
 
 func TestWithholdingRestoresNoteAfterTerminalPublicationFailure(t *testing.T) {
-	t.Setenv("SUBCONSCIOUS_WITHHOLD", "0.5")
 	h := newHookHarness(t)
+	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{"research/": {Need: 1, Wake: 1}}); err != nil {
+		t.Fatal(err)
+	}
 	path := hookPlant(t, h.a.state, "s1", "j1", 0)
 	ledger := filepath.Join(h.a.state, "ledger.jsonl")
 	if err := os.Mkdir(ledger, 0o700); err != nil {
@@ -963,8 +987,10 @@ func TestWithholdingRestoresNoteAfterTerminalPublicationFailure(t *testing.T) {
 }
 
 func TestHookWithholdsByNeedAndStillChecksIn(t *testing.T) {
-	t.Setenv("SUBCONSCIOUS_WITHHOLD", "0.5") // the job ID "j1" draws below 0.1
 	h := newHookHarness(t)
+	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{"research/": {Need: 1, Wake: 1}}); err != nil {
+		t.Fatal(err)
+	}
 	hookPlant(t, h.a.state, "s1", "j1", 0)
 	if output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
 		t.Fatalf("a withheld note reached the agent: %q", output)
@@ -982,18 +1008,6 @@ func TestHookWithholdsByNeedAndStillChecksIn(t *testing.T) {
 	}
 	if len(hookEvents(t, h.a.state, "checked")) != 1 || len(hookEvents(t, h.a.state, "reviewed")) != 0 {
 		t.Fatal("a withheld note's verdict was recorded as a review")
-	}
-	// A rule whose keep-or-retire call is made has no need for learning, so nothing is withheld.
-	rule := "research/"
-	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{rule: {Need: 0, Wake: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	agent, stimulus, _ := strings.Cut(rule, "/")
-	if p := h.a.withholdRate(noteRecord{Agent: agent, Stimulus: stimulus}); p != 0 {
-		t.Fatalf("a decided rule still withholds with probability %v", p)
-	}
-	if p := h.a.withholdRate(noteRecord{Agent: "new-mind", Stimulus: "prompt"}); p != 0.5 {
-		t.Fatalf("a rule with no report withholds with probability %v, want the ceiling", p)
 	}
 }
 

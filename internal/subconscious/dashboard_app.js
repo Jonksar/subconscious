@@ -341,7 +341,7 @@
           ". " +
           (data.price_card
             ? "Price card: " + data.price_card + "."
-            : "Costs are shown in tokens. Set SUBCONSCIOUS_PRICE_CARD to price future calls."),
+            : "Costs are shown in tokens. SUBCONSCIOUS_PRICE_CARD is empty, so pricing is disabled. Unset it to use the default card."),
       );
     if (data.price_error) warnings.push("Price card: " + data.price_error);
     $("price-warning").hidden = !warnings.length;
