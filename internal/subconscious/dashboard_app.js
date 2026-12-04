@@ -136,17 +136,21 @@
       rows = $("value-rows");
     chart.replaceChildren();
     rows.replaceChildren();
-    if (!latest) return write("value-summary", "No value report yet. It appears after the first check-in, or run: subconscious value");
+    if (!latest) return write("value-summary", "No value report yet. It appears after the first research or follow-up completes, or run: subconscious value");
     const g = latest.note_value_usd,
       per1000 = (v) => signedMoney(v * 1000),
       now = latest.utility_usd_per_wake,
-      first = history.length ? history[0].utility_usd_per_wake : null;
+      first = history.length ? history[0].utility_usd_per_wake : null,
+      rules = latest.rules || [],
+      valued = rules.filter((r) => r.utility_usd_per_wake != null).length;
     write(
       "value-summary",
       (now == null
-        ? "Utility is unknown: " + (latest.unknown || []).join("; ")
-        : "Utility " + per1000(now) + " per 1,000 wakes" +
+        ? "Utility is unknown"
+        : "Utility " + per1000(now) + " per 1,000 wakes among valued rules" +
           (history.length > 1 ? ", " + (now >= first ? "up" : "down") + " from " + per1000(first) + " at the first of " + history.length + " reports" : "")) +
+        ". " + valued + " of " + rules.length + " rules valued" + (valued < rules.length ? ", incomplete coverage" : "") +
+        ((latest.unknown || []).length ? ". Unknown: " + latest.unknown.join("; ") : "") +
         ". A note is worth " + (g.mean == null ? "unknown" : signedMoney(g.mean) + " (" + signedMoney(g.lo) + " to " + signedMoney(g.hi) + ")") +
         ", " + (latest.note_value_basis || "").split(":")[0] + ".",
     );
@@ -162,7 +166,11 @@
       );
       values.forEach((v, i) => {
         const dot = svgNode("circle", { cx: x(i), cy: y(v), r: 3, fill: v >= 0 ? "var(--gain)" : "var(--loss)" });
-        dot.append(svgNode("title", {}, new Date(history[i].at).toLocaleString() + ": " + per1000(v) + " per 1,000 wakes"));
+        const point = history[i];
+        dot.append(svgNode("title", {}, new Date(point.at).toLocaleString() + ": " + per1000(v) + " per 1,000 wakes among valued rules. " +
+          (point.total_rules == null ? "Rule coverage unavailable" : point.valued_rules + " of " + point.total_rules + " rules valued" +
+            (point.valued_rules < point.total_rules ? ", incomplete coverage" : "")) +
+          ((point.unknown || []).length ? ". Unknown: " + point.unknown.join("; ") : "")));
         chart.append(dot);
       });
     }

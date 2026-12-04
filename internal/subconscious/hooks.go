@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -224,6 +225,20 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		return err
 	}
 	group := runPrefix() + hex.EncodeToString(groupBytes[:])
+	type stimulus struct {
+		wake, word string
+		steps      int
+	}
+	stimuli := map[string]stimulus{}
+	wordMatches := map[string][]string{}
+	if tool {
+		for _, mind := range agents {
+			if mind.Rival != "" {
+				turns := max(state.Turns[mind.Name], state.Turns[mind.Rival])
+				state.Turns[mind.Name], state.Turns[mind.Rival] = turns, turns
+			}
+		}
+	}
 	for _, mind := range agents {
 		wake, word, steps := "", "", 0
 		if tool {
@@ -238,8 +253,10 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if enabled && wake == "" {
 			for _, term := range mind.Words {
 				if !state.Words[mind.Name+"/"+term] && containsWord(match(), term) && a.wakes(mind.Name, ruleStimulus("word", term), group) {
-					word = term
-					break
+					wordMatches[mind.Name] = append(wordMatches[mind.Name], term)
+					if word == "" {
+						word = term
+					}
 				}
 			}
 			if word != "" {
@@ -249,6 +266,30 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if !enabled || wake == "" {
 			continue
 		}
+		stimuli[mind.Name] = stimulus{wake, word, steps}
+	}
+	for _, mind := range agents {
+		candidate, eligible := stimuli[mind.Name]
+		if !eligible {
+			continue
+		}
+		rival, shared := stimuli[mind.Rival]
+		if candidate.wake == "word" && rival.wake == "word" {
+			common := ""
+			for _, term := range wordMatches[mind.Name] {
+				if slices.Contains(wordMatches[mind.Rival], term) && (common == "" || term < common) {
+					common = term
+				}
+			}
+			if common != "" {
+				candidate.word, rival.word = common, common
+			}
+		}
+		wake, word, steps := candidate.wake, candidate.word, candidate.steps
+		shared = shared && rival == candidate
+		if shared && !takesTurn(mind.Name, mind.Rival, group) {
+			continue
+		}
 		if liveSnapshot == nil {
 			liveSnapshot = live()
 		}
@@ -256,12 +297,12 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if len(liveSnapshot) >= limit || liveSnapshot[name] {
 			continue
 		}
-		if mind.Rival != "" && !takesTurn(mind.Name, mind.Rival, group) {
-			continue // the rival variant owns this stimulus
-		}
 		if wake != "word" && !a.wakes(mind.Name, wake, group) {
 			if wake == "turns" {
 				state.Turns[mind.Name] = 0
+				if shared {
+					state.Turns[mind.Rival] = 0
+				}
 			}
 			continue
 		}
@@ -275,8 +316,14 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if started, _, _ := a.startAgent(j); started {
 			liveSnapshot[name] = true
 			state.Turns[mind.Name] = 0
+			if mind.Rival != "" {
+				state.Turns[mind.Rival] = 0
+			}
 			if word != "" {
 				state.Words[mind.Name+"/"+word] = true
+				if shared {
+					state.Words[mind.Rival+"/"+word] = true
+				}
 			}
 		}
 	}
@@ -473,7 +520,7 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 			message = formatNotes(shown, delivered)
 		}
 		for _, note := range shown {
-			p, _ := a.withholdRate(note)
+			p := a.withholdRate(note)
 			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered, "withhold_p": p}
 			if len(shown) > 1 || shown[0].bound {
 				row["message"] = message
