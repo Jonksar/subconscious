@@ -31,6 +31,9 @@ type priceRate struct {
 	CacheWrite   float64  `json:"cache_write_per_million"`
 	CacheWrite1h *float64 `json:"cache_write_1h_per_million,omitempty"`
 	Output       float64  `json:"output_per_million"`
+	// Logs without a named model can be priced as the requested model only
+	// when its rate explicitly opts in.
+	AcceptRequested bool `json:"price_unreported_as_requested,omitempty"`
 }
 
 func (rate *priceRate) UnmarshalJSON(data []byte) error {
@@ -60,6 +63,7 @@ type priceBook struct {
 type pricedCall struct {
 	Model     string      `json:"model,omitempty"`
 	Requested string      `json:"requested_model,omitempty"`
+	Identity  string      `json:"identity,omitempty"` // "requested" when no model was reported
 	Usage     *tokenUsage `json:"usage"`
 	Rate      *priceRate  `json:"rate"`
 	USD       *float64    `json:"usd"`
@@ -153,6 +157,8 @@ func priceCall(model string, usage *tokenUsage, rate *priceRate) pricedCall {
 	return bill
 }
 
+// input_tokens includes cached reads and, when reported, cache writes; the
+// three classes are split so each takes its own rate.
 func codexUsage(usage map[string]json.RawMessage) *tokenUsage {
 	var input, cached, output *int64
 	if json.Unmarshal(usage["input_tokens"], &input) != nil || json.Unmarshal(usage["cached_input_tokens"], &cached) != nil ||
@@ -160,17 +166,46 @@ func codexUsage(usage map[string]json.RawMessage) *tokenUsage {
 		*cached < 0 || *input < *cached || *output < 0 {
 		return nil
 	}
-	return &tokenUsage{Input: *input - *cached, CacheRead: *cached, Output: *output}
+	var written int64
+	if raw, ok := usage["cache_write_input_tokens"]; ok {
+		var w *int64
+		if json.Unmarshal(raw, &w) != nil || w == nil || *w < 0 || *w > *input-*cached {
+			return nil
+		}
+		written = *w
+	}
+	return &tokenUsage{Input: *input - *cached - written, CacheRead: *cached, CacheWrite: written, Output: *output}
 }
 
 func codexBill(path, requested string, usage map[string]json.RawMessage, book priceBook, at time.Time) pricedCall {
 	// The startup header reports the session model. JSON logs may instead identify it on the usage event.
-	model := ""
+	// unreported: the whole log was read and no line named a model.
+	model, unreported := "", false
+	requestedRate := book.rate(requested, at)
+	acceptRequested := requestedRate != nil && requestedRate.AcceptRequested
+	different := false
 	if file, err := os.Open(path); err == nil {
 		defer file.Close()
 		scanner := bufio.NewScanner(file)
 		scanner.Buffer(make([]byte, 4096), 256*1024)
-		header := false
+		header, seen := false, false
+		var scanModels func(any)
+		scanModels = func(value any) {
+			switch value := value.(type) {
+			case map[string]any:
+				for key, child := range value {
+					if name, ok := child.(string); key == "model" && ok && name != "" {
+						seen = true
+						different = different || name != requested
+					}
+					scanModels(child)
+				}
+			case []any:
+				for _, child := range value {
+					scanModels(child)
+				}
+			}
+		}
 		for scanner.Scan() {
 			line := scanner.Text()
 			if strings.HasPrefix(line, "OpenAI Codex v") {
@@ -194,7 +229,15 @@ func codexBill(path, requested string, usage map[string]json.RawMessage, book pr
 				(event.Type == "turn.completed" || event.Type == "turn.failed") && event.Model != "" {
 				reported = event.Model
 			}
+			if acceptRequested {
+				var value any
+				if json.Unmarshal(scanner.Bytes(), &value) == nil {
+					scanModels(value)
+				}
+			}
 			if reported != "" {
+				seen = true
+				different = different || reported != requested
 				if model != "" && model != reported {
 					model = ""
 					break
@@ -202,12 +245,21 @@ func codexBill(path, requested string, usage map[string]json.RawMessage, book pr
 				model = reported
 			}
 		}
+		unreported = scanner.Err() == nil && !seen
 		if scanner.Err() != nil {
 			model = ""
 		}
 	}
-	bill := priceCall(model, codexUsage(usage), book.rate(model, at))
-	bill.Requested = requested
+	identity := ""
+	if unreported && acceptRequested {
+		model, identity = requested, "requested"
+	}
+	rate := book.rate(model, at)
+	if acceptRequested && different {
+		rate = nil
+	}
+	bill := priceCall(model, codexUsage(usage), rate)
+	bill.Requested, bill.Identity = requested, identity
 	return bill
 }
 
