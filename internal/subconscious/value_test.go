@@ -210,6 +210,7 @@ func slices_contains(list []string, part string) bool {
 // Tests deliver every note unless they say otherwise, and never scan the real transcripts.
 func init() {
 	os.Setenv("SUBCONSCIOUS_WITHHOLD", "0")
+	os.Setenv("SUBCONSCIOUS_VARY", "0")
 	if _, set := os.LookupEnv("SUBCONSCIOUS_PRICE_CARD"); !set {
 		os.Setenv("SUBCONSCIOUS_PRICE_CARD", "") // never the developer's own card
 	}
@@ -290,5 +291,20 @@ func TestHookWithholdsByNeedAndStillChecksIn(t *testing.T) {
 	}
 	if p, _ := h.a.withholdRate(noteRecord{Agent: "new-mind", Stimulus: "prompt"}); p != 0.5 {
 		t.Fatalf("a rule with no report withholds with probability %v, want the ceiling", p)
+	}
+}
+
+// valueCalls publishes a value report whose only rules carry the given calls.
+func valueCalls(t *testing.T, a app, calls map[string]string) {
+	t.Helper()
+	report := valueReport{Generated: time.Now().UTC()}
+	for name, call := range calls {
+		report.Rules = append(report.Rules, &ruleValue{Agent: name, Stimulus: "prompt", Wakes: minExperience, Call: call})
+	}
+	if err := os.MkdirAll(a.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), report); err != nil {
+		t.Fatal(err)
 	}
 }

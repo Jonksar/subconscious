@@ -307,6 +307,7 @@ type ledgerRow struct {
 	Steps        int             `json:"steps"`
 	Interval     int             `json:"interval"`
 	Word         string          `json:"word"`
+	Parent       string          `json:"parent"`
 	WithholdP    float64         `json:"withhold_p"`
 	Woke         *bool           `json:"woke"`
 	By           string          `json:"by"`

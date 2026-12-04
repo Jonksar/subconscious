@@ -37,7 +37,7 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if err != nil {
 		return err
 	}
-	status := mindStatuses(rows)[name]
+	status := a.mindStatuses(rows)[name]
 	if status.isRetired() {
 		return retiredError(name)
 	}
@@ -69,6 +69,22 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if err != nil {
 		return err
 	}
+	revised, changes, model, err := a.revise(name, rows, original, status)
+	if err != nil {
+		return err
+	}
+	if err := printTuneDiff(out, path, string(original), revised, changes); err != nil {
+		return err
+	}
+	if !apply {
+		return nil
+	}
+	return a.applyTune(name, path, dir, target, original, revised, model)
+}
+
+// revise asks a writer model (never the research model) for a better version
+// of a sub-mind's file, grounded in its record and judged notes.
+func (a app) revise(name string, rows []ledgerRow, original []byte, status mindStatus) (revised, changes, model string, err error) {
 	jobs := agentRecordJobs(rows, name)
 	judged := 0
 	for _, j := range jobs {
@@ -77,31 +93,22 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 		}
 	}
 	if judged < 10 {
-		return fmt.Errorf("sub-mind %q needs at least 10 verdicts to tune (has %d)", name, judged)
+		return "", "", "", fmt.Errorf("sub-mind %q needs at least 10 verdicts to tune (has %d)", name, judged)
 	}
-	learned, pending, err := a.readIntervalFiles()
-	if err != nil {
-		return err
-	}
-	if pending != nil && pending.recorded(rows) {
-		learned[pending.Agent] = pending.Interval
-	}
-	starting := defaultInterval()
 	var prompt bytes.Buffer
 	prompt.WriteString(tuneInstructions)
 	fmt.Fprintf(&prompt, "\n## Current file\n%s\n## Record\n", original)
-	if err := printRecord(&prompt, rows, name, learned.current(name, starting), starting, status); err != nil {
-		return err
+	if err := printRecord(&prompt, rows, name, status); err != nil {
+		return "", "", "", err
 	}
 	a.tuneEvidence(&prompt, jobs)
 	mind, err := parseAgentFile(string(original))
 	if err != nil {
-		return err
+		return "", "", "", err
 	}
 	mind.Name = name
 	version := mind.version()
 	var answer []byte
-	var model string
 	book, _ := readPrices()
 	for _, model = range []string{"claude-fable-5-2", "claude-opus-5-5"} {
 		attempt := a.beginMetered("tune", name, "", &version)
@@ -122,31 +129,28 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 		}
 	}
 	if err != nil {
-		return err
+		return "", "", "", err
 	}
-	revised, changes, err := parseTuneAnswer(string(answer))
-	if err != nil {
-		return err
+	if revised, changes, err = parseTuneAnswer(string(answer)); err != nil {
+		return "", "", "", err
 	}
 	if _, err := parseAgentText(revised, true); err != nil {
-		return fmt.Errorf("invalid tuned file: %w", err)
+		return "", "", "", fmt.Errorf("invalid tuned file: %w", err)
 	}
-	if err := printTuneDiff(out, path, string(original), revised, changes); err != nil {
-		return err
-	}
-	if !apply {
-		return nil
-	}
+	return revised, changes, model, nil
+}
+
+func (a app) applyTune(name, path, dir, target string, original []byte, revised, model string) error {
 	lock, err := a.lockState()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	rows, err = a.readLedger()
+	rows, err := a.readLedger()
 	if err != nil {
 		return err
 	}
-	if mindStatuses(rows)[name].isRetired() {
+	if a.mindStatuses(rows)[name].isRetired() {
 		return retiredError(name)
 	}
 	currentTarget, err := filepath.EvalSymlinks(path)

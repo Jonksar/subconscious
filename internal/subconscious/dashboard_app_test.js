@@ -64,7 +64,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   const payload = (priced, paired = 0) => ({
     spend: { priced_usd: priced ? 1 : null, tokens: { metered_runs: 1, uncached_input: 100, cache_read: 20, output: 10 } },
-    utility: { scored: 0, paired, eligible: paired, inventor: {} }, shadow: { percent: 0 },
+    utility: { scored: 0, paired, eligible: paired, inventor: {} },
   });
   async function succeed(request, priced, paired = 0, fields = {}) {
     request.resolve({ status: 200, ok: true, json: async () => ({ ...payload(priced, paired), ...fields }), headers: { get: () => "etag" } });

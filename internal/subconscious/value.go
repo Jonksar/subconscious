@@ -425,9 +425,10 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		j := jobs[row.Job]
 		switch {
 		case row.Event == "started" && row.At >= since:
-			key := row.Agent + "\x00" + row.Stimulus
+			stimulus := ruleStimulus(row.Stimulus, row.Word)
+			key := row.Agent + "\x00" + stimulus
 			if rules[key] == nil {
-				rules[key] = &ruleValue{Agent: row.Agent, Stimulus: row.Stimulus}
+				rules[key] = &ruleValue{Agent: row.Agent, Stimulus: stimulus}
 			}
 			rules[key].Wakes++
 			jobs[row.Job] = &job{rule: rules[key], transcript: row.Transcript}
@@ -652,6 +653,15 @@ func (a app) policy() map[string]rulePolicy {
 	return rules
 }
 
+// ruleStimulus names the trigger condition a rule is valued under: each trigger
+// word is its own rule, so a word that does not pay can be dropped alone.
+func ruleStimulus(stimulus, word string) string {
+	if stimulus == "word" && word != "" {
+		return "word:" + word
+	}
+	return stimulus
+}
+
 // wakes draws, from the wake's own ID, whether a rule runs this time. A rule
 // with no policy yet always runs.
 func (a app) wakes(agent, stimulus, id string) bool {
@@ -708,7 +718,11 @@ func (a app) learn(now time.Time, force bool) (valueReport, error) {
 		_, err = history.Write(append(line, '\n'))
 		err = errors.Join(err, history.Close())
 	}
-	return report, errors.Join(err, writeJSONAtomic(filepath.Join(a.state, "rules.json"), rules), writeJSONAtomic(latest, report))
+	err = errors.Join(err, writeJSONAtomic(filepath.Join(a.state, "rules.json"), rules), writeJSONAtomic(latest, report))
+	if rows, readErr := a.readLedger(); err == nil && readErr == nil {
+		_, err = a.syncRetirements(rows) // the report's retire calls take effect now
+	}
+	return report, err
 }
 
 // dashboardValue is what the dashboard shows of the learning loop: the latest

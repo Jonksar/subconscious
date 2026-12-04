@@ -147,7 +147,8 @@ There is no second contribution from the rollup.
 ## Rule value
 
 `subconscious value [DAYS]` (default 30) estimates what each rule is worth from logs alone. A rule
-is one sub-mind under one stimulus (`prompt`, `word` or `turns`). It runs only when invoked, calls
+is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`), so a
+word that does not pay can be dropped on its own. It runs only when invoked, calls
 no model and re-runs nothing. With a window it is read-only. The method does not assume a task
 domain: it reads
 the host's transcripts by shape (messages, tool calls, human turns).
@@ -173,7 +174,7 @@ unknown, never zero.
 
 Each rule gets a call. `retire`: at least 20 wakes and utility is below zero even at the optimistic
 end of every interval. `keep`: utility is above zero at the pessimistic end. `explore`: everything
-else. The report is advisory; it does not change selection or wake intervals.
+else. These calls are the only selection rule: the learning loop below acts on them.
 
 ### The learning loop
 
@@ -188,6 +189,11 @@ zero for an `explore` rule, and 0.05 for a `retire` rule, so a retired rule stil
 evidence that could bring it back. `need_for_learning` scales withholding (below). The hook draws
 both from a hash of the wake or job ID and reads only this file, never the ledger.
 
+A sub-mind whose every valued rule is `retire` is retired. A sub-mind the report cannot keep gets,
+at most once a week and one sub-mind per report, a variant written by Claude Fable 5.2 (or Opus 5.5)
+from its record; the two then split the parent's stimuli at random and are valued separately, so
+selection between them needs no other rule ([Persistence](how-it-works.md#persistence)).
+
 The dashboard's "Rule utility over time" section plots wake-weighted utility per 1,000 wakes across
 the reports in the history, and lists each rule with its break-even, utility interval, call, wake
 share and learning need.
@@ -198,7 +204,7 @@ Notes are not missed at random, so the missed-versus-used contrast can be biased
 one, the hook holds back a small random share of finished notes: the note is written, logged as
 `withheld` and never shown. The same follow-up that checks delivered notes checks withheld ones,
 asking whether the agent did on its own what the note said, and records a `checked` row that never
-counts toward a sub-mind's used rate, interval or retirement. Once 20 withheld and 20 delivered
+counts toward a sub-mind's used rate or retirement. Once 20 withheld and 20 delivered
 notes sit in priced sessions, `G` becomes discarded work after withheld notes minus after delivered
 ones, per delivered note, weighted by the logged probabilities.
 
@@ -302,8 +308,8 @@ local JSON file. For example, with a matching price card and recent evidence:
   incumbent, the original replay set and a spare loader slot. Legacy configured agents and built-ins
   retain priority. `subconscious inventor withdraw CHILD_ID` reverses the admission and retains history.
 - Set `enabled` to false to pause invention, or use the existing global `subconscious off`. Operator
-  pause, budget and cooldown are independent of fitness. Children start on ordinary probation and
-  remain subject to normal retirement. A published child prompt is immutable.
+  pause, budget and cooldown are independent of fitness. Children are valued like any other
+  sub-mind and remain subject to normal retirement. A published child prompt is immutable.
 
 The operator approves public source references, summaries, and sanitized replay contexts in the config.
 Use actual public findings and observed incumbent trigger results. The worker does not fetch arbitrary
@@ -353,4 +359,4 @@ the ledger to rebuild its index. This suits a local ledger.
 
 Held-out passage tests the semantics of the trigger in a closed replay. It does not measure live
 delivery timing, an actual main-agent correction, or realized savings. Record those outcomes with
-comparable evidence during probation.
+comparable evidence while the child is being valued.

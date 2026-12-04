@@ -80,7 +80,11 @@ func TestHookWordUsesFirstUnseenMatch(t *testing.T) {
 	for _, via := range []string{"tool", "prompt"} {
 		t.Run(via, func(t *testing.T) {
 			h := newHookHarness(t)
-			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "failures.md", "---\nwords: deadlock, oomkilled\n---\nCheck incidents.")
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "failures.md", "---\nwords: deadlock, oomkilled, panic\n---\nCheck incidents.")
+			rules := map[string]rulePolicy{"failures/word:panic": {Wake: 0}}
+			if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
+				t.Fatal(err)
+			}
 			event := hookTestEvent("s")
 			event["prompt"], event["tool_response"] = "deadlock oomkilled", "deadlock oomkilled"
 			for _, want := range []string{"deadlock", "oomkilled", ""} {
@@ -99,6 +103,11 @@ func TestHookWordUsesFirstUnseenMatch(t *testing.T) {
 				if err := os.Remove(filepath.Join(h.a.state, "running", agentLock("s", "failures"))); err != nil {
 					t.Fatal(err)
 				}
+			}
+			event["prompt"], event["tool_response"] = "panic", "panic"
+			hookRun(t, h.a, []string{"hook", via}, event)
+			if len(h.calls) != 2 {
+				t.Fatalf("word with a zero wake share started another worker: %v", h.calls)
 			}
 		})
 	}
@@ -292,56 +301,9 @@ func TestHookTurnCounterAndPromptReset(t *testing.T) {
 	}
 }
 
-func TestHookUsesEachSubMindInterval(t *testing.T) {
-	h := newHookHarness(t)
-	dir := os.Getenv("SUBCONSCIOUS_AGENTS")
-	writeAgentFile(t, dir, "fast.md", "---\nevery: 10\n---\nRead failures.")
-	writeAgentFile(t, dir, "default.md", "Read decisions.")
-	writeAgentFile(t, dir, "learned.md", "Read docs.")
-	if err := writeJSON(filepath.Join(h.a.state, "intervals.json"), map[string]int{"learned": 25}); err != nil {
-		t.Fatal(err)
-	}
-	event := hookTestEvent("s")
-	call := func(kind string) {
-		before := len(h.calls)
-		hookRun(t, h.a, []string{"hook", kind}, event)
-		for _, path := range h.calls[before:] {
-			var j job
-			if err := readJSON(filepath.Join(path, "job.json"), &j); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Remove(filepath.Join(h.a.state, "running", agentLock("s", j.Agent))); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for range 9 {
-		call("tool")
-	}
-	event["prompt"] = "OK"
-	call("prompt")
-	wakes := map[int]string{25: "learned/25", 50: "default/50fast/50learned/25"}
-	for i := 10; i <= 50; i++ {
-		before := len(h.calls)
-		call("tool")
-		got := ""
-		for _, path := range h.calls[before:] {
-			var j job
-			if err := readJSON(filepath.Join(path, "job.json"), &j); err != nil {
-				t.Fatal(err)
-			}
-			got += fmt.Sprintf("%s/%d", j.Agent, j.Steps)
-		}
-		if got != wakes[i] {
-			t.Fatalf("call %d woke %q, want %q", i, got, wakes[i])
-		}
-	}
-}
-
 func TestHookClampsTurnIntervals(t *testing.T) {
 	for _, tc := range []struct {
 		name, every string
-		learned     *int
 		want        int
 	}{
 		{name: "default", want: 50},
@@ -350,20 +312,11 @@ func TestHookClampsTurnIntervals(t *testing.T) {
 		{name: "zero configured interval", every: "0", want: 25},
 		{name: "negative configured interval", every: "-1", want: 25},
 		{name: "high configured interval", every: "2000", want: 1000},
-		{name: "low saved interval", learned: new(10), want: 25},
-		{name: "zero saved interval", learned: new(0), want: 25},
-		{name: "negative saved interval", learned: new(-1), want: 25},
-		{name: "high saved interval", learned: new(2000), want: 1000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHookHarness(t)
 			t.Setenv("SUBCONSCIOUS_EVERY", tc.every)
 			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "history.md", "Check prior decisions.")
-			if tc.learned != nil {
-				if err := writeJSON(filepath.Join(h.a.state, "intervals.json"), map[string]int{"history": *tc.learned}); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if err := h.a.writeSession("s", sessionState{Turns: map[string]int{"history": tc.want - 2}}); err != nil {
 				t.Fatal(err)
 			}

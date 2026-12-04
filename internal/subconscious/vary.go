@@ -1,0 +1,129 @@
+package subconscious
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Automatic variation. When the value report cannot keep a sub-mind, a writer
+// model proposes a revised version of it. The variant and its parent then
+// split the parent's stimuli at random, so both are measured on the same
+// situations, and the value report keeps or retires each like any other rule.
+// Selection needs no extra machinery: a variant that does worse is retired, a
+// parent beaten by its variant is retired the same way.
+
+const (
+	variantsDir    = "variants"
+	maxGenerations = 9 // variants per sub-mind, ever
+)
+
+type variant struct {
+	Parent   string `json:"parent"`
+	Markdown string `json:"markdown"`
+	Model    string `json:"writer_model"`
+}
+
+// agentMarkdown renders a sub-mind in its file format.
+func agentMarkdown(m agent) string {
+	return fmt.Sprintf("---\nwords: %s\nwhen: %s\n---\n%s", strings.Join(m.Words, ", "), m.When, m.Instructions)
+}
+
+// loadVariants adds the stored variants to the population and pairs each
+// active variant with its active parent.
+func (a app) loadVariants(minds []agent, retired map[string]bool, includeRetired bool) []agent {
+	entries, _ := os.ReadDir(filepath.Join(a.state, variantsDir))
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !validAgent.MatchString(name) || slices.ContainsFunc(minds, func(m agent) bool { return m.Name == name }) {
+			continue
+		}
+		var v variant
+		if readJSON(filepath.Join(a.state, variantsDir, entry.Name()), &v) != nil {
+			continue
+		}
+		m, err := parseAgentText(v.Markdown, true)
+		if err != nil || (retired[name] && !includeRetired) {
+			continue
+		}
+		m.Name, m.Source = name, "variant of "+v.Parent
+		if !retired[name] && !retired[v.Parent] {
+			if i := slices.IndexFunc(minds, func(p agent) bool { return p.Name == v.Parent }); i >= 0 {
+				minds[i].Rival, m.Rival = name, v.Parent
+			}
+		}
+		minds = append(minds, m)
+	}
+	return minds
+}
+
+// takesTurn decides which of a sub-mind and its rival owns this stimulus.
+func takesTurn(name, rival, id string) bool {
+	first, second := min(name, rival), max(name, rival)
+	sum := sha256.Sum256([]byte("turn " + first + " " + second + " " + id))
+	return (sum[0]&1 == 0) == (name == first)
+}
+
+// vary revises at most one sub-mind after a fresh value report: the one with
+// the most wakes among those the report cannot keep, that has no live variant
+// and has not been varied in the last report window.
+func (a app) vary(report valueReport, now time.Time) error {
+	rows, err := a.readLedger()
+	if err != nil {
+		return err
+	}
+	statuses := a.mindStatuses(rows)
+	retired := retiredAgents(statuses)
+	minds, err := a.loadMinds(retired, false)
+	if err != nil {
+		return err
+	}
+	wakes := map[string]int{}
+	for _, r := range report.Rules {
+		wakes[r.Agent] += r.Wakes
+	}
+	generations, recent := map[string]int{}, map[string]bool{}
+	for _, row := range rows {
+		if row.Event == "varied" {
+			generations[row.Parent]++
+			recent[row.Parent] = recent[row.Parent] || now.Sub(time.Unix(int64(row.At), 0)) < learnDays*24*time.Hour
+		}
+	}
+	candidates := slices.DeleteFunc(slices.Clone(minds), func(m agent) bool {
+		s := statuses[m.Name]
+		return m.Rival != "" || strings.HasPrefix(m.Source, "variant of ") || m.Lineage.Child != "" ||
+			s.call == "" || s.call == "keep" || wakes[m.Name] < minExperience || recent[m.Name] || generations[m.Name] >= maxGenerations
+	})
+	if len(candidates) == 0 {
+		return nil
+	}
+	slices.SortFunc(candidates, func(x, y agent) int { return cmp.Compare(wakes[y.Name], wakes[x.Name]) })
+	parent := candidates[0]
+	revised, _, model, err := a.revise(parent.Name, rows, []byte(agentMarkdown(parent)), statuses[parent.Name])
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(revised) == strings.TrimSpace(agentMarkdown(parent)) {
+		return a.ledger(map[string]any{"event": "varied", "parent": parent.Name, "reason": "writer kept the file"})
+	}
+	name := fmt.Sprintf("%s-v%d", cut(parent.Name, 29), generations[parent.Name]+1)
+	lock, err := a.lockState()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := os.MkdirAll(filepath.Join(a.state, variantsDir), 0o700); err != nil {
+		return err
+	}
+	data, _ := json.Marshal(variant{Parent: parent.Name, Markdown: revised, Model: model})
+	if err := writeFileAtomic(filepath.Join(a.state, variantsDir, name+".json"), data, 0o600); err != nil {
+		return err
+	}
+	return a.ledger(map[string]any{"event": "varied", "agent": name, "parent": parent.Name, "model": model})
+}

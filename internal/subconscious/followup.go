@@ -140,7 +140,10 @@ func (a app) runFollowup(runDir string) error {
 		return a.retryFollowup(work)
 	}
 	err = a.saveVerdict(start, work.Agent, "followup", answer)
-	_, _ = a.learn(time.Now(), false) // this worker is detached, so it may measure
+	// This worker is detached, so it may measure, and after a fresh report vary.
+	if report, err := a.learn(time.Now(), false); err == nil && !report.Generated.IsZero() && os.Getenv("SUBCONSCIOUS_VARY") != "0" {
+		_ = a.vary(report, time.Now())
+	}
 	return err
 }
 

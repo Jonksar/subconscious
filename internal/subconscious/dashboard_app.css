@@ -319,38 +319,6 @@ td.name-cell {
   margin-bottom: 18px;
   overflow-wrap: anywhere;
 }
-.capacity-label {
-  display: block;
-  font-size: 12px;
-  color: var(--muted);
-  margin: 18px 0 7px;
-}
-progress {
-  appearance: none;
-  display: block;
-  width: min(100%, 520px);
-  height: 7px;
-  border: 0;
-  border-radius: 4px;
-  background: var(--track);
-  accent-color: var(--series-0);
-}
-progress::-webkit-progress-bar {
-  background: var(--track);
-  border-radius: 4px;
-}
-progress::-webkit-progress-value,
-progress::-moz-progress-bar {
-  background: var(--series-0);
-  border-radius: 4px;
-}
-#shadow-detail {
-  margin-top: 8px;
-}
-#shadow-warning {
-  margin-top: 15px;
-  margin-bottom: 0;
-}
 footer {
   border-top: 1px solid var(--grid);
   padding-top: 18px;

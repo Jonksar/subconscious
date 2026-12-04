@@ -177,7 +177,7 @@ func TestDashboardSnapshotTracksAllInputsAndCalendarDay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "accounting-shadow.jsonl"), filepath.Join(a.state, "intervals.json"), filepath.Join(a.state, "intervals.pending.json"), price} {
+	for _, path := range []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "value.json"), price} {
 		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}

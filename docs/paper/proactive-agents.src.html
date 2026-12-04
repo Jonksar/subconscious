@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proactive agents: Improving the efficiency with subminds</title>
+<style>
+:root{--page:#fff;--ink:#111;--muted:#555;--grid:#d9d9d9;--a:#1f6fd1;--b:#77777a;--c:#c42b2b;--band:#f1e3bd}
+@media (prefers-color-scheme:dark){:root{--page:#111;--ink:#e8e8e8;--muted:#a3a3a3;--grid:#333;--a:#5aa2f5;--b:#9a9a9e;--c:#ff7a7a;--band:#4a3f1f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.55 "Latin Modern Roman","Computer Modern",Georgia,"Times New Roman",serif}
+main{max-width:760px;margin:0 auto;padding:56px 24px 96px}
+h1{font-size:27px;line-height:1.25;text-align:center;margin:0 0 10px;font-weight:600}
+.by{text-align:center;color:var(--muted);font-size:14px;margin:0 0 30px}
+.abstract{margin:0 36px 34px;font-size:15px}
+.abstract b{font-variant:small-caps;letter-spacing:.3px}
+h2{font-size:18px;margin:38px 0 8px;font-weight:600}
+h3{font-size:16px;margin:22px 0 4px;font-weight:600;font-style:italic}
+p{margin:0 0 12px;text-align:justify;hyphens:auto}
+ol,ul{margin:0 0 12px;padding-left:24px}
+.eq{display:grid;grid-template-columns:1fr auto;align-items:center;margin:14px 0}
+.eq span.no{color:var(--muted);padding-left:12px}
+math{font-size:1.08em}
+figure{margin:26px 0;padding:0}
+figcaption,caption{font-size:14px;color:var(--ink);text-align:left;margin-top:8px;caption-side:top}
+caption{margin:0 0 8px}
+figcaption b,caption b{font-weight:600}
+table{border-collapse:collapse;width:100%;font:13.5px/1.4 system-ui,-apple-system,sans-serif;margin:26px 0;border-top:1.5px solid var(--ink);border-bottom:1.5px solid var(--ink)}
+caption{font:14px/1.5 "Latin Modern Roman",Georgia,serif}
+th,td{text-align:left;padding:5px 8px;vertical-align:top}
+th{border-bottom:1px solid var(--ink);font-weight:600}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+svg text{fill:var(--ink);font:12px system-ui,sans-serif}
+svg .muted{fill:var(--muted)}
+.box{fill:none;stroke:var(--ink);stroke-width:1}
+.arrow{stroke:var(--ink);stroke-width:1;fill:none}
+code{font-size:13.5px}
+.refs{font-size:14px;padding-left:30px}
+.refs li{margin-bottom:5px}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--page);font:12px system-ui,sans-serif;padding:5px 8px;border-radius:4px;opacity:0;max-width:280px;z-index:5}
+.hit{fill:transparent}
+.key{font:12.5px system-ui,sans-serif;color:var(--muted);display:flex;gap:16px;flex-wrap:wrap;margin-top:4px}
+.key i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+</style>
+</head>
+<body>
+<main>
+<h1>Proactive agents: Improving the efficiency with subminds</h1>
+<p class="by">Technical report · subconscious project · 4 December 2026 · measurements from one workstation, nine days</p>
+
+<div class="abstract"><p><b>Abstract.</b> An agent that only reacts to its instructions pays for every wrong assumption with discarded work. We study <em>subminds</em>: cheap background processes that wake on a stimulus, look something up and may hand the main agent a short note before it acts. The open question is economic: which subminds, under which stimuli, return more than they cost? We define the utility of a <em>rule</em> (one submind under one stimulus) in the form used by production-system cognitive architectures, \(U=P\,G-C\), and estimate every term from logs the system already keeps. No task is re-run, no experiment is staged, and nothing in the estimator depends on the kind of work the agent does. On nine days of real use, each rule's break-even is measurable and spans a factor of five ($0.03 to $0.15 per used note). The attention a note occupies costs about three times the research that produced it. The value of a used note, however, is not yet distinguishable from zero (−$0.04, 90% interval −$0.18 to +$0.07), so no rule can yet be declared worth keeping or retiring. We state what would resolve it.</p></div>
+
+<h2>1&nbsp;&nbsp;Introduction</h2>
+<p>A language-model agent works through a task as a sequence of <em>steps</em>. Each step costs money in proportion to the tokens it reads and writes. When the agent acts on a false premise, repeats work that already exists or misses a known failure, some later steps undo or replace earlier ones. We call that spend <em>discarded work</em>.</p>
+<p>A proactive agent tries to prevent discarded work before it happens. Our system does this with a population of subminds modelled on the mind-system of contemplative psychology [1]: specialised unconscious processes that each decide what deserves attention and project it into a shared workspace, where the main agent may take it up or ignore it. Subminds run on a model 40 to 80 times cheaper per token than the main agent, but they are not free. Each wake costs a research call, each delivered note occupies the main agent's context for the rest of the session, and each note is judged afterwards.</p>
+<p>This report addresses one question: how to calculate the utility of a submind well enough to act on it. It makes three contributions.</p>
+<ol>
+<li>A utility model for trigger–action rules (Section 4) whose terms are all estimated from existing logs, under two constraints: no counterfactual re-runs of the main agent, and no dependence on the task domain.</li>
+<li>A domain-neutral definition of discarded work with two observable markers, priced from the agent's own usage records (Section 4.3).</li>
+<li>Measurements on live data (Section 6) that separate what is already decidable (the break-even of each rule) from what is not (the value of a used note), and an analysis of why the existing adaptation rule cannot maximise utility (Section 5).</li>
+</ol>
+
+<h2>2&nbsp;&nbsp;Background and related work</h2>
+<h3>2.1&nbsp;&nbsp;The mind-system model</h3>
+<p>Yates [1] describes the mind as a set of autonomous subminds that exchange information only through consciousness, which originates nothing and acts as a shared board. A submind projects content with an intention of some strength; the system makes a quick evaluation, and content that is attended is taken up by all other subminds. There is no executive submind: decisions are consensus. Two learning mechanisms matter here. Outcomes of intended actions are evaluated, and positive affect reinforces the subminds whose intentions led to them. Content that is consistently ignored stops being presented, although the submind keeps working unconsciously, and this habituation is specific to the situation. Table 1 maps the model onto the system.</p>
+<h3>2.2&nbsp;&nbsp;Utility learning in cognitive architectures</h3>
+<p>ACT-R selects among competing production rules by utility. Its original form is \(U=PG-C\): probability of success times the value of the goal, minus cost [2]. Its later form learns utility as a running average of time-discounted reward, \(U_i\leftarrow U_i+\alpha\,(R_i-U_i)\), credited to every production that fired since the last reward [2]. Soar-RL splits a temporal-difference update evenly across the rules that proposed an action [3]. LIDA implements a global workspace in which coalitions compete for broadcast and winners gain activation [4]. We keep the \(PG-C\) decomposition because its three terms are separately observable.</p>
+<h3>2.3&nbsp;&nbsp;Learning classifier systems</h3>
+<p>A classifier system evolves a population of condition–action rules under reinforcement, which is the structure of our rule population. XCS [5, 6] bases a rule's fitness on the accuracy of its payoff prediction, not on the payoff, because payoff-based fitness lets over-general rules crowd out accurate ones in low-reward niches [7]. XCS also protects inexperienced rules from deletion (\(\theta_{\text{del}}\approx20\)). We adopt both ideas: statistics are kept per niche (stimulus), and a rule cannot be retired before 20 wakes.</p>
+<h3>2.4&nbsp;&nbsp;Bandits, off-policy evaluation and credit assignment</h3>
+<p>Keeping or retiring a rule is best-arm identification against a known arm of value zero. Successive elimination [8] removes an arm when its upper confidence bound falls below the best lower bound; discounted and sliding-window variants handle drift [9]. Estimating a policy's value from logs is off-policy evaluation; it is unbiased only when action probabilities are logged [10]. Without them, a contrast between naturally occurring groups is a natural experiment and inherits its selection bias. Difference rewards credit an agent with the system's outcome minus the outcome without it [11]; our estimator of note value is an observational difference reward.</p>
+<h3>2.5&nbsp;&nbsp;Value of computation and adaptive retrieval</h3>
+<p>Rational metareasoning selects a computation when its expected improvement to the decision exceeds its cost [12]. Recent agent work decides when to retrieve by self-critique [13], by low token confidence [14], or by heuristic memory scores [15]. None of these estimates a helper's utility from outcomes.</p>
+<h3>2.6&nbsp;&nbsp;Evolution under noisy, expensive fitness</h3>
+<p>Racing eliminates candidates as soon as a statistical test separates them [16]. Population-based training replaces a member with a mutated copy of a better one only on a significant difference [17], and aging evolution removes the oldest member, not the worst, so a lucky score cannot persist [18]. For a single numeric parameter, the 1/5 success rule adapts step size multiplicatively [19]; Section 5 shows what that implies for the wake interval.</p>
+
+<table>
+<caption><b>Table 1.</b> The mind-system model [1] and its counterpart in the system.</caption>
+<tr><th>Mind-system</th><th>System</th></tr>
+<tr><td>Consciousness: a shared board that originates nothing</td><td>The main agent's context window</td></tr>
+<tr><td>Submind with its own purpose</td><td>Submind: a prompt for a cheap model</td></tr>
+<tr><td>Situation in which content is projected</td><td>Stimulus: a new instruction, a trigger word, or every \(N\) steps</td></tr>
+<tr><td>Projecting content with an intention</td><td>Delivering a note</td></tr>
+<tr><td>Binding moments, narrating mind</td><td>Binder: merges notes from one wake group</td></tr>
+<tr><td>Attended, or blocked</td><td>Fate of a note: used, ignored, missed</td></tr>
+<tr><td>Affect after evaluated outcomes reinforces</td><td>Utility estimate (Section 4)</td></tr>
+<tr><td>Ignored content stops being presented</td><td>Throttling and retirement (Section 5)</td></tr>
+</table>
+
+<h2>3&nbsp;&nbsp;System model</h2>
+<figure>
+<svg viewBox="0 0 760 200" width="100%" role="img" aria-label="System loop">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--ink)"/></marker></defs>
+<rect class="box" x="4" y="30" width="104" height="50"/><text x="56" y="52" text-anchor="middle">Stimulus</text><text x="56" y="68" text-anchor="middle" class="muted">instruction · word · N</text>
+<rect class="box" x="140" y="30" width="104" height="50"/><text x="192" y="52" text-anchor="middle">Rule wakes</text><text x="192" y="68" text-anchor="middle" class="muted">submind researches</text>
+<rect class="box" x="276" y="30" width="104" height="50"/><text x="328" y="52" text-anchor="middle">Note</text><text x="328" y="68" text-anchor="middle" class="muted">bound, delivered</text>
+<rect class="box" x="412" y="30" width="124" height="50"/><text x="474" y="52" text-anchor="middle">Main agent</text><text x="474" y="68" text-anchor="middle" class="muted">steps, discarded work</text>
+<rect class="box" x="568" y="30" width="188" height="50"/><text x="662" y="52" text-anchor="middle">Fate of the note</text><text x="662" y="68" text-anchor="middle" class="muted">used · ignored · missed</text>
+<path class="arrow" d="M108,55H138" marker-end="url(#ah)"/><path class="arrow" d="M244,55H274" marker-end="url(#ah)"/><path class="arrow" d="M380,55H410" marker-end="url(#ah)"/><path class="arrow" d="M536,55H566" marker-end="url(#ah)"/>
+<rect class="box" x="412" y="130" width="344" height="50"/><text x="584" y="152" text-anchor="middle">Value estimator (Section 4)</text><text x="584" y="168" text-anchor="middle" class="muted">priced logs only: no re-runs, no model calls</text>
+<rect class="box" x="140" y="130" width="240" height="50"/><text x="260" y="152" text-anchor="middle">Selection and adaptation (Section 5)</text><text x="260" y="168" text-anchor="middle" class="muted">keep · explore · retire · wake rate</text>
+<path class="arrow" d="M474,80V128" marker-end="url(#ah)"/><path class="arrow" d="M662,80V128" marker-end="url(#ah)"/><path class="arrow" d="M412,155H382" marker-end="url(#ah)"/><path class="arrow" d="M192,130V82" marker-end="url(#ah)"/>
+</svg>
+<figcaption><b>Figure 1.</b> The loop. A stimulus wakes the rules that match it. A woken submind may deliver a note to the main agent. The estimator reads only what the system already logs: priced calls, the fate of each note and the main agent's own record of its steps.</figcaption>
+</figure>
+<p><b>Definitions.</b> The <em>main agent</em> produces a sequence of steps; step \(k\) has a price \(c_k\). A <em>submind</em> \(i\) is a prompt executed by a cheap model. A <em>stimulus</em> \(s\) is one of: a new instruction, a trigger word, or the passing of \(N_i\) steps. A <em>rule</em> \(r=(i,s)\) is the unit of selection. A <em>wake</em> of \(r\) runs the submind once and may produce a <em>note</em>. A delivered note has one of three <em>fates</em>: <em>used</em> (the agent's later behaviour followed it), <em>ignored</em> (seen and not followed) or <em>missed</em> (expired, arrived too late, or never seen).</p>
+<p><b>Price of a call.</b> Every model call \(j\), by any model \(m\), is priced from its reported, disjoint token counts and the dated rate card in effect, in dollars per million tokens:</p>
+<div class="eq">$$c_j=\frac{1}{10^6}\Big(t^{\text{in}}_j\,p^{\text{in}}_m+t^{\text{read}}_j\,p^{\text{read}}_m+t^{\text{w5}}_j\,p^{\text{w5}}_m+t^{\text{w60}}_j\,p^{\text{w60}}_m+t^{\text{out}}_j\,p^{\text{out}}_m\Big)$$<span class="no">(1)</span></div>
+<p>A call whose model, usage or rate is missing has unknown price, never zero, and every quantity that depends on it is reported as unknown.</p>
+
+<h2>4&nbsp;&nbsp;Utility of a rule</h2>
+<h3>4.1&nbsp;&nbsp;Model</h3>
+<p>Let \(p^{\text{note}}_r\) be the probability that a wake of \(r\) delivers a note and \(p^{\text{used}}_r\) the probability that a delivered note is used. Let \(c_r\) be the mean research cost per wake, \(a_r\) the attention cost of one note, \(c_{\text{judge}}\) the cost of judging one note, and \(G\) the value of one used note. The expected utility of one wake is</p>
+<div class="eq">$$U_r=p^{\text{note}}_r\big(p^{\text{used}}_r\,G-a_r-c_{\text{judge}}\big)-c_r$$<span class="no">(2)</span></div>
+<p>This is \(U=PG-C\) with \(P=p^{\text{note}}_r\,p^{\text{used}}_r\). Setting \(U_r=0\) gives the rule's <em>break-even</em>, the least a used note must be worth for the rule to pay:</p>
+<div class="eq">$$G^*_r=\frac{c_r/p^{\text{note}}_r+a_r+c_{\text{judge}}}{p^{\text{used}}_r}$$<span class="no">(3)</span></div>
+<p>Equation (3) contains only directly measured quantities. It ranks rules without any assumption about benefit, and it is the part of the calculation that can be trusted today. \(G\) is deliberately a single population-wide number: it is the hard term, evidence for it is sparse, and pooling is the only way to estimate it at all.</p>
+<h3>4.2&nbsp;&nbsp;Rates and costs</h3>
+<p>With \(n_r\) wakes, \(k_r\) notes, and \(u_r\) used among \(j_r\) judged notes, the rates are Beta posteriors shrunk toward the population rates \(\mu\) with strength \(m=4\) pseudo-observations, so a rule with little data starts at the population's value:</p>
+<div class="eq">$$p^{\text{note}}_r\sim\operatorname{Beta}\big(k_r+m\mu^{\text{note}},\;n_r-k_r+m(1-\mu^{\text{note}})\big),\qquad p^{\text{used}}_r\sim\operatorname{Beta}\big(u_r+m\mu^{\text{used}},\;j_r-u_r+m(1-\mu^{\text{used}})\big)$$<span class="no">(4)</span></div>
+<p>We report the mean and the 5% and 95% quantiles. Research and judging costs are means of priced calls by equation (1). The attention cost of a note of \(t\) tokens delivered before step \(k_0\) is one cache write followed by a cache read on each later step \(k\) of the session, at the rate of the model that ran that step:</p>
+<div class="eq">$$a=t\Big(p^{\text{w5}}_{m(k_0)}+\sum_{k&gt;k_0}p^{\text{read}}_{m(k)}\Big)$$<span class="no">(5)</span></div>
+<h3>4.3&nbsp;&nbsp;Discarded work</h3>
+<p>A <em>discard</em> is a contiguous run of main-agent steps whose result was thrown away. We count two markers, chosen because they do not depend on what the task is. <em>Corrected</em>: the next human message rejects the turn; the discard is every step of that turn. <em>Undone</em>: a write exactly reverses an earlier write to the same target; the discard runs from the earlier write to the reversal. The cost of a discard is the sum of its step prices, and overlapping discards are counted once. Both markers are conservative. They miss work that is quietly superseded, so they bound discarded work from below.</p>
+<h3>4.4&nbsp;&nbsp;The value of a used note</h3>
+<p>For a note delivered at time \(\tau\), let \(D(\tau)\) be the dollars of discarded work that ends within a credit window \(w\) after \(\tau\) (we use 30 minutes), counting only steps after \(\tau\). Notes are sometimes missed for reasons unrelated to their content: they expire, arrive late or scroll past unseen. Those notes form a naturally occurring comparison group. We estimate</p>
+<div class="eq">$$\hat G=\overline{D}_{\text{missed}}-\overline{D}_{\text{used}}$$<span class="no">(6)</span></div>
+<p>with a percentile-bootstrap interval on each mean. \(\hat G\) is an observational difference reward [11]: what followed when the note did not reach the agent, minus what followed when it did. It nets harm automatically, since a used note that sends the agent the wrong way raises \(\overline{D}_{\text{used}}\). It needs no judge beyond the existing fate label and no additional model call.</p>
+<p><b>Withheld notes.</b> Notes are not missed at random, so equation (6) can be biased. The system therefore holds back a small random share of finished notes: a withheld note is written and logged with its withholding probability \(h\), but never shown. Each note \(n\) then has a known chance of either arm, and the inverse-probability-weighted contrast [10] is unbiased:</p>
+<div class="eq">$$\hat G_{\text{note}}=\frac{\sum_{n\in\text{withheld}}D_n/h_n}{\sum_{n\in\text{withheld}}1/h_n}-\frac{\sum_{n\in\text{delivered}}D_n/(1-h_n)}{\sum_{n\in\text{delivered}}1/(1-h_n)}$$<span class="no">(6′)</span></div>
+<p>\(\hat G_{\text{note}}\) is the value of a <em>delivered</em> note, so it replaces \(p^{\text{used}}_rG\) in equation (2) and no longer relies on the fate label. It is used once 20 withheld and 20 delivered notes lie in priced sessions; until then equation (6) stands. The main agent is never re-run: the only cost is the value of the withheld note itself. The existing check-in, which reads what the agent did after a note, is applied to withheld notes too and asks whether the agent did on its own what the note said. The difference in that rate between the arms measures how often a note changes behaviour, a much denser signal than discarded work.</p>
+<h3>4.5&nbsp;&nbsp;Exploration follows the need for learning</h3>
+<p>Withholding trades value now for knowledge later, so its rate should be high where a decision is still open and vanish where it is settled. We define a rule's <em>need for learning</em> from where zero lies in its utility interval, and scale the withholding probability by it:</p>
+<div class="eq">$$\nu_r=\max\!\Big(0,\;1-\frac{|U^{+}_r+U^{-}_r|}{U^{+}_r-U^{-}_r}\Big),\qquad h_r=\min\!\Big(h_{\max}\,\nu_r,\;\frac{\kappa}{w_r+\kappa}\Big)$$<span class="no">(7)</span></div>
+<p>\(\nu_r=1\) when zero sits in the middle of the interval or nothing is known about the rule, and \(\nu_r=0\) once the interval excludes zero. \(h_{\max}=0.5\) is the ceiling: an even split between the arms is the fastest way to the first 20 withheld and 20 delivered notes, so that is where an unmeasured rule starts. \(w_r\) is the number of notes already withheld for the rule and \(\kappa=5\), so the share is a half for a rule's first five withheld notes, a fifth after 20 and a tenth after 45. A rule whose call is made is not explored at all.</p>
+<h3>4.6&nbsp;&nbsp;Decision rule</h3>
+<p>Let \(U^{+}_r\) be equation (2) evaluated at the optimistic end of every interval and \(U^{-}_r\) at the pessimistic end. Following successive elimination against the zero arm [8], with the experience guard of XCS [6]:</p>
+<div class="eq">$$\text{call}(r)=\begin{cases}\text{retire} &amp; n_r\ge 20\ \wedge\ U^{+}_r&lt;0\\ \text{keep} &amp; U^{-}_r&gt;0\\ \text{explore} &amp; \text{otherwise}\end{cases}$$<span class="no">(8)</span></div>
+<p>A rule is retired only when it cannot pay under the most favourable reading of the evidence, and kept only when it pays under the least favourable.</p>
+
+<h2>5&nbsp;&nbsp;Selection and adaptation</h2>
+<p>The system first deployed adapted each submind's periodic wake interval multiplicatively: \(N\leftarrow0.75N\) after a used note, \(N\leftarrow1.5N\) after an ignored one, clamped to \([25,1000]\). A rule of this family is stationary when the expected log-change is zero [19]:</p>
+<div class="eq">$$p^*\ln 0.75+(1-p^*)\ln 1.5=0\quad\Longrightarrow\quad p^*=\frac{\ln 1.5}{\ln 2}\approx 0.585$$<span class="no">(9)</span></div>
+<p>The interval therefore grew until 58.5% of periodic notes are used, whatever the notes cost or are worth. It is a thermostat on the used rate, not a utility maximiser. Observed used rates are 26% to 56%, all below \(p^*\), so every interval has drifted to its cap (four of five subminds are at 971 or 1000), and only 45 of 1,745 wakes in the measurement window were periodic. At the cap a rule produces almost no new evidence, so it cannot recover.</p>
+<p>Its retirement rules read a used rate below 20% over 30 notes, or the sign of a summed utility after ten manually scored decisions. The second charges a submind for all of its wakes and credits it only for the scored ones, so it turns negative for any submind with many wakes. We replaced all three rules with equation (8). The interval is now fixed, and every rule \(r\), including each trigger word on its own, wakes on a share of its stimuli</p>
+<div class="eq">$$w_r=\begin{cases}1 &amp; \text{keep, or not yet valued}\\ \operatorname{clip}\!\left(\dfrac{U^{+}_r}{U^{+}_r-U^{-}_r},\,0.05,\,1\right) &amp; \text{explore}\\ 0.05 &amp; \text{retire}\end{cases}$$<span class="no">(10)</span></div>
+<p>the probability mass of its utility interval above zero, floored so that a retired rule still gathers the evidence that could revive it [9]. A submind whose every rule is retired is retired as a whole. Variation reuses the same test. When a report cannot keep a submind, a writer model rewrites it from its record, and the variant and its parent split the parent's stimuli by a hash of the wake: a paired race in which both are valued on the same situations and equation (8) eliminates the loser [16, 17]. Selection, adaptation and variation thus share one estimator and no further rule.</p>
+
+<h2>6&nbsp;&nbsp;Measurements</h2>
+<p><b>Setup.</b> We ran the estimator over nine days of ordinary use on one workstation: 2,092 main-agent sessions, of which 1,690 could be priced in full (mean $5.15 per session at list prices), and a ledger of 1,745 wakes of five subminds, 448 delivered notes and 403 judged notes. The work was mixed: software, accounting operations, writing and research. Research and judging calls ran on a model whose identity the logs do not record, so the tool itself reports their cost as unknown; for this section we priced their recorded token counts offline at that model's published rates.</p>
+
+<figure>
+<svg id="scale" viewBox="0 0 760 250" width="100%" role="img" aria-label="Costs on a logarithmic scale"></svg>
+<div class="key"><span><i style="background:var(--a)"></i>cost of the submind system, per event</span><span><i style="background:var(--b)"></i>one main-agent session</span><span><i style="background:var(--c)"></i>one discard: mean and 90% interval</span></div>
+<figcaption><b>Figure 2.</b> Costs on a logarithmic dollar axis. One discard costs two to three orders of magnitude more than one wake. The attention a note occupies costs about three times the research that produced it.</figcaption>
+</figure>
+
+<p><b>Discarded work.</b> The two markers found 20 priced discards: 15 corrected (mean $7.11, 90% interval $4.07 to $10.52) and 5 undone (mean $1.61, $0.13 to $3.08). Together they account for 1.2% of priced spend. A corrected turn costs about 2,400 times one research call.</p>
+<p><b>Costs.</b> A wake costs $0.0018 to $0.0047 in research depending on the rule, and judging a note $0.0016. The attention cost of a note averages $0.0091, because sessions are long and a note is re-read on every later step. Attention is the largest cost term, which makes note length and note count more important levers than research cost.</p>
+
+<table>
+<caption><b>Table 2.</b> Rules with at least 20 wakes. Rates are posterior means from equation (4); the used rate shows its 90% interval. Break-even is equation (3). \(U^{+}\) is utility per thousand wakes at the optimistic end of every interval.</caption>
+<tr><th>Submind</th><th>Stimulus</th><th class="n">Wakes</th><th class="n">Notes</th><th class="n">\(p^{\text{note}}\)</th><th class="n">\(p^{\text{used}}\)</th><th class="n">Research</th><th class="n">Attention</th><th class="n">\(G^*\)</th><th class="n">\(U^{+}\)</th><th>Call</th></tr>
+<tr><td>known-failure</td><td>word</td><td class="n">57</td><td class="n">28</td><td class="n">0.48</td><td class="n">0.44 [0.28, 0.62]</td><td class="n">$0.0042</td><td class="n">$0.0035</td><td class="n">$0.031</td><td class="n">+$18.1</td><td>explore</td></tr>
+<tr><td>existing-work</td><td>instruction</td><td class="n">207</td><td class="n">85</td><td class="n">0.41</td><td class="n">0.56 [0.46, 0.66]</td><td class="n">$0.0037</td><td class="n">$0.0118</td><td class="n">$0.040</td><td class="n">+$11.6</td><td>explore</td></tr>
+<tr><td>premise</td><td>instruction</td><td class="n">41</td><td class="n">17</td><td class="n">0.40</td><td class="n">0.43 [0.25, 0.62]</td><td class="n">$0.0033</td><td class="n">$0.0094</td><td class="n">$0.044</td><td class="n">+$13.9</td><td>explore</td></tr>
+<tr><td>known-failure</td><td>instruction</td><td class="n">177</td><td class="n">65</td><td class="n">0.36</td><td class="n">0.47 [0.36, 0.58]</td><td class="n">$0.0033</td><td class="n">$0.0114</td><td class="n">$0.047</td><td class="n">+$8.5</td><td>explore</td></tr>
+<tr><td>external-fact</td><td>instruction</td><td class="n">202</td><td class="n">18</td><td class="n">0.09</td><td class="n">0.49 [0.29, 0.69]</td><td class="n">$0.0023</td><td class="n">$0.0134</td><td class="n">$0.081</td><td class="n">+$2.0</td><td>explore</td></tr>
+<tr><td>accounting-practice</td><td>word</td><td class="n">414</td><td class="n">57</td><td class="n">0.14</td><td class="n">0.28 [0.18, 0.40]</td><td class="n">$0.0028</td><td class="n">$0.0063</td><td class="n">$0.099</td><td class="n">+$0.6</td><td>explore</td></tr>
+<tr><td>accounting-practice</td><td>instruction</td><td class="n">193</td><td class="n">6</td><td class="n">0.04</td><td class="n">0.47 [0.20, 0.75]</td><td class="n">$0.0024</td><td class="n">$0.0050</td><td class="n">$0.153</td><td class="n">+$0.4</td><td>explore</td></tr>
+</table>
+
+<p><b>Break-even.</b> Break-evens range from $0.031 to $0.153 per used note (Table 2, Figure 3). The spread comes mostly from how often a wake yields a note at all: a rule that delivers on 4% of wakes pays for 25 research calls per note. The ranking is stable under the intervals for the four best rules and separates them from the two rules of the accounting-practice submind and from external-fact on instruction, which wake often and rarely have something to say.</p>
+
+<figure>
+<svg id="be" viewBox="0 0 760 290" width="100%" role="img" aria-label="Break-even per rule against the estimated value of a used note"></svg>
+<figcaption><b>Figure 3.</b> Break-even \(G^*_r\) of each rule (dots) against the estimate of \(G\) (shaded band: 90% interval; dashed line: point estimate). A rule pays if \(G\) lies to the right of its dot. The band extends to the left of every dot and includes zero, so the data cannot yet decide any rule.</figcaption>
+</figure>
+
+<p><b>Value of a used note.</b> In the 30 minutes after 46 missed notes, discarded work averaged $0.023; after 137 used notes, $0.059. Equation (6) gives \(\hat G=-\$0.036\) with a 90% interval of −$0.177 to +$0.070. The sign of the point estimate is the wrong one, and the interval includes zero and most break-evens. Discards are rare (20 in 1,690 sessions), so both means rest on a handful of events. Under equation (8) every rule is <em>explore</em>, and by equation (7) every rule has a high need for learning: at the optimistic end \(G=\$0.07\) even the weakest rule is marginally positive, and at the pessimistic end none is.</p>
+<p><b>What is decidable now.</b> Three conclusions do not depend on \(G\). First, the rules differ fivefold in what a used note must be worth, and the estimator identifies which rules to throttle first. Second, shortening notes and binding them more aggressively would lower the largest cost term. Third, the interval rule of Section 5 has switched periodic waking off for a reason unrelated to utility.</p>
+
+<h2>7&nbsp;&nbsp;Threats to validity</h2>
+<p><b>Selection in the comparison group.</b> Notes are not missed at random. Lateness correlates with fast turns and long research, and unseen notes with busy contexts. Equation (6) can therefore be biased in either direction, and a larger sample will not remove the bias. Equation (6′) removes it, but no withheld notes existed during the measurement window, so every number in Section 6 uses equation (6). At the observed volume of about 50 notes a day and an even split to start with, the 20 withheld notes that switch the estimator over take one to two days; a tight interval on discarded work will take much longer, because discards are rare.</p>
+<p><b>The fate label.</b> Used and ignored are assigned by a judge that runs on the same cheap model as the subminds. A persuasive note may be labelled used without having helped. Equation (6) limits the damage, because dollars come only from observed discards, but \(p^{\text{used}}\) inherits any judge bias.</p>
+<p><b>Sparse, heavy-tailed outcomes.</b> A few large discards dominate both means. The credit window is a fixed choice; a discard caused by a note's absence may fall outside it.</p>
+<p><b>Lower and upper bounds.</b> The markers undercount discarded work, which biases \(G\) toward zero. Equation (5) ignores context compaction, which overstates attention.</p>
+<p><b>Scope.</b> One user, one workstation, nine days, five subminds. Offline pricing of research calls assumes the requested model served them. A change of main model changes every price and probably every rate; estimates should then be discounted or reset [9].</p>
+
+<h2>8&nbsp;&nbsp;Conclusion</h2>
+<p>The utility of a proactive submind can be computed from logs, without re-running the agent it serves and without reference to the kind of work being done, as \(U=PG-C\) per rule. Costs and rates are measurable now and already rank the rules. The value of a used note is the one term that the data cannot yet fix: the estimate is slightly negative and its interval spans zero. Random withholding of a need-scaled share of notes is now in place to fix it without bias. Until that interval narrows, the defensible actions are those that do not depend on it: reduce the attention cost of notes, throttle the rules with the highest break-even, and replace an adaptation rule that tracks a fixed used rate with one that tracks utility. The estimator and the selection loop it drives are about 900 lines and one external statistics library; removing the interval rule, the used-rate retirement and a shadow-policy experiment deleted about 1,700 lines of production code.</p>
+
+<h2>References</h2>
+<ol class="refs">
+<li>J. Yates (Culadasa), M. Immergut, J. Graves. <em>The Mind Illuminated</em>. Dharma Treasure Press, 2015. Fifth and Seventh Interludes.</li>
+<li>J. R. Anderson. <em>How Can the Human Mind Occur in the Physical Universe?</em> Oxford University Press, 2007. Utility learning; earlier form in Anderson and Lebiere, <em>The Atomic Components of Thought</em>, 1998.</li>
+<li>J. E. Laird. <em>The Soar Cognitive Architecture</em>. MIT Press, 2012. Chapter on reinforcement learning.</li>
+<li>S. Kugele, S. Franklin. Learning in LIDA. <em>Cognitive Systems Research</em> 66, 2021.</li>
+<li>S. W. Wilson. Classifier fitness based on accuracy. <em>Evolutionary Computation</em> 3(2), 1995.</li>
+<li>M. V. Butz, S. W. Wilson. An algorithmic description of XCS. <em>Soft Computing</em> 6, 2002.</li>
+<li>T. Kovacs. Strength or accuracy? Fitness calculation in learning classifier systems. <em>Learning Classifier Systems</em>, LNCS 1813, 2000.</li>
+<li>E. Even-Dar, S. Mannor, Y. Mansour. Action elimination and stopping conditions for the multi-armed bandit and reinforcement learning problems. <em>JMLR</em> 7, 2006.</li>
+<li>A. Garivier, E. Moulines. On upper-confidence bound policies for non-stationary bandit problems. arXiv:0805.3415, 2008.</li>
+<li>M. Dudík, J. Langford, L. Li. Doubly robust policy evaluation and learning. <em>ICML</em>, 2011.</li>
+<li>D. H. Wolpert, K. Tumer. Optimal payoff functions for members of collectives. <em>Advances in Complex Systems</em> 4, 2001.</li>
+<li>S. Russell, E. Wefald. Principles of metareasoning. <em>Artificial Intelligence</em> 49, 1991.</li>
+<li>A. Asai, Z. Wu, Y. Wang, A. Sil, H. Hajishirzi. Self-RAG. arXiv:2310.11511, 2023.</li>
+<li>Z. Jiang et al. Active retrieval augmented generation. arXiv:2305.06983, 2023.</li>
+<li>J. S. Park et al. Generative agents. arXiv:2304.03442, 2023.</li>
+<li>M. López-Ibáñez et al. The irace package: iterated racing for automatic algorithm configuration. <em>Operations Research Perspectives</em> 3, 2016.</li>
+<li>M. Jaderberg et al. Population based training of neural networks. arXiv:1711.09846, 2017.</li>
+<li>E. Real, A. Aggarwal, Y. Huang, Q. V. Le. Regularized evolution for image classifier architecture search. <em>AAAI</em>, 2019.</li>
+<li>A. Auger, N. Hansen. Linear convergence on positive homogeneous functions of a comparison-based step-size adaptive randomized search: the (1+1)-ES with generalized one-fifth success rule. arXiv:1310.7697, 2013.</li>
+</ol>
+<p style="font-size:13px;color:var(--muted);text-align:left;margin-top:28px">Reproduce: <code>subconscious value 9</code> on branch <code>feat/rule-value</code> (<code>internal/subconscious/value.go</code>), with list prices in <code>~/.config/subconscious/transcript-rates.json</code>. Formulas are pre-rendered from <code>utility-math.src.html</code> with <code>render-math.js</code>.</p>
+</main>
+<div id="tip" role="status"></div>
+<script>
+const NS="http://www.w3.org/2000/svg";
+const el=(p,t,a,txt)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;p.appendChild(e);return e};
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const tip=document.getElementById("tip");
+const hover=(node,text)=>{node.addEventListener("mousemove",e=>{tip.textContent=text;tip.style.opacity=1;tip.style.left=Math.min(e.clientX+12,innerWidth-290)+"px";tip.style.top=(e.clientY+14)+"px"});node.addEventListener("mouseleave",()=>tip.style.opacity=0)};
+const usd=v=>"$"+(Math.abs(v)<0.1?v.toFixed(4):v.toFixed(2));
+
+// Figure 2: costs on a log axis.
+(function(){const s=document.getElementById("scale"),L=250,R=700,lo=-3,hi=2,x=v=>L+(Math.log10(v)-lo)/(hi-lo)*(R-L),top=14,bottom=214;
+for(let d=lo;d<=hi;d++){const X=x(10**d);el(s,"line",{x1:X,y1:top,x2:X,y2:bottom,stroke:css("--grid")});el(s,"text",{x:X,y:bottom+16,"text-anchor":"middle",class:"muted"},"$"+(10**d));}
+const rows=[["judging one note","--a",0.0016],["research for one wake","--a",0.0030],["attention for one note","--a",0.0091],["mean session","--b",5.15],["undone · 5 discards","--c",1.61,0.13,3.08],["corrected · 15 discards","--c",7.11,4.07,10.52]];
+rows.forEach(([name,color,v,a,b],i)=>{const y=top+18+i*32;el(s,"text",{x:4,y:y+4},name);
+if(a!=null)el(s,"line",{x1:x(a),y1:y,x2:x(b),y2:y,stroke:css(color),"stroke-width":2,"stroke-linecap":"round"});
+el(s,"circle",{cx:x(v),cy:y,r:5.5,fill:css(color),stroke:css("--page"),"stroke-width":2});
+el(s,"text",{x:(a!=null?x(b):x(v))+10,y:y+4},usd(v));
+hover(el(s,"rect",{x:0,y:y-14,width:760,height:28,class:"hit"}),name+": "+usd(v)+(a!=null?" (90% interval "+usd(a)+" to "+usd(b)+")":""));});})();
+
+// Figure 3: break-even per rule against the G interval.
+(function(){const s=document.getElementById("be"),L=250,R=730,min=-0.2,max=0.2,x=v=>L+(v-min)/(max-min)*(R-L),top=22,bottom=250;
+el(s,"rect",{x:x(-0.177),y:top,width:x(0.070)-x(-0.177),height:bottom-top,fill:"#d9a441","fill-opacity":0.22});
+for(const t of [-0.2,-0.1,0,0.1,0.2]){el(s,"line",{x1:x(t),y1:top,x2:x(t),y2:bottom,stroke:css("--grid")});el(s,"text",{x:x(t),y:bottom+16,"text-anchor":"middle",class:"muted"},(t<0?"−$":"$")+Math.abs(t).toFixed(2));}
+el(s,"line",{x1:x(-0.036),y1:top,x2:x(-0.036),y2:bottom,stroke:css("--ink"),"stroke-dasharray":"4 4"});
+el(s,"text",{x:x(-0.036)-6,y:top-6,"text-anchor":"end",style:"font-size:11px"},"estimate of G: −$0.036");
+el(s,"text",{x:x(0.070)+4,y:top-6,style:"font-size:11px"},"upper bound $0.070");
+const rows=[["known-failure · word",0.031],["existing-work · instruction",0.040],["premise · instruction",0.044],["known-failure · instruction",0.047],["external-fact · instruction",0.081],["accounting-practice · word",0.099],["accounting-practice · instruction",0.153]];
+rows.forEach(([name,v],i)=>{const y=top+20+i*31;el(s,"text",{x:4,y:y+4},name);
+el(s,"circle",{cx:x(v),cy:y,r:5.5,fill:css("--a"),stroke:css("--page"),"stroke-width":2});
+el(s,"text",{x:x(v)+10,y:y+4},"$"+v.toFixed(3));
+hover(el(s,"rect",{x:0,y:y-14,width:760,height:28,class:"hit"}),name+": pays if a used note is worth more than $"+v.toFixed(3));});
+el(s,"text",{x:(L+R)/2,y:bottom+34,"text-anchor":"middle",class:"muted"},"value of one used note (dollars)");})();
+</script>
+</body>
+</html>

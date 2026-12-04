@@ -20,18 +20,18 @@ func (a app) showStats(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	statuses := mindStatuses(rows)
+	statuses := a.mindStatuses(rows)
 	minds, err := a.loadMinds(retiredAgents(statuses), true)
 	if err != nil {
 		return err
 	}
-	var active, probation, retired int
+	var active, probation, retired int // probation: no rule valued yet
 	for _, mind := range minds {
 		status := statuses[mind.Name]
 		switch {
 		case status.isRetired():
 			retired++
-		case status.settled < probationVerdicts:
+		case status.call == "":
 			probation++
 		default:
 			active++
@@ -131,7 +131,7 @@ func (a app) showStats(out io.Writer) error {
 		"Delivery: %d tool, %d prompt\nExpired notes: %d\nReviews: %d used, %d ignored, %d unclear, %d not reviewed\n"+
 		"Wakes: %d prompt, %d word, %d turns\nDeclined: %d (%.1f%%)\n"+
 		"Verdicts by follow-up: %d used, %d ignored, %d unclear\nVerdicts by review: %d used, %d ignored, %d unclear\n"+
-		"Sub-minds: %d active, %d on probation, %d retired\n"+
+		"Sub-minds: %d valued, %d not yet valued, %d retired\n"+
 		"Binding: %d groups bound, %d notes merged, %d conflicts, %d failed\n",
 		runs, len(delivered), rate, median, input, perRun, cachedShare, measured,
 		via["tool"], via["prompt"], expired, verdicts["used"], verdicts["ignored"], verdicts["unclear"], unreviewed,
@@ -317,12 +317,7 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 		delete(row, "retirement_check")
 		return a.ledger(row)
 	}
-	wider := answer.Verdict == "ignored" && answer.Cause != "late"
-	if start.Stimulus == "turns" && (wider || answer.Verdict == "used") {
-		err = a.ledgerInterval(row, agent, start.Job, wider)
-	} else {
-		err = a.ledger(row)
-	}
+	err = a.ledger(row)
 	rows, readErr := a.readLedger()
 	if readErr != nil {
 		return errors.Join(err, readErr)

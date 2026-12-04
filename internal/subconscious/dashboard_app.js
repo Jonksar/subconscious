@@ -386,29 +386,7 @@
         " net rollup" +
         (inv.net_usd == null ? " · Incomplete coverage" : ""),
     );
-    const shadow = data.shadow;
-    coverage("shadow-counts", [
-      ["Observations", shadow.observations],
-      ["Proposed skip", shadow.skip],
-      ["Proposed run", shadow.run],
-    ]);
-    $("shadow-capacity").value = Math.min(100, shadow.percent || 0);
-    const capacity =
-      number(shadow.bytes) + " / " + number(shadow.limit) + " bytes (" + shadow.percent.toFixed(1) + "%)";
-    write("capacity-label", "Log capacity · " + capacity);
-    write("shadow-detail", "512 KiB log limit. Proposed decisions are shadow observations.");
-    $("shadow-warning").hidden = !(shadow.near_capacity || shadow.percent >= 80 || shadow.error);
-    write(
-      "shadow-warning",
-      [
-        shadow.near_capacity || shadow.percent >= 80
-          ? "Log at 80% capacity or above. New observations may stop when the 512 KiB limit is reached."
-          : "",
-        shadow.error || "",
-      ]
-        .filter(Boolean)
-        .join(" "),
-    );
+
     write(
       "records",
       number(data.ledger_rows) + " records read · " + number(data.unreadable_lines) + " unreadable lines",

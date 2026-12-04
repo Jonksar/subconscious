@@ -5,12 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 
-	"strings"
 	"testing"
 	"time"
 )
@@ -154,7 +152,7 @@ func TestDashboardPayload(t *testing.T) {
 	ledger := filepath.Join(a.state, "ledger.jsonl")
 	card := filepath.Join(a.state, "prices.json")
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
-	t.Setenv("SUBCONSCIOUS_EVERY", "50")
+	t.Setenv("SUBCONSCIOUS_EVERY", "65")
 	rate := priceRate{Model: "metered-model", Version: "rate-1", Effective: "2000-01-01", Basis: "api", Input: 2, CacheRead: 1, Output: 4}
 	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{rate}}); err != nil {
 		t.Fatal(err)
@@ -214,23 +212,7 @@ func TestDashboardPayload(t *testing.T) {
 		}
 		checkinRows(t, ledger, map[string]any{"at": at + int64(i) + 2, "event": "utility_decision", "decision": e})
 	}
-	intervalsPath := filepath.Join(a.state, "intervals.json")
-	pendingPath := filepath.Join(a.state, "intervals.pending.json")
-	if err := os.WriteFile(intervalsPath, []byte(`{"retired-mind":50}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pendingPath, []byte(`{"job":"cross-midnight","agent":"retired-mind","interval":75}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	var shadow strings.Builder
-	for i, action := range []string{"run", "skip"} {
-		fmt.Fprintf(&shadow, `{"schema":1,"decision_id":"%032x","session":"%032x","policy_version":"accounting-ui-shadow-v1","features":{"version":"%064x","origin":"prompt","phase":"prompt","scope":"accounting","prior":"unknown","context":"unknown","capacity":"ready"},"incumbent":%q,"actual":%q,"proposed":%q,"feasible":["run","skip"],"behavior":{%q:1},"distribution":{%q:1}}`+"\n",
-			i, 1, 2, action, action, action, action, action)
-	}
-	shadow.WriteString(strings.Repeat("\n", 430000-shadow.Len()))
-	if err := os.WriteFile(filepath.Join(a.state, "accounting-shadow.jsonl"), []byte(shadow.String()), 0600); err != nil {
-		t.Fatal(err)
-	}
+	valueCalls(t, a, map[string]string{child.Agent: "explore"})
 
 	data := dashboardJSON(t, a, "days=7")
 	if data.Basis != "api" || data.Days != 7 || data.Used != 1 || data.Spend.UnpricedRuns != 3 || data.Spend.PricedUSD == nil || !near(*data.Spend.PricedUSD, .775) || data.Spend.PerUsedUSD == nil || !near(*data.Spend.PerUsedUSD, .775) {
@@ -246,15 +228,13 @@ func TestDashboardPayload(t *testing.T) {
 		t.Fatalf("mind ordering = %+v", data.Minds)
 	}
 	mind, inventor, retired, legacy := data.Minds[0], data.Minds[1], data.Minds[2], data.Minds[3]
-	if mind.Status != "probation 5/20" || mind.Group != 0 || mind.Prompt != 7 || mind.Notes != 7 || mind.Delivered != 7 || mind.Used != 1 || mind.Ignored != 5 || mind.Unclear != 1 ||
+	if mind.Status != "explore (1 rules valued)" || mind.Group != 0 || mind.Prompt != 7 || mind.Notes != 7 || mind.Delivered != 7 || mind.Used != 1 || mind.Ignored != 5 || mind.Unclear != 1 ||
 		mind.UsedRate == nil || !near(*mind.UsedRate, 20) || mind.Spend.PricedUSD == nil || !near(*mind.Spend.PricedUSD, .75) ||
-		inventor.Status != "protected" || retired.Group != 1 || retired.Declined != 1 || retired.Word != 0 || retired.Interval != 75 || retired.Spend.PricedUSD != nil || retired.Spend.UnpricedRuns != 1 ||
+		inventor.Status != "protected" || retired.Status != "retired" || retired.Group != 1 || retired.Declined != 1 || retired.Word != 0 || retired.Interval != 65 || retired.Spend.PricedUSD != nil || retired.Spend.UnpricedRuns != 1 ||
 		legacy.Group != 2 || legacy.Turns != 1 || legacy.Spend.UnpricedRuns != 2 || legacy.Spend.PricedUSD != nil {
 		t.Fatalf("minds = %+v", data.Minds)
 	}
-	if _, err := os.Stat(pendingPath); err != nil {
-		t.Fatalf("dashboard changed pending interval: %v", err)
-	}
+
 	gotCauses := map[string]int{}
 	for _, cause := range data.Causes {
 		gotCauses[cause.Name] = cause.Count
@@ -270,10 +250,7 @@ func TestDashboardPayload(t *testing.T) {
 		!u.Inventor.Protected || u.Inventor.Children != 1 || !near(u.Inventor.OwnUSD, .025) || !near(u.Inventor.KnownNetUSD, u.KnownNetUSD) {
 		t.Fatalf("utility = %+v", u)
 	}
-	if data.Shadow.Observations != 2 || data.Shadow.Skip != 1 || data.Shadow.Run != 1 || data.Shadow.Bytes != 430000 ||
-		data.Shadow.Limit != 512*1024 || !data.Shadow.NearCapacity || data.Shadow.Error != "" {
-		t.Fatalf("shadow = %+v", data.Shadow)
-	}
+
 	if data.LedgerRows != 44 || data.UnreadableLines != 0 || data.LatestEvent == nil || data.LatestEvent.Unix() != at+5 || data.StateDir != a.state || data.PriceCard != card {
 		t.Fatalf("footer = %+v", data)
 	}
@@ -397,9 +374,8 @@ func TestDashboardAnalyticsFromLedger(t *testing.T) {
 		!near(odd.Q1, .095) || !near(odd.Median, .10) || !near(odd.Q3, .105) {
 		t.Fatalf("quartiles = %+v / %+v", even, odd)
 	}
-	if len(data.Probation) != 2 || data.Probation[0].Settled != 7 || data.Probation[0].Status != "probation" ||
-		len(data.CauseGroups) != 2 || data.CauseGroups[1].Count != 6 {
-		t.Fatalf("probation = %+v, causes = %+v", data.Probation, data.CauseGroups)
+	if len(data.CauseGroups) != 2 || data.CauseGroups[1].Count != 6 {
+		t.Fatalf("causes = %+v", data.CauseGroups)
 	}
 	if data.Takeaways["funnel"] == "" || data.Takeaways["lag"] != "" {
 		t.Fatalf("takeaways = %+v", data.Takeaways)

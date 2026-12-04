@@ -17,112 +17,67 @@ const (
 	retiredReadyFile  = ".retired-cache-ready"
 )
 
+// mindStatus is a sub-mind's standing: retired by a ledger event, otherwise the
+// value report's calls on its rules (keep, explore, retire).
 type mindStatus struct {
-	used, settled             int
-	retired                   bool
-	retireUsed, retireSettled int
-	retireChecked             bool
-	// Set by utility selection: kept protects from used-rate retirement.
-	kept, byUtility bool
-	scored          int
-	net             float64
+	retired   bool
+	revivedAt float64
+	call      string
+	rules     int
 }
 
-func (s mindStatus) isRetired() bool { return s.retired || s.retireSettled > 0 }
+func (s mindStatus) isRetired() bool { return s.retired }
 
 func (s mindStatus) String() string {
 	switch {
-	case s.isRetired() && s.byUtility:
-		return fmt.Sprintf("retired on utility %s over %d decisions", signedUSD(s.net), s.scored)
-	case s.isRetired():
-		return fmt.Sprintf("retired %d/%d used", s.used, s.settled)
-	case s.kept:
-		return fmt.Sprintf("persists on utility %s over %d decisions", signedUSD(s.net), s.scored)
-	case s.settled < probationVerdicts:
-		return fmt.Sprintf("probation %d/%d", s.settled, probationVerdicts)
+	case s.retired:
+		return "retired"
+	case s.call == "":
+		return "not yet valued"
 	default:
-		return fmt.Sprintf("persists %d/%d used", s.used, s.settled)
+		return fmt.Sprintf("%s (%d rules valued)", s.call, s.rules)
 	}
 }
 
-func settledVerdict(row ledgerRow) bool {
-	return row.Verdict == "used" || (row.Verdict == "ignored" && row.Cause != "late")
-}
-
-func mindStatuses(rows []ledgerRow) map[string]mindStatus {
-	statuses := ledgerMindStatuses(rows)
-	var calls map[string]utilityCall
-	for name, status := range statuses {
-		if !status.kept {
-			continue
-		}
-		if calls == nil {
-			calls = utilityCalls(rows)
-		}
-		if call, ok := calls[name]; ok && call.Keep {
-			status.scored, status.net = call.Scored, call.Net
-		} else {
-			status.kept, status.byUtility = false, false
-			if status.retireChecked && status.settled >= probationVerdicts && status.used*5 < status.settled {
-				status.retireUsed, status.retireSettled = status.used, status.settled
-			}
-		}
-		statuses[name] = status
-	}
-	return statuses
-}
-
-func ledgerMindStatuses(rows []ledgerRow) map[string]mindStatus {
+// mindStatuses joins the ledger's retire/revive events with the latest value
+// report. A sub-mind is "keep" if any rule is kept, "retire" if every valued
+// rule is retired, and "explore" otherwise.
+func (a app) mindStatuses(rows []ledgerRow) map[string]mindStatus {
 	statuses := map[string]mindStatus{}
-	windows := map[string][]bool{}
-	merged := map[string]bool{}
 	for _, row := range rows {
-		if row.Event == "merged" {
-			merged[row.Job] = true
+		switch row.Event {
+		case "retired":
+			s := statuses[row.Agent]
+			s.retired = true
+			statuses[row.Agent] = s
+		case "revived":
+			statuses[row.Agent] = mindStatus{revivedAt: row.At}
 		}
 	}
-	for _, row := range rows {
-		name := row.Agent
-		switch row.Event {
-		case "retired", "utility_kept":
-			status := statuses[name]
-			status.retired = row.Event == "retired"
-			status.kept = row.Event == "utility_kept"
-			status.byUtility = row.SelectedBy == "utility"
-			if status.byUtility && row.NetUSD != nil {
-				status.scored, status.net = row.Scored, *row.NetUSD
-			}
-			status.retireUsed, status.retireSettled = 0, 0
-			statuses[name] = status
-		case "revived":
-			delete(statuses, name)
-			delete(windows, name)
-		case "reviewed":
-			if merged[row.Job] {
-				continue
-			}
-			status := statuses[name]
-			if settledVerdict(row) {
-				window := windows[name]
-				if len(window) == verdictWindow {
-					if window[0] {
-						status.used--
-					}
-					window = window[1:]
-				}
-				window = append(window, row.Verdict == "used")
-				windows[name] = window
-				status.settled = len(window)
-				if row.Verdict == "used" {
-					status.used++
-				}
-			}
-			status.retireChecked = status.retireChecked || row.RetireCheck && status.settled >= probationVerdicts
-			if row.RetireCheck && !status.retired && !status.kept && status.retireSettled == 0 && status.settled >= probationVerdicts && status.used*5 < status.settled {
-				status.retireUsed, status.retireSettled = status.used, status.settled
-			}
-			statuses[name] = status
+	var report valueReport
+	if readJSON(filepath.Join(a.state, "value.json"), &report) != nil {
+		return statuses
+	}
+	retireAll := map[string]bool{}
+	for _, r := range report.Rules {
+		s := statuses[r.Agent]
+		s.rules++
+		if _, seen := retireAll[r.Agent]; !seen {
+			retireAll[r.Agent] = true
 		}
+		retireAll[r.Agent] = retireAll[r.Agent] && r.Call == "retire"
+		if r.Call == "keep" {
+			s.call = "keep"
+		} else if s.call != "keep" {
+			s.call = "explore"
+		}
+		// Evidence from before a revival does not count against the sub-mind.
+		if retireAll[r.Agent] && float64(report.Generated.Unix())-s.revivedAt >= learnDays*86400 {
+			s.call = "retire"
+		} else if s.call == "retire" {
+			s.call = "explore"
+		}
+		statuses[r.Agent] = s
 	}
 	return statuses
 }
@@ -198,24 +153,20 @@ func (a app) changeRetirement(row map[string]any, retired map[string]bool) error
 }
 
 func (a app) syncRetirements(rows []ledgerRow) (map[string]bool, error) {
-	rows, err := a.syncUtilitySelection(rows)
-	if err != nil {
-		return nil, err
-	}
-	statuses := mindStatuses(rows)
+	statuses := a.mindStatuses(rows)
 	retired := retiredAgents(statuses)
 	for name, status := range statuses {
-		if status.retired || status.retireSettled == 0 {
+		if status.retired || status.call != "retire" {
 			continue
 		}
 		if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
 			return nil, err
 		}
-		if err := a.ledger(map[string]any{
-			"event": "retired", "agent": name, "used": status.retireUsed, "settled": status.retireSettled,
-		}); err != nil {
+		if err := a.ledger(map[string]any{"event": "retired", "agent": name, "selected_by": "value",
+			"reason": "every valued rule has negative utility at its optimistic bound"}); err != nil {
 			return nil, err
 		}
+		retired[name] = true
 	}
 	if err := a.syncRetired(retired); err != nil {
 		return nil, err
@@ -257,4 +208,10 @@ func (a app) revive(out io.Writer, name string) error {
 
 func retiredError(name string) error {
 	return fmt.Errorf("sub-mind %q is retired. Run subconscious revive %s", name, name)
+}
+
+// settledVerdict is a verdict that says something about the note: used, or
+// ignored for a reason other than arriving late.
+func settledVerdict(row ledgerRow) bool {
+	return row.Verdict == "used" || (row.Verdict == "ignored" && row.Cause != "late")
 }

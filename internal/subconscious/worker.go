@@ -537,11 +537,7 @@ func (a app) runWorker(runDir string) error {
 			row[key] = *tokens
 		}
 	}
-	if j.Stimulus == "turns" && result.Exit == 0 && !result.Useful && (!result.Woke || result.answered) {
-		err = a.ledgerInterval(row, j.Agent, j.ID, true)
-	} else {
-		err = a.ledger(row)
-	}
+	err = a.ledger(row)
 	if j.Session != "" && validAgent.MatchString(j.Agent) {
 		a.releaseAgentSlot(j)
 	}

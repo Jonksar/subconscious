@@ -211,21 +211,20 @@ func TestInventorAdmissionKeepsBuiltinsAndChildRetiresNormally(t *testing.T) {
 	if err != nil || len(list) != 5 || list[4].version() != child.Lineage {
 		t.Fatalf("lineage or population changed: %v %v", list, err)
 	}
-	for range probationVerdicts {
-		if err := a.saveVerdict(ledgerRow{Agent: child.Lineage.Agent, Version: &child.Lineage}, child.Lineage.Agent, "fixture", verdict{Verdict: "ignored", Cause: "off-topic"}); err != nil {
-			t.Fatal(err)
-		}
+	valueCalls(t, a, map[string]string{child.Lineage.Agent: "retire"})
+	if err := a.saveVerdict(ledgerRow{Agent: child.Lineage.Agent, Version: &child.Lineage}, child.Lineage.Agent, "fixture", verdict{Verdict: "ignored", Cause: "off-topic"}); err != nil {
+		t.Fatal(err)
 	}
 	rows, err = a.readLedger()
 	if err != nil {
 		t.Fatal(err)
 	}
-	retired := retiredAgents(mindStatuses(rows))
+	retired := retiredAgents(a.mindStatuses(rows))
 	if !retired[child.Lineage.Agent] {
 		t.Fatal("child was exempted")
 	}
 	report := measureUtility(rows, "api")
-	if report.Inventor.Net == nil || !near(*report.Inventor.Net, -.23) || !strings.HasPrefix(report.Versions[child.Lineage.ID].Status, "retired") {
+	if report.Inventor.Net == nil || !near(*report.Inventor.Net, -.23) {
 		t.Fatalf("retirement erased loss: %+v", report.Inventor)
 	}
 	status := new(bytes.Buffer)
@@ -268,16 +267,15 @@ func TestInventorQueuesOnlyNewScopedDecisions(t *testing.T) {
 
 func TestInventorProtectionHasNoAgentFilenameExemption(t *testing.T) {
 	a, _ := fixtureInventor(t)
-	for range probationVerdicts {
-		if err := a.saveVerdict(ledgerRow{Agent: "inventor"}, "inventor", "fixture", verdict{Verdict: "ignored", Cause: "off-topic"}); err != nil {
-			t.Fatal(err)
-		}
+	valueCalls(t, a, map[string]string{"inventor": "retire"})
+	if err := a.saveVerdict(ledgerRow{Agent: "inventor"}, "inventor", "fixture", verdict{Verdict: "ignored", Cause: "off-topic"}); err != nil {
+		t.Fatal(err)
 	}
 	rows, err := a.readLedger()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !mindStatuses(rows)["inventor"].isRetired() {
+	if !a.mindStatuses(rows)["inventor"].isRetired() {
 		t.Fatal("ordinary agent named inventor was exempted")
 	}
 	var out bytes.Buffer
