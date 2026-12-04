@@ -30,13 +30,22 @@ quota consumption and `api` for API token prices. These sample rates are illustr
 }
 ```
 
-Codex input totals include cache reads. Billing subtracts them from total input before applying
-the uncached rate. Claude reports disjoint categories. Reasoning tokens already included in output are
-charged once. Use a price card only when the reported categories support its rates.
+Codex input totals include cache reads and, when Codex reports `cache_write_input_tokens`, cache
+writes. Billing subtracts both from total input before applying the uncached rate, and charges writes
+at `cache_write_per_million`. Codex reports one write count with no duration, so use the rate of the
+provider's default cache retention there. Claude reports disjoint categories. Reasoning tokens already
+included in output are charged once. Use a price card only when the reported categories support its
+rates.
+
+Codex's JSON log does not name the model that served a call, so by default such calls stay unknown
+in dollars. Set `"price_unreported_as_requested": true` on a rate row to price them as the requested
+model instead. It applies only when no line of the log names any model; a log that names a different
+model still stays unknown. Calls priced this way carry `"identity": "requested"`.
 
 Research, manual research, binding, follow-up, manual review and tuning all record attempts. Failed or
 declined runs are priced when model, usage and rates can be established. Old ledger rows, unfinished
-calls, Codex logs that identify only the requested model, and unpriced calls remain unknown in dollars. A dry
+calls, Codex logs that identify only the requested model (unless its rate row opts in, see above), and
+unpriced calls remain unknown in dollars. A dry
 run of `tune` records inference spend without applying the prompt.
 
 Unfinished attempt IDs appear under `unresolved_attempts` in `subconscious utility show` and

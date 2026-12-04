@@ -224,3 +224,40 @@ func TestPairedTotalsDoNotChargeIncludedIncumbentSpendTwice(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexRequestedIdentityNeedsCardOptIn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "codex.log")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Codex's JSON log names no model; this one reports 1,000 input tokens of
+	// which 600 were cache reads and 100 cache writes.
+	const unreported = `{"type":"thread.started"}` + "\n" +
+		`{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":600,"cache_write_input_tokens":100,"output_tokens":50}}`
+	rate := priceRate{Model: "luna", Version: "v1", Effective: "2025-01-01", Basis: "api", Input: 0.10, CacheRead: 0.01, CacheWrite: 0.125, Output: 0.50}
+	strict := priceBook{Schema: 1, Rates: []priceRate{rate}}
+	rate.AcceptRequested = true
+	opted := priceBook{Schema: 1, Rates: []priceRate{rate}}
+
+	write(unreported)
+	if bill := codexBill(path, "luna", lastUsage(path), strict, time.Now()); bill.USD != nil || bill.Identity != "" {
+		t.Fatalf("priced without the card's opt-in: %+v", bill)
+	}
+	bill := codexBill(path, "luna", lastUsage(path), opted, time.Now())
+	want := (300*0.10 + 600*0.01 + 100*0.125 + 50*0.50) / 1e6
+	if bill.USD == nil || !near(*bill.USD, want) || bill.Identity != "requested" || bill.Model != "luna" ||
+		*bill.Usage != (tokenUsage{Input: 300, CacheRead: 600, CacheWrite: 100, Output: 50}) {
+		t.Fatalf("opted-in bill = %+v, want $%g as requested", bill, want)
+	}
+	write(strings.Replace(unreported, `"usage":`, `"model":"other","usage":`, 1))
+	if bill := codexBill(path, "luna", lastUsage(path), opted, time.Now()); bill.USD != nil || bill.Identity != "" {
+		t.Fatalf("a reported different model was overridden: %+v", bill)
+	}
+	write(strings.Replace(unreported, `"cache_write_input_tokens":100`, `"cache_write_input_tokens":500`, 1))
+	if bill := codexBill(path, "luna", lastUsage(path), opted, time.Now()); bill.Usage != nil || bill.USD != nil {
+		t.Fatalf("cache writes above uncached input were accepted: %+v", bill)
+	}
+}
