@@ -31,8 +31,8 @@ type priceRate struct {
 	CacheWrite   float64  `json:"cache_write_per_million"`
 	CacheWrite1h *float64 `json:"cache_write_1h_per_million,omitempty"`
 	Output       float64  `json:"output_per_million"`
-	// Some runners (Codex's JSON log) never name the serving model. Only an
-	// explicit card entry lets such calls be priced as the model requested.
+	// Logs without a named model can be priced as the requested model only
+	// when its rate explicitly opts in.
 	AcceptRequested bool `json:"price_unreported_as_requested,omitempty"`
 }
 
