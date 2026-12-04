@@ -62,9 +62,10 @@ The hooks themselves only append to the ledger.
 
 The `started` row and note file carry the group ID. A valid binder result writes a `bound` row with
 its kept, merged and conflict counts. A failed, timed-out, invalid or overdue attempt writes a
-`bind-failed` row. Each kept note gets its own `delivered` row and can receive a verdict. The
+`bind-failed` row. Each kept note gets its own `delivered` or
+[`withheld`](inventor-utility.md#withheld-notes) row and can be checked. For delivered notes, the
 judge sees the combined message and evaluates only that note. A duplicate gets a `merged` row pointing
-to the kept job and is excluded from follow-up and persistence.
+to the kept job and is excluded from follow-up.
 
 Binding state lives in `groups/<session>/<group>.json`. During routine delivery, hooks prune files
 older than three days, even when no note files remain. They keep unreadable files and completed
@@ -156,8 +157,10 @@ historical sub-minds, except the old default `research` unless it is configured.
   response. A short prompt can also wake it this way if it passes the other prompt rules. Letters
   and digits mark the edges of a match. Each word wakes its sub-mind at most once per session.
 - Each main-agent tool call increments each eligible sub-mind's counter. A sub-mind wakes with a `turns`
-  stimulus when its counter reaches the interval. Only starting research (prompt, word or turns)
-  resets that sub-mind's counter. Skipped prompts, notifications and failed launches leave it alone.
+  stimulus when its counter reaches the interval. Starting research (prompt, word or turns) resets
+  that sub-mind's counter and its paired rival's counter, if any. A learned-share skip resets a due
+  turns counter too, including its rival's for a shared stimulus. Skipped prompts, notifications and
+  failed launches leave it alone.
   If a slot is busy, a due check stays due for the next main-agent tool call. A due turns wake takes
   precedence over a word match.
 
@@ -168,7 +171,7 @@ the request, up to 6,000 characters.
 Gate worktrees and the researcher's own thread are skipped. Each session can run one job per sub-mind
 at a time. Four jobs can run across sessions by default. Follow-ups share those slots.
 
-`subconscious off` stops new research. Ready notes can still be delivered and followed up.
+`subconscious off` stops new research and automatic variation. Ready notes can still be delivered and followed up.
 `subconscious on` resumes research.
 
 ## Checking that it earns its cost
@@ -177,7 +180,7 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
   Pending entries live in `followups/<session>.json`, which is removed when its queue empties. Quiet
   sessions wait for more tool calls; their notes remain available for manual review. A follow-up can
   retry once when the transcript is short or the verdict is unclear.
-- `subconscious review` manually judges up to 20 delivered notes from the past seven days against what
+- `subconscious review` manually judges up to 20 delivered or withheld notes from the past seven days against what
   the main agent did next. Both judges record a verdict and reason. A used verdict needs a quote from
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
 - `subconscious stats` shows run and note rates, time, tokens, wakes by stimulus, declines and verdicts
@@ -217,7 +220,7 @@ price cards, evidence JSON, replay and budget settings.
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |
 | `SUBCONSCIOUS_WITHHOLD` | | Exact `0` disables withholding. Unset or any other value uses 0.5 times the rule’s learning need. |
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
-| `SUBCONSCIOUS` | | `off` disables research for that process |
+| `SUBCONSCIOUS` | | `off` disables research and automatic variation for that process |
 | `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for model usage and inventor reservations; set empty for no card |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
 | `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` | | Optional token executable for isolated inventor calls; see the [inventor runbook](inventor-utility.md#run-the-inventor). |
