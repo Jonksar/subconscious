@@ -217,6 +217,51 @@ func TestVarySkipsKeptAndUnderSampledSubMinds(t *testing.T) {
 	}
 }
 
+func TestVaryDoesNothingWhenDisabled(t *testing.T) {
+	for _, source := range []string{"environment", "off marker"} {
+		t.Run(source, func(t *testing.T) {
+			t.Setenv("SUBCONSCIOUS", "")
+			a, _ := tuneFixture(t, 20)
+			a.tuneCommand = func(string, string) ([]byte, error) {
+				t.Fatal("writer ran while disabled")
+				return nil, nil
+			}
+			valueCalls(t, a, map[string]string{"cache": "explore"})
+			var report valueReport
+			if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			if source == "environment" {
+				t.Setenv("SUBCONSCIOUS", "off")
+			} else {
+				hookRun(t, a, []string{"off"}, nil)
+			}
+			if err := a.vary(report, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{".vary.lock", variantsDir} {
+				if _, err := os.Stat(filepath.Join(a.state, name)); !os.IsNotExist(err) {
+					t.Fatalf("disabled variation created %s: %v", name, err)
+				}
+			}
+			if events := hookEvents(t, a.state, "varied"); len(events) != 0 {
+				t.Fatalf("disabled variation was recorded: %v", events)
+			}
+		})
+	}
+}
+
+func TestVaryDoesNotCreateStateWhenEnvironmentDisabled(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS", "off")
+	a := app{state: filepath.Join(t.TempDir(), "state")}
+	if err := a.vary(valueReport{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(a.state); !os.IsNotExist(err) {
+		t.Fatalf("disabled variation created state: %v", err)
+	}
+}
+
 func TestValueReportRetiresSubMindOnlyWhenEveryRuleRetires(t *testing.T) {
 	a, _ := tuneFixture(t, 0)
 	report := valueReport{Generated: time.Now().UTC(), Rules: []*ruleValue{
@@ -523,7 +568,7 @@ func TestVaryReservesWriterBeforeConcurrentWork(t *testing.T) {
 
 func TestVaryDiscardsWriterResultsAfterParentBecomesIneligible(t *testing.T) {
 	for _, answer := range []string{tuneOriginal, tuneRevised} {
-		for _, mutation := range []string{"kept", "undersampled", "tuned", "revived competitor"} {
+		for _, mutation := range []string{"kept", "undersampled", "tuned", "revived competitor", "off"} {
 			t.Run(mutation+"/unchanged="+strconv.FormatBool(answer == tuneOriginal), func(t *testing.T) {
 				a, path := tuneFixture(t, 20)
 				if mutation == "revived competitor" {
@@ -580,6 +625,8 @@ func TestVaryDiscardsWriterResultsAfterParentBecomesIneligible(t *testing.T) {
 					hookRun(t, tuner, []string{"tune", "cache", "--apply"}, nil)
 				case "revived competitor":
 					hookRun(t, a, []string{"revive", "cache-v1"}, nil)
+				case "off":
+					hookRun(t, a, []string{"off"}, nil)
 				}
 				releaseWriter()
 				select {

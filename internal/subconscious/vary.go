@@ -79,6 +79,9 @@ func takesTurn(name, rival, id string) bool {
 // the most wakes among those the report cannot keep, that has no live variant
 // and has not been varied in the last report window.
 func (a app) vary(report valueReport, now time.Time) error {
+	if a.disabled() {
+		return nil
+	}
 	if err := os.MkdirAll(a.state, 0o700); err != nil {
 		return err
 	}
@@ -127,6 +130,9 @@ func (a app) vary(report valueReport, now time.Time) error {
 	}
 	slices.SortFunc(candidates, func(x, y agent) int { return cmp.Compare(wakes[y.Name], wakes[x.Name]) })
 	parent := candidates[0]
+	if a.disabled() {
+		return nil
+	}
 	revised, _, model, err := a.revise(parent.Name, rows, []byte(agentMarkdown(parent)), statuses[parent.Name])
 	if err != nil {
 		return err
@@ -178,6 +184,9 @@ func (a app) vary(report valueReport, now time.Time) error {
 				return nil
 			}
 		}
+	}
+	if a.disabled() {
+		return nil
 	}
 	if strings.TrimSpace(revised) == strings.TrimSpace(agentMarkdown(parent)) {
 		return a.ledger(map[string]any{"event": "varied", "parent": parent.Name, "reason": "writer kept the file"})
