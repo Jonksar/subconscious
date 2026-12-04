@@ -44,7 +44,8 @@ func (t *transcript) step(model string, tools ...map[string]any) *transcript {
 	line, _ := json.Marshal(map[string]any{
 		"type": "assistant", "timestamp": t.start.Add(time.Duration(t.n) * time.Minute),
 		"message": map[string]any{"id": fmt.Sprint("msg-", t.n), "model": model, "content": content,
-			"usage": map[string]any{"input_tokens": 1_000_000, "output_tokens": 0, "service_tier": "standard"}},
+			"usage": map[string]any{"input_tokens": 0, "output_tokens": 0, "service_tier": "standard", "cache_creation_input_tokens": 800_000,
+				"cache_creation": map[string]any{"ephemeral_5m_input_tokens": 800_000}}},
 	})
 	t.n++
 	t.lines = append(t.lines, string(line))
@@ -638,10 +639,15 @@ func TestValueUsesObservedCacheDurationForAttention(t *testing.T) {
 		{"one hour", `{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_1h_input_tokens":1000000}}`, false, false, true, 5, 10 * (2 + .1) / 1e6},
 		{"mixed duration", `{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":500000,"ephemeral_1h_input_tokens":500000}}`, false, false, false, 4.625, 0},
 		{"missing one hour rate", `{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_1h_input_tokens":1000000}}`, false, true, false, 0, 0},
-		{"no cache writes", `{"input_tokens":1000000,"output_tokens":0}`, false, false, true, 3, 10 * (1.25 + .1) / 1e6},
-		{"explicit zero cache writes", `{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}`, false, false, true, 3, 10 * (1.25 + .1) / 1e6},
+		{"absent cache writes", `{"input_tokens":1000000,"output_tokens":0}`, false, false, false, 3, 0},
+		{"null cache writes", `{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":null,"cache_creation":null}`, false, false, false, 3, 0},
+		{"split-only zero cache writes", `{"input_tokens":1000000,"output_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}`, false, false, false, 3, 0},
+		{"explicit zero cache writes", `{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}`, false, false, true, 3, 10 * (1 + .1) / 1e6},
+		{"explicit zero cache writes without split", `{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":0}`, false, false, true, 3, 10 * (1 + .1) / 1e6},
 		{"missing mandatory usage", `{}`, false, false, false, 0, 0},
 		{"later mixed duration only reads note", `{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":500000,"ephemeral_1h_input_tokens":500000}}`, true, false, true, 4.625, 10 * (1.25 + .1) / 1e6},
+		{"later absent cache writes only reads note", `{"input_tokens":1000000,"output_tokens":0}`, true, false, true, 3, 10 * (1.25 + .1) / 1e6},
+		{"later null cache writes only reads note", `{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":null,"cache_creation":null}`, true, false, true, 3, 10 * (1.25 + .1) / 1e6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := valueFixture(t, 1.0)

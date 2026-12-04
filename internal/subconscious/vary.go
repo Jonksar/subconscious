@@ -133,7 +133,7 @@ func (a app) vary(report valueReport, now time.Time) error {
 	if a.disabled() {
 		return nil
 	}
-	revised, _, model, err := a.revise(parent.Name, rows, []byte(agentMarkdown(parent)), statuses[parent.Name])
+	revised, _, model, err := a.revise(parent.Name, rows, []byte(agentMarkdown(parent)), statuses[parent.Name], true)
 	if err != nil {
 		return err
 	}

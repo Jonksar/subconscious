@@ -1,8 +1,10 @@
 package subconscious
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -246,6 +248,70 @@ func TestVaryDoesNothingWhenDisabled(t *testing.T) {
 			}
 			if events := hookEvents(t, a.state, "varied"); len(events) != 0 {
 				t.Fatalf("disabled variation was recorded: %v", events)
+			}
+		})
+	}
+}
+
+func TestVaryChecksDisabledBeforeFallback(t *testing.T) {
+	for _, source := range []string{"enabled", "off marker", "environment"} {
+		t.Run(source, func(t *testing.T) {
+			t.Setenv("SUBCONSCIOUS", "")
+			a, path := tuneFixture(t, 20)
+			valueCalls(t, a, map[string]string{"cache": "explore"})
+			var report valueReport
+			if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			failure := errors.New("first writer failed")
+			var models []string
+			a.tuneCommand = func(model, _ string) ([]byte, error) {
+				models = append(models, model)
+				if len(models) == 1 {
+					if source == "off marker" {
+						hookRun(t, a, []string{"off"}, nil)
+					} else if source == "environment" {
+						t.Setenv("SUBCONSCIOUS", "off")
+					}
+					return nil, failure
+				}
+				return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+			}
+			err := a.vary(report, time.Now())
+			wantModels := []string{"claude-fable-5-2"}
+			if source == "enabled" {
+				wantModels = append(wantModels, "claude-opus-5-5")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var v variant
+				if err := readJSON(filepath.Join(a.state, variantsDir, "cache-v1.json"), &v); err != nil || v.Markdown != tuneRevised || v.Model != "claude-opus-5-5" {
+					t.Fatalf("fallback variant = %+v, %v", v, err)
+				}
+				if rows := hookEvents(t, a.state, "varied"); len(rows) != 1 || rows[0]["model"] != "claude-opus-5-5" {
+					t.Fatalf("varied events = %v", rows)
+				}
+			} else {
+				if !errors.Is(err, failure) {
+					t.Fatalf("variation error = %v, want %v", err, failure)
+				}
+				if rows := hookEvents(t, a.state, "varied"); len(rows) != 0 {
+					t.Fatalf("disabled variation was recorded: %v", rows)
+				}
+				if _, err := os.Stat(filepath.Join(a.state, variantsDir)); !os.IsNotExist(err) {
+					t.Fatalf("disabled variation created variants: %v", err)
+				}
+			}
+			if !reflect.DeepEqual(models, wantModels) {
+				t.Fatalf("writers = %v, want %v", models, wantModels)
+			}
+			for _, event := range []string{"utility_attempt_started", "utility_attempt_finished"} {
+				if rows := hookEvents(t, a.state, event); len(rows) != len(wantModels) {
+					t.Fatalf("%s events = %v, want %d attempts", event, rows, len(wantModels))
+				}
+			}
+			if got := workerRead(t, path); got != tuneOriginal {
+				t.Fatalf("parent file = %q", got)
 			}
 		})
 	}

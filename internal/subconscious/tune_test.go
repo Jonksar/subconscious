@@ -185,6 +185,48 @@ func TestTuneModelFallback(t *testing.T) {
 	}
 }
 
+func TestTuneFallsBackWhileDisabled(t *testing.T) {
+	for _, source := range []string{"off marker", "environment"} {
+		for _, timing := range []string{"at entry", "after first writer"} {
+			t.Run(source+"/"+timing, func(t *testing.T) {
+				t.Setenv("SUBCONSCIOUS", "")
+				a, path := tuneFixture(t, 10)
+				disable := func() {
+					if source == "environment" {
+						t.Setenv("SUBCONSCIOUS", "off")
+					} else {
+						hookRun(t, a, []string{"off"}, nil)
+					}
+				}
+				if timing == "at entry" {
+					disable()
+				}
+				var models []string
+				a.tuneCommand = func(model, _ string) ([]byte, error) {
+					models = append(models, model)
+					if len(models) == 1 {
+						if timing == "after first writer" {
+							disable()
+						}
+						return nil, errors.New("first writer failed")
+					}
+					return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+				}
+				hookRun(t, a, []string{"tune", "cache", "--apply"}, nil)
+				if !reflect.DeepEqual(models, []string{"claude-fable-5-2", "claude-opus-5-5"}) {
+					t.Fatalf("writers = %v", models)
+				}
+				if got := workerRead(t, path); got != tuneRevised {
+					t.Fatalf("tuned file = %q", got)
+				}
+				if rows := hookEvents(t, a.state, "tuned"); len(rows) != 1 || rows[0]["model"] != "claude-opus-5-5" {
+					t.Fatalf("tuned events = %v", rows)
+				}
+			})
+		}
+	}
+}
+
 func TestTunePreservesConcurrentEditsAndBackupCollisions(t *testing.T) {
 	for _, kind := range []string{"concurrent edit", "backup collision"} {
 		t.Run(kind, func(t *testing.T) {

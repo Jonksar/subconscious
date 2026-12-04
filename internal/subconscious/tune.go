@@ -69,7 +69,7 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if err != nil {
 		return err
 	}
-	revised, changes, model, err := a.revise(name, rows, original, status)
+	revised, changes, model, err := a.revise(name, rows, original, status, false)
 	if err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 
 // revise asks a writer model (never the research model) for a better version
 // of a sub-mind's file, grounded in its record and judged notes.
-func (a app) revise(name string, rows []ledgerRow, original []byte, status mindStatus) (revised, changes, model string, err error) {
+func (a app) revise(name string, rows []ledgerRow, original []byte, status mindStatus, automatic bool) (revised, changes, model string, err error) {
 	jobs := agentRecordJobs(rows, name)
 	if err := tuneEvidenceError(name, jobs); err != nil {
 		return "", "", "", err
@@ -105,6 +105,12 @@ func (a app) revise(name string, rows []ledgerRow, original []byte, status mindS
 	var answer []byte
 	book, _ := readPrices()
 	for _, model = range []string{"claude-fable-5-2", "claude-opus-5-5"} {
+		if automatic && a.disabled() {
+			if err == nil {
+				err = errors.New("subconscious is off")
+			}
+			return "", "", "", err
+		}
 		attempt := a.beginMetered("tune", name, "", &version)
 		var bills []pricedCall
 		if a.tuneCommand != nil {

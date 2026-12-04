@@ -163,7 +163,7 @@ break-even       = (research / P(note) + attention + judging) / P(used | note)
 | `P(note)`, `P(used \| note)` | Ledger counts per rule, as Beta posteriors shrunk toward the population rate (4 pseudo-observations), with 90% intervals |
 | research | Research calls plus every recorded binding attempt attributed to the waking job, per wake. All research runs and recorded binding attempts must be finished and priced |
 | judging | Priced judging calls in the ledger, per observed note |
-| attention | The note's tokens: one cache write, then one cache read on every later main-agent step of that session, at that step's model rate |
+| attention | The note's tokens at the next main-agent step's observed cache-write duration, or its uncached input rate when creation is explicitly zero. Absent or ambiguous creation usage leaves initial attention unknown. Every later step uses its model's cache-read rate |
 | `G`, the worth of a used note | One population-wide number: dollars of discarded work in the 30 minutes after a *missed* note (expired, late or unseen) minus the same after a *used* note |
 
 Discarded work is main-agent spend whose result was thrown away. Two markers are counted, both

@@ -128,7 +128,7 @@ func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) 
 	var u struct {
 		Input   *int64 `json:"input_tokens"`
 		Read    int64  `json:"cache_read_input_tokens"`
-		Created int64  `json:"cache_creation_input_tokens"`
+		Created *int64 `json:"cache_creation_input_tokens"`
 		Split   *struct {
 			W5  int64 `json:"ephemeral_5m_input_tokens"`
 			W60 int64 `json:"ephemeral_1h_input_tokens"`
@@ -142,23 +142,28 @@ func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) 
 		return apiCost{}, apiCost{}, apiCost{}
 	}
 	standard := func(v string, ok ...string) bool { return v == "" || slices.Contains(ok, v) }
-	var w5, w60 int64
+	var created, w5, w60 int64
+	if u.Created != nil {
+		created = *u.Created
+	}
 	if u.Split != nil {
 		w5, w60 = u.Split.W5, u.Split.W60
 	}
-	if !standard(u.Tier, "standard") || !standard(u.Geo, "global", "not_available") || !standard(u.Speed, "standard") || w5+w60 != u.Created {
+	if !standard(u.Tier, "standard") || !standard(u.Geo, "global", "not_available") || !standard(u.Speed, "standard") || w5+w60 != created {
 		return apiCost{}, apiCost{}, apiCost{}
 	}
 	usd, rate, err := priceAPICall(replayCall{Model: model, At: at, Input: u.Input, Read: &u.Read, Write5: &w5, Write60: &w60, Output: u.Output}, book)
 	if err != nil {
 		return apiCost{}, apiCost{}, apiCost{}
 	}
-	write := apiCost{usd: rate.CacheWrite / 1e6, known: true}
-	if w60 > 0 {
-		write.usd = *rate.CacheWrite1h / 1e6
-		if w5 > 0 {
-			write = apiCost{}
-		}
+	write := apiCost{}
+	switch {
+	case w5 > 0 && w60 == 0:
+		write = apiCost{usd: rate.CacheWrite / 1e6, known: true}
+	case w60 > 0 && w5 == 0:
+		write = apiCost{usd: *rate.CacheWrite1h / 1e6, known: true}
+	case u.Created != nil && *u.Created == 0:
+		write = apiCost{usd: rate.Input / 1e6, known: true}
 	}
 	return apiCost{usd: usd, known: true}, apiCost{usd: rate.CacheRead / 1e6, known: true}, write
 }
@@ -277,7 +282,7 @@ func (s session) cost(from, to int, seen map[int]bool) apiCost {
 
 // after reports what followed a note delivered at t: the dollars of discarded
 // work whose end falls inside the credit window, and the attention the note's
-// tokens cost (one cache write, then a cache read on every later step).
+// tokens cost (initial input, then a cache read on every later step).
 func (s session) after(t time.Time, tokens float64) (discarded, attention apiCost) {
 	for i, st := range s.steps {
 		if st.at.IsZero() || i > 0 && st.at.Before(s.steps[i-1].at) {
