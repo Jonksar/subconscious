@@ -462,7 +462,12 @@ func (a app) pruneBindings() {
 		for _, entry := range entries {
 			info, err := entry.Info()
 			if err == nil && entry.Type().IsRegular() && time.Since(info.ModTime()) > runTTL {
-				_ = os.Remove(filepath.Join(path, entry.Name()))
+				file := filepath.Join(path, entry.Name())
+				var state bindingState
+				if readJSON(file, &state) != nil || state.Done && !state.Recorded {
+					continue
+				}
+				_ = os.Remove(file)
 			}
 		}
 		_ = os.Remove(path)

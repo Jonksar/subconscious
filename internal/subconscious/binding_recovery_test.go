@@ -149,6 +149,58 @@ func TestBindingRecoveryAndMeteringCLI(t *testing.T) {
 			}
 		})
 	}
+	for _, via := range []string{"tool", "prompt"} {
+		t.Run("routine cleanup without notes/"+via, func(t *testing.T) {
+			t.Setenv(childEnv, "")
+			t.Setenv("SUBCONSCIOUS", "off")
+			t.Setenv("SUBCONSCIOUS_AUTO_UPDATE", "off")
+			state := t.TempDir()
+			root := filepath.Join(state, "groups", "old-session")
+			if err := os.MkdirAll(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			states := map[string]string{
+				"recorded": `{"done":true,"recorded":true}`,
+				"waiting":  `{}`,
+				"released": `{"released":true}`,
+				"success":  `{"done":true,"notes":[{"job":"kept"},{"job":"folded"}],"result":{"keep":[{"id":"kept","conflict":""}],"merged":[{"id":"folded","into":"kept"}]}}`,
+				"failed":   `{"done":true}`,
+				"late":     `{"done":true,"released":true}`,
+				"fresh":    `{"done":true,"recorded":true}`,
+				"invalid":  `{`,
+			}
+			old := time.Now().Add(-4 * 24 * time.Hour)
+			for id, data := range states {
+				path := filepath.Join(root, id+".json")
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if id != "fresh" {
+					if err := os.Chtimes(path, old, old); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			hook := exec.Command(exe, "hook", via)
+			hook.Env = append(os.Environ(), "SUBCONSCIOUS_STATE="+state)
+			hook.Stdin = strings.NewReader(`{"session_id":"current"}`)
+			if out, err := hook.CombinedOutput(); err != nil || len(out) != 0 {
+				t.Fatalf("hook: %v: %s", err, out)
+			}
+			for id := range states {
+				_, err := os.Stat(filepath.Join(root, id+".json"))
+				removed := id == "recorded" || id == "waiting" || id == "released"
+				if removed && !os.IsNotExist(err) || !removed && err != nil {
+					t.Fatalf("binding %s removed=%v: %v", id, removed, err)
+				}
+			}
+			for _, path := range []string{filepath.Join(state, "running", ".note-recovery"), filepath.Join(state, "ledger.jsonl")} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("routine hook triggered recovery or ledger publication: %s: %v", path, err)
+				}
+			}
+		})
+	}
 	t.Run("recovery preserves run retention", func(t *testing.T) {
 		workerEnv(t)
 		t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "cat >/dev/null\nexit 7"))

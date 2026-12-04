@@ -467,6 +467,7 @@ func formatNote(note noteRecord, age float64) string {
 }
 
 func (a app) deliver(session, via string, pending *[]followup) string {
+	a.pruneBindings()
 	notes := filepath.Join(a.state, "notes", session)
 	if _, err := os.Stat(notes); err != nil && (via == "tool" || !errors.Is(err, os.ErrNotExist)) {
 		return ""
