@@ -112,7 +112,7 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 		} else {
 			at := time.Now()
 			// Ordinary files have no size cap. Leave the existing answer allowance for edits and Changes.
-			result, runErr := runClosedClaude(model, prompt.String(), 0, false, len(original)+maxInventorAnswer)
+			result, runErr := runClosedClaude(model, prompt.String(), 0, false, len(original)+maxInventorAnswer, "")
 			answer, err = []byte(result.Text), runErr
 			bills = result.price(book, at, model)
 		}

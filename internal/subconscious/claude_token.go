@@ -31,7 +31,7 @@ func bareClaudeToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("%s failed", tokenCommandEnv)
 	}
 	token := strings.TrimSpace(string(data))
-	if token == "" || strings.ContainsAny(token, " \t\r\n") || len(token) > 4096 {
+	if token == "" || strings.ContainsAny(token, " \t\r\n\x00") || len(token) > 4096 {
 		return "", fmt.Errorf("%s did not print one token", tokenCommandEnv)
 	}
 	return token, nil
