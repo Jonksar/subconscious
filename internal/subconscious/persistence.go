@@ -21,14 +21,23 @@ type mindStatus struct {
 	used, settled             int
 	retired                   bool
 	retireUsed, retireSettled int
+	retireChecked             bool
+	// Set by utility selection: kept protects from used-rate retirement.
+	kept, byUtility bool
+	scored          int
+	net             float64
 }
 
 func (s mindStatus) isRetired() bool { return s.retired || s.retireSettled > 0 }
 
 func (s mindStatus) String() string {
 	switch {
+	case s.isRetired() && s.byUtility:
+		return fmt.Sprintf("retired on utility %s over %d decisions", signedUSD(s.net), s.scored)
 	case s.isRetired():
 		return fmt.Sprintf("retired %d/%d used", s.used, s.settled)
+	case s.kept:
+		return fmt.Sprintf("persists on utility %s over %d decisions", signedUSD(s.net), s.scored)
 	case s.settled < probationVerdicts:
 		return fmt.Sprintf("probation %d/%d", s.settled, probationVerdicts)
 	default:
@@ -41,14 +50,42 @@ func settledVerdict(row ledgerRow) bool {
 }
 
 func mindStatuses(rows []ledgerRow) map[string]mindStatus {
+	statuses := ledgerMindStatuses(rows)
+	var calls map[string]utilityCall
+	for name, status := range statuses {
+		if !status.kept {
+			continue
+		}
+		if calls == nil {
+			calls = utilityCalls(rows)
+		}
+		if call, ok := calls[name]; ok && call.Keep {
+			status.scored, status.net = call.Scored, call.Net
+		} else {
+			status.kept, status.byUtility = false, false
+			if status.retireChecked && status.settled >= probationVerdicts && status.used*5 < status.settled {
+				status.retireUsed, status.retireSettled = status.used, status.settled
+			}
+		}
+		statuses[name] = status
+	}
+	return statuses
+}
+
+func ledgerMindStatuses(rows []ledgerRow) map[string]mindStatus {
 	statuses := map[string]mindStatus{}
 	windows := map[string][]bool{}
 	for _, row := range rows {
 		name := row.Agent
 		switch row.Event {
-		case "retired":
+		case "retired", "utility_kept":
 			status := statuses[name]
-			status.retired = true
+			status.retired = row.Event == "retired"
+			status.kept = row.Event == "utility_kept"
+			status.byUtility = row.SelectedBy == "utility"
+			if status.byUtility && row.NetUSD != nil {
+				status.scored, status.net = row.Scored, *row.NetUSD
+			}
 			status.retireUsed, status.retireSettled = 0, 0
 			statuses[name] = status
 		case "revived":
@@ -71,7 +108,8 @@ func mindStatuses(rows []ledgerRow) map[string]mindStatus {
 					status.used++
 				}
 			}
-			if row.RetireCheck && !status.retired && status.retireSettled == 0 && status.settled >= probationVerdicts && status.used*5 < status.settled {
+			status.retireChecked = status.retireChecked || row.RetireCheck && status.settled >= probationVerdicts
+			if row.RetireCheck && !status.retired && !status.kept && status.retireSettled == 0 && status.settled >= probationVerdicts && status.used*5 < status.settled {
 				status.retireUsed, status.retireSettled = status.used, status.settled
 			}
 			statuses[name] = status
@@ -151,6 +189,10 @@ func (a app) changeRetirement(row map[string]any, retired map[string]bool) error
 }
 
 func (a app) syncRetirements(rows []ledgerRow) (map[string]bool, error) {
+	rows, err := a.syncUtilitySelection(rows)
+	if err != nil {
+		return nil, err
+	}
 	statuses := mindStatuses(rows)
 	retired := retiredAgents(statuses)
 	for name, status := range statuses {
