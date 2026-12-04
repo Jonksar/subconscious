@@ -198,6 +198,7 @@ func TestHookParallelCapAcrossSessions(t *testing.T) {
 
 func TestHookRunsAndDeliversTwoAgentsInOneEvent(t *testing.T) {
 	workerEnv(t)
+	t.Setenv("HOME", t.TempDir())
 	h := newHookHarness(t)
 	agentDir := os.Getenv("SUBCONSCIOUS_AGENTS")
 	writeAgentFile(t, agentDir, "history.md", "Find a fact in history.")
@@ -214,7 +215,7 @@ case "$(cat)" in
   *"Find a fact upstream."*) fact='Upstream fact.' ;;
   *) exit 1 ;;
 esac
-printf '{"useful":true,"note":"%s","sources":[]}' "$fact" > "$2"`))
+printf '{"repeats":false,"useful":true,"kind":"premise","claim":"%s","action":"check the source.","sources":[]}' "$fact" > "$2"`))
 	event := hookTestEvent("s1")
 	event["cwd"] = project
 	hookRun(t, h.a, []string{"hook", "prompt"}, event)
@@ -223,8 +224,14 @@ printf '{"useful":true,"note":"%s","sources":[]}' "$fact" > "$2"`))
 	}
 	// Editing a file after the hook must not change an already started job.
 	writeAgentFile(t, agentDir, "history.md", "New instructions.")
-	for _, runDir := range h.calls {
+	for i, runDir := range h.calls {
 		hookRun(t, h.a, []string{"worker", runDir}, nil)
+		if i == 0 {
+			task := workerRead(t, filepath.Join(runDir, "task.md"))
+			if !strings.Contains(task, "## Research already in flight") || !strings.Contains(task, "- [upstream] the user sent a prompt. Request: "+hookPrompt) || strings.Contains(task, "- [history] the user sent a prompt") {
+				t.Fatalf("first concurrent worker lacks sibling context: %q", task)
+			}
+		}
 	}
 	text := hookToolText(t, hookRun(t, h.a, []string{"hook", "tool"}, event))
 	for _, want := range []string{"Subconscious note (history)", "History fact.", "Subconscious note (upstream)", "Upstream fact."} {
@@ -375,11 +382,20 @@ func TestHookRecoversOrphanClaimsWithoutRedelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.terminal != "" {
-				if err := h.a.ledger(map[string]any{"event": tc.terminal, "job": job, "via": "tool"}); err != nil {
-					t.Fatal(err)
-				}
+				checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
+					map[string]any{"event": tc.terminal, "job": job, "via": "tool"})
 			}
 			output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1"))
+			if !tc.live && !tc.corrupt {
+				if output != "" {
+					t.Fatalf("hook delivered an unreconciled claim: %q", output)
+				}
+				if len(h.calls) != 1 {
+					t.Fatalf("claim recovery starts = %v", h.calls)
+				}
+				hookRun(t, h.a, []string{"recover-notes", h.a.state}, nil)
+				output = hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1"))
+			}
 			if strings.Contains(output, hookNote) != tc.wantDelivery {
 				t.Fatalf("claim delivery = %q; want delivery %v", output, tc.wantDelivery)
 			}
@@ -468,6 +484,10 @@ func TestHookStaleNoteExpires(t *testing.T) {
 	if output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
 		t.Fatalf("stale note delivered %q", output)
 	}
+	if expired := hookEvents(t, h.a.state, "expired"); len(expired) != 0 {
+		t.Fatalf("hook expired note synchronously: %v", expired)
+	}
+	hookRun(t, h.a, []string{"recover-notes", h.a.state}, nil)
 	if expired := hookEvents(t, h.a.state, "expired"); len(expired) != 1 {
 		t.Fatalf("expired = %v", expired)
 	}
@@ -571,6 +591,7 @@ func TestHookCleanupOldNoteDirectories(t *testing.T) {
 			// The delivery path exists so the tool hook proceeds beyond its fast path.
 			hookPlant(t, h.a.state, "s1", "current", 0)
 			hookRun(t, h.a, []string{"hook", kind}, hookTestEvent("s1"))
+			hookRun(t, h.a, []string{"recover-notes", h.a.state}, nil)
 			if _, err := os.Stat(filepath.Dir(oldPath)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("old notes directory remains: %v", err)
 			}

@@ -10,13 +10,6 @@
 
 ---
 
-## Only sub-minds that prove useful keep running
-
-subconscious runs read-only research sub-minds beside Claude Code. Each starts on probation. After at least
-20 settled verdicts, a sub-mind retires if fewer than 20% of its last 30 settled verdicts since its latest
-revival are used. Settled verdicts are `used`, or `ignored` with a cause other than `late`. `unclear` does
-not count.
-
 ## The problem
 
 A coding agent rarely stops to look things up. It does not check the team's memory, earlier sessions or
@@ -52,7 +45,7 @@ The clip replays two real sessions, sped up: the same model, repository and prom
 subconscious. The memory is a demo bank holding four made-up team facts.
 [How the clip was made](docs/demo/README.md).
 
-## Sub-minds
+## Only sub-minds that prove useful keep running
 
 ![The main agent's steps run through the centre. Sub-minds whose trigger fits the current step are woken and send a note in; the rest stay asleep, and retired ones sit at the edge.](docs/mind-system.svg)
 
@@ -67,13 +60,20 @@ when: The request depends on the current behaviour of an external API.
 Check the API version in the project and read the current official documentation.
 ```
 
-After sending a note, the sub-mind watches the agent's next ten tool calls and records whether the note
-changed what the agent did. `subconscious revive NAME` brings a retired sub-mind back on probation. Write as
-many as you like: the ones that stay are the ones that change the work.
+Each sub-mind starts on probation. After sending a note, it watches the agent's next ten tool calls and
+records whether the note changed what the agent did. Once at least 20 verdicts have settled since its last
+revival, a sub-mind with fewer than 20% used in its last 30 settled verdicts retires itself and stops waking.
+Used notes and ignored notes count, except notes ignored because they arrived late. Unclear verdicts do
+not count.
+`subconscious revive NAME` brings it back on probation. Write as many as you like: the ones that stay are
+the ones that change the work.
 
 Four sub-minds are built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Once you add a
 file of your own, only files run; `subconscious agents init` writes the four built-ins as files so you keep
 them.
+
+Woken sub-minds get [shared context](docs/how-it-works.md#notes-and-awareness) to avoid repeating notes
+and research.
 
 ## Install
 
@@ -137,7 +137,7 @@ It helps when the answer is in your own history, and does little for facts the m
 
 | Measure | Result | Reproduce |
 |---|---|---|
-| Speak-or-stay-silent decision, 24 cases | 23 correct; 1 false alarm in 14 silent cases; 0 misses in 10 note cases | `subconscious eval evals/gate.jsonl` |
+| Speak-or-stay-silent decision, 24 cases | 23 correct; 1 false alarm in 14 silent cases; 0 misses in 10 note cases | [Historical eval results](evals/README.md#results); the current set has more cases |
 | Notes judged used | 13 of 40 reviewed (33%); 23 ignored, 4 unclear | `subconscious review`, then `subconscious stats` |
 | Runs that sent a note | 43 of 74 runs (58%) | `subconscious stats` |
 | Cost per run | about 99,000 input tokens, 63% cached; median 32 s | `subconscious stats` |

@@ -138,7 +138,7 @@ func TestHookWakeKeepsTriggeringContext(t *testing.T) {
 			h := newHookHarness(t)
 			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "apis.md", "---\nwords: deprecated\n---\nCheck API docs.")
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
-printf '%s' '{"useful":false,"note":"","sources":[]}' > "$2"`))
+printf '%s' '{"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}' > "$2"`))
 			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
 			checkinRows(t, transcript, map[string]any{"type": "user", "message": map[string]any{"content": "Review the existing API usage."}})
 			checkinTranscript(t, transcript, time.Now(), "one", "Inspecting existing API usage.")
@@ -389,14 +389,15 @@ func TestWorkerHonorsSubMindTrigger(t *testing.T) {
 		wantNote         bool
 	}{
 		{"declines", "Research past failures.", `"woke":false,`, false},
-		{"legacy answer", "Research past failures.", "", true},
+		{"missing woke", "Research past failures.", "", true},
+		{"researches", "Research past failures.", `"woke":true,`, true},
 		{"no trigger", "", `"woke":false,`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			workerEnv(t)
 			h := newHookHarness(t)
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
-printf '%s' '{"useful":true,`+tc.woke+`"note":"Found evidence.","sources":[]}' > "$2"`))
+printf '%s' '{"repeats":false,"useful":true,`+tc.woke+`"kind":"premise","claim":"Found evidence.","action":"check the source.","sources":[]}' > "$2"`))
 			runDir := filepath.Join(h.a.state, "runs", "job")
 			if err := os.MkdirAll(runDir, 0700); err != nil {
 				t.Fatal(err)
@@ -407,7 +408,7 @@ printf '%s' '{"useful":true,`+tc.woke+`"note":"Found evidence.","sources":[]}' >
 			hookRun(t, h.a, []string{"worker", runDir}, nil)
 			_, err := os.Stat(filepath.Join(h.a.state, "notes", "s", "job.json"))
 			rows := hookEvents(t, h.a.state, "finished")
-			if (err == nil) != tc.wantNote || len(rows) != 1 || rows[0]["woke"] != tc.wantNote {
+			if (err == nil) != tc.wantNote || len(rows) != 1 || rows[0]["woke"] != (tc.name != "declines") {
 				t.Fatalf("note error = %v, finished = %v", err, rows)
 			}
 		})
@@ -475,7 +476,7 @@ func TestWorkerSkipsRecallAndLabelsNotesForWorkStimuli(t *testing.T) {
 			t.Setenv("RECALL_MARKER", recallMarker)
 			t.Setenv("SUBCONSCIOUS_HS_BIN", workerScript(t, `touch "$RECALL_MARKER"`))
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
-printf '%s' '{"useful":true,"note":"A finding from research.","sources":[]}' > "$2"`))
+printf '%s' '{"repeats":false,"useful":true,"kind":"premise","claim":"A finding from research.","action":"check the source.","sources":[]}' > "$2"`))
 			runDir := filepath.Join(h.a.state, "runs", "job")
 			if err := os.MkdirAll(runDir, 0700); err != nil {
 				t.Fatal(err)

@@ -127,8 +127,35 @@ func (a app) ledger(record map[string]any) error {
 	}
 	event, _ := record["event"].(string)
 	durable := event == "inventor_call_started" || event == "inventor_call_finished" || event == "inventor_published"
-	return appendJSON(filepath.Join(a.state, "ledger.jsonl"), record, durable)
+	if err := appendJSON(filepath.Join(a.state, "ledger.jsonl"), record, durable); err != nil {
+		return err
+	}
+	switch event {
+	case "delivered", "expired":
+		id, _ := record["job"].(string)
+		a.saveReceipt(id, ".note-terminal")
+	}
+	return nil
 }
+
+func (a app) saveReceipt(id, name string) {
+	if id != "" && id == safeSession(id) {
+		path := filepath.Join(a.state, "runs", id, name)
+		if os.MkdirAll(filepath.Dir(path), 0700) == nil {
+			_ = writeFileAtomic(path, nil, keepTempPermissions)
+		}
+	}
+}
+
+func (a app) hasReceipt(id, name string) bool {
+	if id == "" || id != safeSession(id) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(a.state, "runs", id, name))
+	return err == nil
+}
+
+func (a app) noteTerminal(id string) bool { return a.hasReceipt(id, ".note-terminal") }
 
 // Lock the state directory across cap checks, PID publication and note claims.
 func (a app) lockState() (*os.File, error) {
@@ -251,6 +278,9 @@ type ledgerRow struct {
 	RawExit      json.RawMessage `json:"exit"`
 	Seconds      json.Number     `json:"seconds"`
 	Note         string          `json:"note"`
+	Kind         string          `json:"kind"`
+	Claim        string          `json:"claim"`
+	Action       string          `json:"action"`
 	Prompt       string          `json:"prompt"`
 	Transcript   string          `json:"transcript"`
 	Verdict      string          `json:"verdict"`

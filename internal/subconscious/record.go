@@ -10,7 +10,7 @@ import (
 )
 
 type recordJob struct {
-	Start, Finished, Delivered, Review *ledgerRow
+	Start, Finished, Delivered, Review, Expired *ledgerRow
 }
 
 // Join by job before applying agent or project filters, including legacy outcome rows.
@@ -37,6 +37,8 @@ func ledgerJobs(rows []ledgerRow) []recordJob {
 			dest = &job.Delivered
 		case "reviewed":
 			dest = &job.Review
+		case "expired":
+			dest = &job.Expired
 		default:
 			continue
 		}
@@ -57,7 +59,7 @@ func ledgerJobs(rows []ledgerRow) []recordJob {
 }
 
 func (j recordJob) first() ledgerRow {
-	for _, row := range []*ledgerRow{j.Start, j.Finished, j.Delivered, j.Review} {
+	for _, row := range []*ledgerRow{j.Start, j.Finished, j.Delivered, j.Review, j.Expired} {
 		if row != nil {
 			return *row
 		}
@@ -77,6 +79,16 @@ func (j recordJob) stimulus() string {
 
 func (j recordJob) judged() bool {
 	return j.Review != nil && slices.Contains(noteVerdicts[:], j.Review.Verdict)
+}
+
+func noteClaim(kind, claim, note string) (string, string) {
+	if claim == "" {
+		return "unknown", note
+	}
+	if kind == "" {
+		kind = "unknown"
+	}
+	return kind, claim
 }
 
 type recordCounts struct {

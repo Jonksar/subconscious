@@ -16,6 +16,7 @@ type evalCase struct {
 	Kind     string    `json:"kind"`
 	Request  string    `json:"request"`
 	Already  []*string `json:"already"`
+	Aware    []*string `json:"aware,omitempty"`
 	Findings []*string `json:"findings"`
 	Why      string    `json:"why"`
 }
@@ -105,7 +106,7 @@ func readEvalCases(path string) ([]evalCase, error) {
 			(entry.Expect != "note" && entry.Expect != "silent") || entry.Already == nil || entry.Findings == nil {
 			return nil, fmt.Errorf("%s line %d: invalid or missing case fields", path, lineNumber)
 		}
-		for _, values := range [][]*string{entry.Already, entry.Findings} {
+		for _, values := range [][]*string{entry.Already, entry.Aware, entry.Findings} {
 			for _, value := range values {
 				if value == nil {
 					return nil, fmt.Errorf("%s line %d: array entries must be strings", path, lineNumber)
@@ -135,7 +136,11 @@ func runEvalCase(entry evalCase) evalResult {
 	if len(findings) == 0 {
 		found = "(nothing was found)"
 	}
-	data, err := runCodex(dir, evalTask(entry.Request, strings.Join(already, "\n"), found), answerSchema, false, "")
+	aware := make([]string, len(entry.Aware))
+	for index, value := range entry.Aware {
+		aware[index] = "- " + evalOneLine.Replace(*value)
+	}
+	data, err := runCodex(dir, evalTask(entry.Request, strings.Join(already, "\n"), found, strings.Join(aware, "\n")), answerSchema, false, "")
 	if err != nil {
 		return evalResult{got: "error"}
 	}

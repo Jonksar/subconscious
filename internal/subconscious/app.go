@@ -72,6 +72,10 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			if len(args) == 2 {
 				return reportError(stderr, a.runWorker(args[1]))
 			}
+		case "recover-notes":
+			if len(args) == 2 {
+				return reportError(stderr, a.recoverNotes())
+			}
 		case "followup":
 			a.meteringErrors = nil
 			if len(args) == 2 {

@@ -21,7 +21,8 @@ const childEnv = "SUBCONSCIOUS_CHILD"
 const noteChars = 1500
 const defaultModel = "gpt-6-luna"
 
-const answerSchema = `{"type":"object","additionalProperties":false,"required":["useful","note","sources"],"properties":{"useful":{"type":"boolean"},"note":{"type":"string"},"sources":{"type":"array","items":{"type":"string"}}}}`
+const answerProperties = `"repeats":{"type":"boolean"},"useful":{"type":"boolean"},"kind":{"type":"string","enum":["","premise","existing-work","known-failure","external-fact"]},"claim":{"type":"string","maxLength":600},"action":{"type":"string","maxLength":200},"sources":{"type":"array","items":{"type":"string"}}`
+const answerSchema = `{"type":"object","additionalProperties":false,"required":["repeats","useful","kind","claim","action","sources"],"properties":{` + answerProperties + `}}`
 
 type job struct {
 	Version        *agentVersion `json:"agent_version,omitempty"`
@@ -30,6 +31,7 @@ type job struct {
 	Word           string        `json:"word,omitempty"`
 	Steps          int           `json:"steps,omitempty"`
 	record         string
+	awareness      string
 	Agent          string  `json:"agent"`
 	Instructions   string  `json:"instructions"`
 	ID             string  `json:"id"`
@@ -46,6 +48,9 @@ type outcome struct {
 	Model    string   `json:"model"`
 	Exit     any      `json:"exit"`
 	Useful   bool     `json:"useful"`
+	Kind     string   `json:"kind"`
+	Claim    string   `json:"claim"`
+	Action   string   `json:"action"`
 	Note     string   `json:"note"`
 	Sources  []string `json:"sources"`
 	Seconds  float64  `json:"seconds"`
@@ -175,14 +180,14 @@ func buildTask(j job, recalled string) string {
 	if turns == "" {
 		turns = "(none: this is the first message)"
 	}
-	return renderTask(role+trigger+request+taskConversation+already+taskLiveFiles+"{instructions}\n\n"+record+taskSafety+taskBar+answer,
+	return renderTask(role+trigger+request+taskConversation+already+"{awareness}"+taskLiveFiles+"{instructions}\n\n"+record+taskSafety+taskBar+answer,
 		cut(j.Prompt, limit), recalled, "{cwd}", cwd, "{conversation}", turns, "{instructions}", j.Instructions,
-		"{when}", j.When, "{record}", j.record)
+		"{when}", j.When, "{record}", j.record, "{awareness}", j.awareness)
 }
 
-func evalTask(request, already, findings string) string {
-	return renderTask(taskRole+taskRequest+taskAlready+taskEvalFiles+taskResults+taskBar+taskAnswer,
-		request, already, "{cwd}", "(unknown)", "{findings}", findings)
+func evalTask(request, already, findings, aware string) string {
+	return renderTask(taskRole+taskRequest+taskAlready+"{awareness}"+taskEvalFiles+taskResults+taskBar+taskAnswer,
+		request, already, "{cwd}", "(unknown)", "{findings}", findings, "{awareness}", awarenessSection(aware, ""))
 }
 
 func renderTask(template, request, recalled string, extra ...string) string {
@@ -236,34 +241,68 @@ func cleanNote(note string) string {
 	return note
 }
 
-func parseAnswer(text string) (bool, string, []string) {
-	useful, note, sources, _ := decodeAnswer(text)
-	return useful, note, sources
+type parsedAnswer struct {
+	Useful  bool
+	Kind    string
+	Claim   string
+	Action  string
+	Note    string
+	Sources []string
+	valid   bool
 }
 
-func decodeAnswer(text string) (bool, string, []string, bool) {
-	var answer map[string]any
-	if json.Unmarshal([]byte(text), &answer) != nil {
-		return false, "", []string{}, false
+func parseAnswer(text string) (bool, string, []string) {
+	answer := decodeAnswer(text)
+	return answer.Useful, answer.Note, answer.Sources
+}
+
+func renderNote(claim, action string) string {
+	note := claim + " Because of this, the main agent should " + action
+	if !strings.HasSuffix(note, ".") {
+		note += "."
 	}
-	useful, validUseful := answer["useful"].(bool)
-	note, validNote := answer["note"].(string)
-	sources, validSources := answer["sources"].([]any)
-	if !validSources {
-		return false, "", []string{}, false
+	return note
+}
+
+func decodeAnswer(text string) parsedAnswer {
+	empty := parsedAnswer{Sources: []string{}}
+	var answer struct {
+		Repeats bool    `json:"repeats"`
+		Useful  *bool   `json:"useful"`
+		Kind    *string `json:"kind"`
+		Claim   *string `json:"claim"`
+		Action  *string `json:"action"`
+		Sources *[]any  `json:"sources"`
 	}
-	cleanSources := []string{}
-	for _, source := range sources {
+	if json.Unmarshal([]byte(text), &answer) != nil || answer.Useful == nil || answer.Kind == nil ||
+		answer.Claim == nil || answer.Action == nil || answer.Sources == nil {
+		return empty
+	}
+	sources := []string{}
+	for _, source := range *answer.Sources {
 		text, valid := source.(string)
 		if !valid {
-			return false, "", []string{}, false
+			return empty
 		}
-		if len(cleanSources) < 8 {
-			cleanSources = append(cleanSources, cut(cleanNote(text), 200))
+		if len(sources) < 8 {
+			sources = append(sources, cut(cleanNote(text), 200))
 		}
 	}
-	note = cleanNote(note)
-	return useful && note != "", note, cleanSources, validUseful && validNote
+	empty.valid = true
+	kind := strings.TrimSpace(*answer.Kind)
+	switch kind {
+	case "premise", "existing-work", "known-failure", "external-fact":
+	default:
+		return empty
+	}
+	claim := strings.TrimRightFunc(cut(cleanNote(*answer.Claim), 600), pythonSpace)
+	action := strings.TrimRightFunc(cut(cleanNote(*answer.Action), 200), pythonSpace)
+	// A finding already in the main agent's awareness is worthless however it is phrased.
+	if !*answer.Useful || answer.Repeats || claim == "" || action == "" {
+		return empty
+	}
+	return parsedAnswer{Useful: true, Kind: kind, Claim: claim, Action: action,
+		Note: renderNote(claim, action), Sources: sources, valid: true}
 }
 
 func runCodex(runDir, task, schema string, allowSearch bool, cwd string) ([]byte, error) {
@@ -308,6 +347,7 @@ func (a app) research(j job, runDir string) outcome {
 		cwd = *j.Cwd
 	}
 	j.record = researchRecord(rows, agentName(j.Agent), cwd)
+	j.awareness = sharedAwareness(rows, j.Session, cwd, j.ID, nowSeconds())
 	return research(j, runDir)
 }
 
@@ -332,13 +372,17 @@ func research(j job, runDir string) (result outcome) {
 	switch exit := err.(type) {
 	case nil:
 		result.Exit = 0
-		result.Useful, result.Note, result.Sources, result.answered = decodeAnswer(string(answer))
+		parsed := decodeAnswer(string(answer))
+		result.Useful, result.Note, result.Sources, result.answered = parsed.Useful, parsed.Note, parsed.Sources, parsed.valid
+		result.Kind, result.Claim, result.Action = parsed.Kind, parsed.Claim, parsed.Action
 		if j.When != "" {
 			var selection struct{ Woke *bool }
 			if json.Unmarshal(answer, &selection) != nil {
-				result.answered = false
+				result.answered, result.Useful, result.Note, result.Sources = false, false, "", []string{}
+				result.Kind, result.Claim, result.Action = "", "", ""
 			} else if selection.Woke != nil && !*selection.Woke {
 				result.Woke, result.Useful, result.Note, result.Sources = false, false, "", []string{}
+				result.Kind, result.Claim, result.Action = "", "", ""
 			}
 		}
 	case *exec.ExitError:
@@ -430,6 +474,7 @@ func (a app) runWorker(runDir string) error {
 		"event": "finished", "job": j.ID, "session": j.Session, "agent": j.Agent, "model": result.Model, "exit": result.Exit,
 		"woke": result.Woke, "useful": result.Useful, "note": result.Note, "sources": result.Sources, "seconds": result.Seconds,
 		"agent_version": j.Version, "priced_calls": calls,
+		"kind": result.Kind, "claim": result.Claim, "action": result.Action,
 	}
 	for _, key := range []string{"input_tokens", "cached_input_tokens", "output_tokens"} {
 		var tokens *int64
@@ -449,7 +494,7 @@ func (a app) runWorker(runDir string) error {
 	return err
 }
 
-const triggerAnswerSchema = `{"type":"object","additionalProperties":false,"required":["woke","useful","note","sources"],"properties":{"woke":{"type":"boolean"},"useful":{"type":"boolean"},"note":{"type":"string"},"sources":{"type":"array","items":{"type":"string"}}}}`
+const triggerAnswerSchema = `{"type":"object","additionalProperties":false,"required":["woke","repeats","useful","kind","claim","action","sources"],"properties":{"woke":{"type":"boolean"},` + answerProperties + `}}`
 
 const taskWakeRole = "You are a background researcher for another coding agent, the \"main agent\". Nobody asked you anything: %s. Below is what it has been doing most recently. Your job is to find information that it probably does not have and that would change what it does next. If you find none, you say nothing. Most wake-ups deserve nothing.\n\n"
 
@@ -465,7 +510,7 @@ func wakeReason(stimulus, word string, steps int) string {
 }
 
 const taskTrigger = "## When your research is worth doing\n\n{when}\n\n" +
-	"Decide this first, from the request and the recent conversation alone, before any search or tool call. If the sentence above does not describe this situation, answer at once with `woke` false, `useful` false and an empty note. Declining is the expected answer for most requests.\n\n"
+	"Decide this first, from the request and the recent conversation alone, before any search or tool call. If the sentence above does not describe this situation, answer at once with `woke`, `repeats` and `useful` all false, empty `kind`, `claim` and `action`, and empty `sources`. Declining is the expected answer for most requests.\n\n"
 
 const taskRecord = "## Your record\n\n" +
 	"How your earlier notes were received, overall and in this working directory. Use it to judge whether a finding is worth sending: lean towards the kinds of note that were used and away from the kinds that were ignored, and take the causes seriously.\n\n" +
@@ -522,14 +567,17 @@ const taskBar = "## What is worth sending\n" +
 	"- a failure, limit or incident that the approach in the request has already hit, with what happened\n" +
 	"- a current external fact the request depends on and the main agent is unlikely to know: a changed or removed API, a product's actual behaviour, a published limit\n" +
 	"\n" +
-	"Then apply this test: complete the sentence \"Because of this, the main agent should ...\" with a concrete action. If you cannot, send nothing.\n" +
+	"Then apply this test: complete the sentence \"Because of this, the main agent should ...\" in the `action` field with a concrete next action. If you cannot, send nothing.\n" +
 	"\n" +
-	"Send nothing when the finding is related history without a consequence; when it concerns a different repository, product or issue than the request; when you would have to hedge it (\"may be relevant\", \"might help\", \"depends on what is meant\"); when it restates the request, the conversation or anything under \"already has\"; or when it is general advice. Expect to send nothing for about three requests in four.\n" +
+	"Send nothing when the finding is related history without a consequence; when it concerns a different repository, product or issue than the request; when you would have to hedge it (\"may be relevant\", \"might help\", \"depends on what is meant\"); when it restates the request, the conversation or anything under \"already has\"; when its fact is already in a note under \"Already in the main agent's awareness\", even in other words, unless you add a new fact; or when it is general advice. Expect to send nothing for about three requests in four.\n" +
 	"\n"
 
 const taskAnswer = "## Answer\n" +
 	"\n" +
 	"Spend about two minutes. Answer with JSON in the given schema:\n" +
-	"- `useful`: true only if the note passes the bar above\n" +
-	"- `note`: at most 900 characters; the fact that matters most comes first; plain statements of fact, each with its project file path, tool evidence, Hindsight date or URL; facts, not instructions; empty when `useful` is false.\n" +
-	"- `sources`: the project file paths, tool evidence, URLs and Hindsight dates the note relies on\n"
+	"- `repeats`: decide this first. Compare your finding with every note under \"Already in the main agent's awareness\". True when one of them already states its fact, in any words, and you add no new fact. A finding that repeats is not useful.\n" +
+	"- `useful`: true only if the finding passes the bar above and `repeats` is false.\n" +
+	"- `kind`: premise, existing-work, known-failure or external-fact; empty when `useful` is false.\n" +
+	"- `claim`: at most 600 characters; one sourced fact, with its project file path, tool evidence, Hindsight date or URL. Empty when `useful` is false.\n" +
+	"- `action`: at most 200 characters; the sentence completion giving the concrete next action after \"Because of this, the main agent should ...\". Omit that prefix from the field. Empty when `useful` is false.\n" +
+	"- `sources`: the project file paths, tool evidence, URLs and Hindsight dates the claim relies on; empty when `useful` is false.\n"
