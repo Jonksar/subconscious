@@ -41,12 +41,49 @@ const (
 
 var correctionText = regexp.MustCompile(`(?i)(^\s*(no|nope)\b[ ,.!]|that'?s (wrong|not (it|right|what))|not what i (asked|meant|wanted)|you (broke|missed|forgot)|\b(revert|undo) (that|this|it)\b|wrong (approach|assumption|direction|one)|still (broken|failing|wrong)|(doesn'?t|does not|didn'?t) work)`)
 
+type apiCost struct {
+	usd   float64
+	known bool
+}
+
+func sumCosts(costs ...apiCost) apiCost {
+	total := apiCost{known: true}
+	for _, cost := range costs {
+		if !cost.known || !(cost.usd >= 0) || math.IsInf(cost.usd, 0) {
+			return apiCost{}
+		}
+		total.usd += cost.usd
+	}
+	if math.IsInf(total.usd, 0) {
+		return apiCost{}
+	}
+	return total
+}
+
+func (c apiCost) scale(n float64) apiCost {
+	return sumCosts(apiCost{usd: c.usd * n, known: c.known})
+}
+
+func (c apiCost) pointer() *float64 {
+	if !c.known {
+		return nil
+	}
+	return &c.usd
+}
+
+func meanCost(costs []apiCost) apiCost {
+	if len(costs) == 0 {
+		return apiCost{}
+	}
+	return sumCosts(costs...).scale(1 / float64(len(costs)))
+}
+
 // A step is one main-agent message; a discard is a run of steps whose result
 // was thrown away: corrected by the user, or undone by the agent itself.
 type step struct {
 	at          time.Time
-	cost        *float64
-	read, write float64 // main-model USD per token, for attention cost
+	cost        apiCost
+	read, write apiCost // main-model USD per token, for attention cost
 	writes      []change
 }
 
@@ -85,27 +122,24 @@ type contentBlock struct {
 	IsError   bool            `json:"is_error"`
 }
 
-// priceStep prices one message from its own usage, or returns nil when any
+// priceStep prices one message from its own usage, or returns unknown when any
 // part of the price cannot be established.
-func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) (*float64, float64, float64) {
+func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) (apiCost, apiCost, apiCost) {
 	var u struct {
-		Input   int64 `json:"input_tokens"`
-		Read    int64 `json:"cache_read_input_tokens"`
-		Created int64 `json:"cache_creation_input_tokens"`
+		Input   *int64 `json:"input_tokens"`
+		Read    int64  `json:"cache_read_input_tokens"`
+		Created int64  `json:"cache_creation_input_tokens"`
 		Split   *struct {
 			W5  int64 `json:"ephemeral_5m_input_tokens"`
 			W60 int64 `json:"ephemeral_1h_input_tokens"`
 		} `json:"cache_creation"`
-		Output int64  `json:"output_tokens"`
+		Output *int64 `json:"output_tokens"`
 		Tier   string `json:"service_tier"`
 		Geo    string `json:"inference_geo"`
 		Speed  string `json:"speed"`
 	}
-	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil {
-		return nil, math.NaN(), math.NaN()
-	}
-	if u.Input+u.Read+u.Created+u.Output == 0 {
-		return new(float64), 0, 0 // synthetic local messages bill nothing
+	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil || u.Input == nil || u.Output == nil {
+		return apiCost{}, apiCost{}, apiCost{}
 	}
 	standard := func(v string, ok ...string) bool { return v == "" || slices.Contains(ok, v) }
 	var w5, w60 int64
@@ -113,20 +147,20 @@ func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) 
 		w5, w60 = u.Split.W5, u.Split.W60
 	}
 	if !standard(u.Tier, "standard") || !standard(u.Geo, "global", "not_available") || !standard(u.Speed, "standard") || w5+w60 != u.Created {
-		return nil, math.NaN(), math.NaN()
+		return apiCost{}, apiCost{}, apiCost{}
 	}
-	usd, rate, err := priceAPICall(replayCall{Model: model, At: at, Input: &u.Input, Read: &u.Read, Write5: &w5, Write60: &w60, Output: &u.Output}, book)
+	usd, rate, err := priceAPICall(replayCall{Model: model, At: at, Input: u.Input, Read: &u.Read, Write5: &w5, Write60: &w60, Output: u.Output}, book)
 	if err != nil {
-		return nil, math.NaN(), math.NaN()
+		return apiCost{}, apiCost{}, apiCost{}
 	}
-	write := rate.CacheWrite
+	write := apiCost{usd: rate.CacheWrite / 1e6, known: true}
 	if w60 > 0 {
-		write = *rate.CacheWrite1h
+		write.usd = *rate.CacheWrite1h / 1e6
 		if w5 > 0 {
-			write = math.NaN()
+			write = apiCost{}
 		}
 	}
-	return &usd, rate.CacheRead, write
+	return apiCost{usd: usd, known: true}, apiCost{usd: rate.CacheRead / 1e6, known: true}, write
 }
 
 func scanSession(r io.Reader, book priceBook) (session, error) {
@@ -159,7 +193,7 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 					i = len(s.steps)
 					stepOf[l.Message.ID] = i
 					cost, read, write := priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
-					s.steps = append(s.steps, step{at: l.Timestamp, cost: cost, read: read / 1e6, write: write / 1e6})
+					s.steps = append(s.steps, step{at: l.Timestamp, cost: cost, read: read, write: write})
 				}
 				for _, b := range blocks {
 					if b.Type != "tool_use" || b.Name != "Edit" || b.ID == "" {
@@ -227,54 +261,48 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 }
 
 // cost sums steps [from, to), counting each step once across calls that share
-// seen. An unpriced step makes the sum unknown (NaN, false).
-func (s session) cost(from, to int, seen map[int]bool) (float64, bool) {
-	total := 0.0
+// seen. An unpriced step makes the sum unknown.
+func (s session) cost(from, to int, seen map[int]bool) apiCost {
+	total := sumCosts()
 	for i := from; i < to; i++ {
-		if s.steps[i].cost == nil {
-			return math.NaN(), false
-		}
 		if seen == nil || !seen[i] {
-			total += *s.steps[i].cost
+			total = sumCosts(total, s.steps[i].cost)
 		}
 		if seen != nil {
 			seen[i] = true
 		}
 	}
-	return total, true
+	return total
 }
 
 // after reports what followed a note delivered at t: the dollars of discarded
 // work whose end falls inside the credit window, and the attention the note's
 // tokens cost (one cache write, then a cache read on every later step).
-func (s session) after(t time.Time, tokens float64) (discarded, attention float64, ok bool) {
+func (s session) after(t time.Time, tokens float64) (discarded, attention apiCost) {
 	for i, st := range s.steps {
 		if st.at.IsZero() || i > 0 && st.at.Before(s.steps[i-1].at) {
-			return 0, math.NaN(), false
+			return apiCost{}, apiCost{}
 		}
 	}
 	i, _ := slices.BinarySearchFunc(s.steps, t, func(st step, t time.Time) int { return st.at.Compare(t) })
 	if t.IsZero() || i == len(s.steps) {
-		return 0, math.NaN(), false
+		return apiCost{}, apiCost{}
 	}
-	attention = tokens * s.steps[i].write
+	attention = s.steps[i].write.scale(tokens)
 	for _, st := range s.steps[i+1:] {
-		attention += tokens * st.read
+		attention = sumCosts(attention, st.read.scale(tokens))
 	}
-	if math.IsNaN(attention) {
-		return 0, attention, false
+	if !attention.known {
+		return apiCost{}, attention
 	}
+	discarded = sumCosts()
 	seen := map[int]bool{}
 	for _, d := range s.discards {
 		if end := s.steps[d.to].at; d.to >= i && !end.After(t.Add(creditWindow)) {
-			usd, known := s.cost(max(d.from, i), d.to+1, seen)
-			if !known {
-				return 0, 0, false
-			}
-			discarded += usd
+			discarded = sumCosts(discarded, s.cost(max(d.from, i), d.to+1, seen))
 		}
 	}
-	return discarded, attention, true
+	return discarded, attention
 }
 
 type estimate struct {
@@ -323,28 +351,25 @@ func betaRate(k, n int, prior float64) [3]float64 {
 }
 
 type ruleValue struct {
-	Agent            string      `json:"sub_mind"`
-	Stimulus         string      `json:"stimulus"`
-	Wakes            int         `json:"wakes"`
-	Notes            int         `json:"notes"`
-	Judged           int         `json:"judged"`
-	Used             int         `json:"used"`
-	PNote            [3]float64  `json:"p_note"`
-	PUsed            [3]float64  `json:"p_used_given_note"`
-	Research         *float64    `json:"research_usd_per_wake"`
-	Attention        *float64    `json:"attention_usd_per_note"`
-	Judging          *float64    `json:"judging_usd_per_note"`
-	BreakEven        *float64    `json:"break_even_usd_per_used_note"`
-	Utility          *[3]float64 `json:"utility_usd_per_wake"`
-	Call             string      `json:"call"`              // keep, retire, explore
-	Need             float64     `json:"need_for_learning"` // scales how many of this rule's notes are withheld
-	Wake             float64     `json:"wake_share"`        // share of this rule's stimuli that wake it
-	research         []float64
-	researchUnknown  bool
-	attention        []float64
-	attentionUnknown bool
-	judging          []float64
-	judgingUnknown   bool
+	Agent     string      `json:"sub_mind"`
+	Stimulus  string      `json:"stimulus"`
+	Wakes     int         `json:"wakes"`
+	Notes     int         `json:"notes"`
+	Judged    int         `json:"judged"`
+	Used      int         `json:"used"`
+	PNote     [3]float64  `json:"p_note"`
+	PUsed     [3]float64  `json:"p_used_given_note"`
+	Research  *float64    `json:"research_usd_per_wake"`
+	Attention *float64    `json:"attention_usd_per_note"`
+	Judging   *float64    `json:"judging_usd_per_note"`
+	BreakEven *float64    `json:"break_even_usd_per_used_note"`
+	Utility   *[3]float64 `json:"utility_usd_per_wake"`
+	Call      string      `json:"call"`              // keep, retire, explore
+	Need      float64     `json:"need_for_learning"` // scales how many of this rule's notes are withheld
+	Wake      float64     `json:"wake_share"`        // share of this rule's stimuli that wake it
+	research  []apiCost
+	attention []apiCost
+	judging   []apiCost
 }
 
 type valueReport struct {
@@ -367,15 +392,18 @@ type valueReport struct {
 	Unknown           []string             `json:"unknown,omitempty"`
 }
 
-func known(calls []pricedCall) (float64, bool) {
-	total := 0.0
+func known(calls []pricedCall) apiCost {
+	if len(calls) == 0 {
+		return apiCost{}
+	}
+	total := sumCosts()
 	for _, c := range calls {
 		if c.USD == nil || c.Rate == nil || c.Rate.Basis != "api" {
-			return 0, false
+			return apiCost{}
 		}
-		total += *c.USD
+		total = sumCosts(total, apiCost{usd: *c.USD, known: true})
 	}
-	return total, len(calls) > 0
+	return total
 }
 
 func transcriptRoot() string {
@@ -400,7 +428,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	paths, _ := filepath.Glob(filepath.Join(transcriptRoot(), "*", "*.jsonl"))
 	sessions, byClass := map[string]session{}, map[string][]float64{}
 	var sessionUSD []float64
-	spend, discarded := 0.0, 0.0
+	spend, discarded := sumCosts(), sumCosts()
 	start := now.Add(-time.Duration(days) * 24 * time.Hour)
 	for _, path := range paths {
 		file, err := os.Open(path)
@@ -448,17 +476,16 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 				continue
 			}
 			window.discards = append(window.discards, discard{Class: d.Class, from: from, to: to - 1})
-			if usd, ok := window.cost(from, to, nil); fullyTimed && ok {
-				byClass[d.Class] = append(byClass[d.Class], usd)
+			if cost := window.cost(from, to, nil); fullyTimed && cost.known {
+				byClass[d.Class] = append(byClass[d.Class], cost.usd)
 			}
 		}
-		if total, ok := window.cost(0, len(window.steps), nil); fullyTimed && ok {
-			sessionUSD = append(sessionUSD, total)
-			spend += total
+		if total := window.cost(0, len(window.steps), nil); fullyTimed && total.known {
+			sessionUSD = append(sessionUSD, total.usd)
+			spend = sumCosts(spend, total)
 			seen := map[int]bool{}
 			for _, d := range window.discards {
-				usd, _ := window.cost(d.from, d.to+1, seen)
-				discarded += usd
+				discarded = sumCosts(discarded, window.cost(d.from, d.to+1, seen))
 			}
 		}
 	}
@@ -467,8 +494,8 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		e := meanOf(usd)
 		report.Discards[class] = &e
 	}
-	if spend > 0 {
-		share := discarded / spend
+	if spend.known && discarded.known && spend.usd > 0 {
+		share := discarded.usd / spend.usd
 		report.DiscardedShare = &share
 	}
 	// 2. Join the ledger's notes to what followed them.
@@ -479,7 +506,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	type job struct {
 		rule       *ruleValue
 		transcript string
-		research   *float64
+		research   []apiCost
 		tokens     float64
 		at         float64 // delivery, or expiry for a note that never arrived
 		delivered  bool
@@ -506,11 +533,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		case j == nil:
 		case row.Event == "finished":
 			j.tokens = float64(len(row.Note)) / 4
-			if usd, ok := known(row.Calls); ok {
-				j.research = &usd
-			} else {
-				j.rule.researchUnknown = true
-			}
+			j.research = append(j.research, known(row.Calls))
 		case row.Event == "delivered" && !j.delivered: // a note delivered again is still one note
 			j.rule.Notes++
 			j.at, j.delivered, j.held = row.At, true, row.WithholdP
@@ -558,27 +581,26 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		group[0], group[1] = append(group[0], value), append(group[1], 1/probability)
 	}
 	for _, j := range jobs {
-		if j.research == nil {
-			j.rule.researchUnknown = true
-		} else {
-			total := *j.research
-			for _, attempt := range j.binding {
-				usd, known := known(attempt.calls)
-				if !attempt.finished || !known {
-					j.rule.researchUnknown = true
-				}
-				total += usd
-			}
-			j.rule.research = append(j.rule.research, total)
+		research := apiCost{}
+		if len(j.research) > 0 {
+			research = sumCosts(j.research...)
 		}
+		for _, attempt := range j.binding {
+			cost := apiCost{}
+			if attempt.finished {
+				cost = known(attempt.calls)
+			}
+			research = sumCosts(research, cost)
+		}
+		j.rule.research = append(j.rule.research, research)
 		if (j.delivered || j.withheld) && len(j.judging) > 0 {
-			total := 0.0
+			total := sumCosts()
 			for _, attempt := range j.judging {
-				usd, known := known(attempt.calls)
-				if !attempt.finished || !known {
-					j.rule.judgingUnknown = true
+				cost := apiCost{}
+				if attempt.finished {
+					cost = known(attempt.calls)
 				}
-				total += usd
+				total = sumCosts(total, cost)
 			}
 			j.rule.judging = append(j.rule.judging, total)
 		}
@@ -596,20 +618,18 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		s, ok := sessions[j.transcript]
 		if !ok || j.at == 0 {
 			if j.delivered {
-				j.rule.attentionUnknown = true
+				j.rule.attention = append(j.rule.attention, apiCost{})
 			}
 			continue
 		}
-		usd, attention, ok := s.after(time.Unix(0, int64(j.at*1e9)), j.tokens)
-		if j.delivered && math.IsNaN(attention) {
-			j.rule.attentionUnknown = true
-		}
-		if !ok {
-			continue
-		}
+		discarded, attention := s.after(time.Unix(0, int64(j.at*1e9)), j.tokens)
 		if j.delivered {
 			j.rule.attention = append(j.rule.attention, attention)
 		}
+		if !discarded.known || !attention.known {
+			continue
+		}
+		usd := discarded.usd
 		switch {
 		case j.withheld:
 			add(&held, usd, j.held)
@@ -650,21 +670,12 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	for _, r := range rules {
 		r.PNote = betaRate(r.Notes, r.Wakes, float64(notes)/float64(max(wakes, 1)))
 		r.PUsed = betaRate(r.Used, r.Judged, float64(usedN)/float64(max(judged, 1)))
-		r.Research, r.Attention, r.Judging = meanOf(r.research).Mean, meanOf(r.attention).Mean, meanOf(r.judging).Mean
-		if r.researchUnknown {
-			r.Research = nil
-		}
-		if r.attentionUnknown {
-			r.Attention = nil
-		}
-		if r.judgingUnknown {
-			r.Judging = nil
-		}
+		research, attention, judging := meanCost(r.research), meanCost(r.attention), meanCost(r.judging)
+		r.Research, r.Attention, r.Judging = research.pointer(), attention.pointer(), judging.pointer()
 		r.Call, r.Need = "explore", 1
-		if r.Research != nil && r.Attention != nil && r.Judging != nil {
-			perNote := *r.Attention + *r.Judging
-			breakEven := (*r.Research/r.PNote[1] + perNote) / r.PUsed[1]
-			r.BreakEven = &breakEven
+		if breakEven := sumCosts(research.scale(1/r.PNote[1]), attention, judging).scale(1 / r.PUsed[1]); breakEven.known {
+			perNote := sumCosts(attention, judging).usd
+			r.BreakEven = breakEven.pointer()
 			if g.Lo != nil {
 				lo, mean, hi := *g.Lo, *g.Mean, *g.Hi
 				if perUsed {
