@@ -146,7 +146,7 @@ Choose a local calendar range (including today), sub-mind, project, and billing 
 charts. Selections stay in the URL fragment. Project is the last component of the run's working
 directory, or `unknown` when absent. Each chart has a table view with its exact values.
 
-- **Headline tiles** show background spend, used notes, cost per used note, and measured net savings, with daily sparklines.
+- **Headline tiles** lead with utility net savings, followed by background spend, used notes, and cost per used note, with daily sparklines. Positive net amounts include `+`. The utility verdict and amount are green for `▲ Saving money`, red for `▼ Losing money`, and neutral for `Break-even` or `Not measured yet`. With partial coverage, the tile shows the known subtotal and an incomplete-coverage detail. Per-version net amounts use the same signs and colors and retain their coverage labels.
 - **Funnel** follows wakes through trigger fit, note writing, delivery, judgment, and use, with the conversion from each previous stage.
 - **Daily outcome trend** stacks declined, silent, unused-note, and used-note runs by finish date.
 - **Used rate over time** plots each sub-mind's cumulative share of settled verdicts against the 20% retirement threshold.

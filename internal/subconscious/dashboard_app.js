@@ -29,6 +29,7 @@
   const costPerUsed = (spend) =>
     spend.per_used_usd != null ? money(spend.per_used_usd) : spend.per_used_tokens != null ? tokens(spend.per_used_tokens) : "—";
   const money = (value) => (value == null ? "Unpriced" : dollars.format(value));
+  const signedMoney = (value) => (value > 0 ? "+" : "") + money(value === 0 ? 0 : value);
   const unpriced = (spend) => (spend.unpriced_runs ? number(spend.unpriced_runs) + " runs unpriced" : "");
   const write = (id, value) => {
     $(id).textContent = value;
@@ -199,7 +200,22 @@
     });
   }
   function netLabel(item) {
-    return item.net_usd == null ? money(item.known_net_usd) + " known subtotal" : money(item.net_usd);
+    return item.net_usd == null ? signedMoney(item.known_net_usd) + " known subtotal" : signedMoney(item.net_usd);
+  }
+  // Utility sign: what the scored decisions say, complete or not.
+  function netValue(item) {
+    return item.net_usd ?? item.known_net_usd ?? null;
+  }
+  function verdict(item) {
+    const value = item.scored ? netValue(item) : null;
+    if (value == null) return { tone: "", text: "Not measured yet" };
+    if (value > 0) return { tone: "gain", text: "▲ Saving money" };
+    if (value < 0) return { tone: "loss", text: "▼ Losing money" };
+    return { tone: "", text: "Break-even" };
+  }
+  function tone(el, value) {
+    el.classList.toggle("gain", value === "gain");
+    el.classList.toggle("loss", value === "loss");
   }
   function render() {
     const focusMark = document.activeElement?.dataset.mark;
@@ -234,8 +250,12 @@
     $("per-used").classList.toggle("words", !data.used);
     write("per-used-detail", priced ? unpriced(spend) : data.used ? "Metered runs only ÷ notes judged used" : "");
     const measured = utility.scored > 0;
-    write("net", measured ? netLabel(utility) : "Not measured yet · " + number(utility.paired) + " paired decisions");
-    $("net").classList.toggle("words", !measured || utility.net_usd == null);
+    const call = verdict(utility);
+    write("net-verdict", call.text);
+    tone($("net-verdict"), call.tone);
+    write("net", measured ? signedMoney(netValue(utility)) : number(utility.paired) + " paired decisions");
+    tone($("net"), call.tone);
+    $("net").classList.toggle("words", !measured);
     write(
       "net-detail",
       number(utility.scored) +
@@ -245,8 +265,8 @@
         (!measured
           ? "Selected decisions"
           : utility.per_100_usd != null
-            ? money(utility.per_100_usd) + " per 100 decisions · Selected decisions"
-            : "Incomplete coverage · Selected decisions"),
+            ? signedMoney(utility.per_100_usd) + " per 100 decisions · Selected decisions"
+            : "Known subtotal, incomplete coverage · Selected decisions"),
     );
     const warnings = [];
     if (data.missing_rate_model)
@@ -292,6 +312,7 @@
           [v.name, v.id, number(v.scored), number(v.eligible), v.scored ? netLabel(v) : "Not measured yet"],
           ["text-cell", "text-cell"],
         );
+        tone(row.children[4], verdict(v).tone);
         if (v.scored && v.net_usd == null) row.children[4].append(node("span", "Incomplete coverage", "status"));
       },
       5,

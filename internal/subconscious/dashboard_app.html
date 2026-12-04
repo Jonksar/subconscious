@@ -44,6 +44,13 @@
       </div>
       <div id="price-warning" class="notice" role="status" hidden></div>
       <div class="tiles" aria-label="Summary">
+        <section class="tile tile-lead" aria-labelledby="net-heading">
+          <h2 id="net-heading">Utility · net savings</h2>
+          <p class="verdict" id="net-verdict">Not measured yet</p>
+          <p class="figure" id="net">—</p>
+          <svg class="sparkline" id="net-spark" viewBox="0 0 180 38" aria-hidden="true"></svg>
+          <p class="detail" id="net-detail">All recorded decisions</p>
+        </section>
         <section class="tile">
           <h2 id="total-spend-label">Priced background spend</h2>
           <p class="figure" id="total-spend">—</p>
@@ -61,12 +68,6 @@
           <p class="figure" id="per-used">—</p>
           <svg class="sparkline" id="per-used-spark" viewBox="0 0 180 38" aria-hidden="true"></svg>
           <p class="detail" id="per-used-detail">In the activity range</p>
-        </section>
-        <section class="tile">
-          <h2>Net savings</h2>
-          <p class="figure" id="net">—</p>
-          <svg class="sparkline" id="net-spark" viewBox="0 0 180 38" aria-hidden="true"></svg>
-          <p class="detail" id="net-detail">All recorded decisions</p>
         </section>
       </div>
       <div id="analytics" class="chart-grid"></div>

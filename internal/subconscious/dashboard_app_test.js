@@ -8,7 +8,14 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   function element(tag = "div") {
     const el = {
       tag, children: [], dataset: {}, attributes: {}, events: {}, textContent: "", value: "", hidden: false,
-      clientWidth: 600, classList: { add() {}, remove() {}, toggle() {} },
+      clientWidth: 600,
+      classList: {
+        names: new Set(),
+        add(name) { this.names.add(name); },
+        remove(name) { this.names.delete(name); },
+        toggle(name, on = !this.names.has(name)) { on ? this.names.add(name) : this.names.delete(name); },
+        contains(name) { return this.names.has(name); },
+      },
       append(...children) { this.children.push(...children); },
       appendChild(child) { this.append(child); return child; },
       replaceChildren(...children) { this.children = children; },
@@ -17,6 +24,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       removeAttribute(key) { delete this.attributes[key]; },
       addEventListener(key, listener) { this.events[key] = listener; },
       after() {},
+      remove() { this.removed = true; },
       querySelector(selector) {
         return this.children.find((child) => selector[0] === "." ? child.className === selector.slice(1) : child.tag === selector)
           || this.children.map((child) => child.querySelector(selector)).find(Boolean);
@@ -96,7 +104,8 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     await succeed(requests.at(-1), index % 2 !== 0, 2);
     checkUnits(index % 2 !== 0);
     assert.equal($("spend-chart-heading"), originalHeading);
-    assert.equal($("net").textContent, "Not measured yet · 2 paired decisions");
+    assert.equal($("net-verdict").textContent, "Not measured yet");
+    assert.equal($("net").textContent, "2 paired decisions");
   }
   location.hash = "#days=30&mind=other&project=changed&basis=api";
   windowEvents.hashchange();
@@ -113,7 +122,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await flush();
   assert.equal($("connection").textContent, status);
   checkUnits(false);
-  assert.equal($("net").textContent, "Not measured yet · 1 paired decisions");
+  assert.equal($("net").textContent, "1 paired decisions");
 
   const unmetered = { priced_usd: null, unpriced_runs: 1, tokens: { metered_runs: 0, uncached_input: 0, cache_read: 0, output: 0 } };
   const days = (spend) => ["2026-12-01", "2026-12-02", "2026-12-03"].map((day) => ({ day, runs: 1, used: 0, spend }));
@@ -181,4 +190,48 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   poll();
   await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "quota_estimate" });
   assert.match($("price-warning").textContent, /No recorded quota estimate rate for reported.*price future calls\./);
+
+  // Utility leads the page: the verdict and amount carry the sign in words and color.
+  const scored = (net, known) => ({
+    utility: { scored: 3, paired: 3, eligible: 4, net_usd: net, known_net_usd: known,
+      per_100_usd: net == null ? null : net / 3 * 100,
+      inventor: { own_usd: 1, net_usd: net, known_net_usd: known },
+      versions: [{ id: "v1", name: "research", scored: 3, eligible: 4, net_usd: net, known_net_usd: known }] },
+  });
+  const tones = (id) => ["gain", "loss"].filter((name) => $(id).classList.contains(name));
+  const netCell = () => $("version-rows").children.find((row) => row.dataset.key === "v1" && !row.removed).children[4];
+  poll();
+  await succeed(requests.at(-1), true, 3, scored(null, -0.15));
+  assert.equal($("net-verdict").textContent, "▼ Losing money");
+  assert.match($("net").textContent, /^-\$0\.15/);
+  assert.deepEqual(tones("net-verdict"), ["loss"]);
+  assert.deepEqual(tones("net"), ["loss"]);
+  assert.match($("net-detail").textContent, /Known subtotal, incomplete coverage/);
+  assert.equal(netCell().textContent, "-$0.15 known subtotal");
+  assert.deepEqual(["gain", "loss"].filter((name) => netCell().classList.contains(name)), ["loss"]);
+  poll();
+  await succeed(requests.at(-1), true, 3, scored(0.42, 0.42));
+  assert.equal($("net-verdict").textContent, "▲ Saving money");
+  assert.equal($("net").textContent, "+$0.42");
+  assert.equal(netCell().textContent, "+$0.42");
+  assert.match($("net-detail").textContent, /\+\$14\.00 per 100 decisions/);
+  assert.match($("inventor-summary").textContent, /\$1\.00 inventor spend.*\+\$0\.42 net rollup/);
+  assert.equal($("total-spend").textContent, "$1.00");
+  assert.deepEqual(tones("net"), ["gain"]);
+  poll();
+  await succeed(requests.at(-1), true, 3, scored(null, 0.42));
+  assert.equal($("net").textContent, "+$0.42");
+  assert.equal(netCell().textContent, "+$0.42 known subtotal");
+  assert.match($("net-detail").textContent, /Known subtotal, incomplete coverage/);
+  assert.match($("inventor-summary").textContent, /\+\$0\.42 known subtotal net rollup/);
+  poll();
+  await succeed(requests.at(-1), true, 3, scored(-0.15, -0.15));
+  assert.equal($("net").textContent, "-$0.15");
+  assert.equal(netCell().textContent, "-$0.15");
+  poll();
+  await succeed(requests.at(-1), true, 3, scored(-0, -0));
+  assert.equal($("net-verdict").textContent, "Break-even");
+  assert.equal($("net").textContent, "$0.00");
+  assert.equal(netCell().textContent, "$0.00");
+  assert.deepEqual(tones("net"), []);
 });
