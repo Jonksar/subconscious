@@ -261,3 +261,116 @@ func TestCodexRequestedIdentityNeedsCardOptIn(t *testing.T) {
 		t.Fatalf("cache writes above uncached input were accepted: %+v", bill)
 	}
 }
+
+func TestResearchCLIPricingRespectsAllNamedModels(t *testing.T) {
+	workerEnv(t)
+	t.Setenv("SUBCONSCIOUS_MODEL", "luna")
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
+cat >/dev/null
+cat "$PRICING_LOG_FILE"
+printf '%s' '{"repeats":false,"useful":false,"sources":[]}' > "$2"`))
+	const usage = `"usage":{"input_tokens":1000,"cached_input_tokens":600,"cache_write_input_tokens":100,"output_tokens":50}`
+	const completed = `{"type":"turn.completed",` + usage + `}`
+	const same = `{"type":"turn.completed","model":"luna",` + usage + `}`
+	const other = `{"type":"turn.completed","model":"other",` + usage + `}`
+	for _, tc := range []struct {
+		name, log, observed string
+		strict, opted       bool
+		fallback            bool
+	}{
+		{"unreported", completed, "", false, true, true},
+		{"reported requested", same, "luna", true, true, false},
+		{"reported other with rate", other, "other", true, false, false},
+		{"failed requested", strings.Replace(same, "turn.completed", "turn.failed", 1), "luna", true, true, false},
+		{"failed other with rate", strings.Replace(other, "turn.completed", "turn.failed", 1), "other", true, false, false},
+		{"header requested", "OpenAI Codex v1\nmodel: luna\n--------\n" + completed, "luna", true, true, false},
+		{"header other with rate", "OpenAI Codex v1\nmodel: other\n--------\n" + completed, "other", true, false, false},
+		{"started requested", `{"type":"turn.started","model":"luna"}` + "\n" + completed, "", false, false, false},
+		{"started other", `{"type":"turn.started","model":"other"}` + "\n" + completed, "", false, false, false},
+		{"completed without usage requested", `{"type":"turn.completed","model":"luna"}` + "\n" + completed, "", false, false, false},
+		{"completed without usage other", `{"type":"turn.completed","model":"other"}` + "\n" + completed, "", false, false, false},
+		{"failed without usage requested", `{"type":"turn.failed","model":"luna"}` + "\n" + completed, "", false, false, false},
+		{"failed without usage other", `{"type":"turn.failed","model":"other"}` + "\n" + completed, "", false, false, false},
+		{"untyped requested with usage", `{"model":"luna",` + usage + `}`, "", false, false, false},
+		{"untyped other with usage", `{"model":"other",` + usage + `}`, "", false, false, false},
+		{"nested requested", `{"payload":{"model":"luna"}}` + "\n" + completed, "", false, false, false},
+		{"nested other", `{"payload":{"model":"other"}}` + "\n" + completed, "", false, false, false},
+		{"array requested", `[{"payload":[{"model":"luna"}]}]` + "\n" + completed, "", false, false, false},
+		{"array other", `[{"payload":[{"model":"other"}]}]` + "\n" + completed, "", false, false, false},
+		{"nested conflict in usage event", strings.Replace(same, `"usage":`, `"payload":{"model":"other"},"usage":`, 1), "luna", true, false, false},
+		{"conflict before serving proof", `{"model":"other"}` + "\n" + same, "luna", true, false, false},
+		{"conflict after serving proof", same + "\n" + `{"model":"other"}`, "luna", true, false, false},
+		{"nested conflict before serving proof", `{"payload":[{"model":"other"},{"model":"luna"}]}` + "\n" + same, "luna", true, false, false},
+		{"nested conflict after serving proof", same + "\n" + `{"payload":[{"model":"luna"},{"model":"other"}]}`, "luna", true, false, false},
+		{"conflicting serving proof", other + "\n" + same, "", false, false, false},
+		{"repeated serving proof", same + "\n" + same, "luna", true, true, false},
+		{"empty model", `{"model":""}` + "\n" + completed, "", false, true, true},
+		{"null model", `{"model":null}` + "\n" + completed, "", false, true, true},
+		{"non-string model", `{"model":42}` + "\n" + completed, "", false, true, true},
+		{"incomplete scan", strings.Repeat("x", 256*1024) + "\n" + same, "", false, false, false},
+	} {
+		for _, opt := range []bool{false, true} {
+			mode := "strict"
+			if opt {
+				mode = "opted"
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				a := app{state: t.TempDir()}
+				log := filepath.Join(t.TempDir(), "codex.log")
+				if err := os.WriteFile(log, []byte(tc.log), 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PRICING_LOG_FILE", log)
+				rate := priceRate{Model: "luna", Version: "v1", Effective: "2025-01-01", Basis: "api", Input: .10, CacheRead: .01, CacheWrite: .125, Output: .50, AcceptRequested: opt}
+				otherRate := priceRate{Model: "other", Version: "v1", Effective: "2025-01-01", Basis: "api", Input: .20, CacheRead: .02, CacheWrite: .25, Output: 1}
+				pricePath := filepath.Join(t.TempDir(), "prices.json")
+				if err := writeJSON(pricePath, priceBook{Schema: 1, Rates: []priceRate{rate, otherRate}}); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("SUBCONSCIOUS_PRICE_CARD", pricePath)
+				var out, stderr bytes.Buffer
+				if code := a.run([]string{"research", "Check cache expiry."}, nil, &out, &stderr); code != 0 || stderr.Len() != 0 {
+					t.Fatalf("research exited %d: stdout %s, stderr %s", code, &out, &stderr)
+				}
+				rows := hookEvents(t, a.state, "utility_attempt_finished")
+				if len(rows) != 1 {
+					t.Fatalf("finished attempts = %v", rows)
+				}
+				data, err := json.Marshal(rows[0]["priced_calls"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				var bills []pricedCall
+				if err := json.Unmarshal(data, &bills); err != nil || len(bills) != 1 {
+					t.Fatalf("priced calls = %s: %v", data, err)
+				}
+				bill := bills[0]
+				priced := tc.strict
+				if opt {
+					priced = tc.opted
+				}
+				identity, model := "", tc.observed
+				if opt && tc.fallback {
+					identity, model = "requested", "luna"
+				}
+				if (bill.USD != nil) != priced || bill.Identity != identity || bill.Requested != "luna" || bill.Model != model {
+					t.Fatalf("bill = %s, want priced=%v, model=%q, identity=%q", data, priced, model, identity)
+				}
+				if bill.Usage == nil || *bill.Usage != (tokenUsage{Input: 300, CacheRead: 600, CacheWrite: 100, Output: 50}) {
+					t.Fatalf("usage = %+v", bill.Usage)
+				}
+				if priced {
+					want := .0000735
+					if model == "other" {
+						want = .000147
+					}
+					if !near(*bill.USD, want) || bill.Rate == nil || bill.Rate.Model != model {
+						t.Fatalf("bill = %s, want $%g", data, want)
+					}
+				} else if bill.Rate != nil {
+					t.Fatalf("unpriced call retained a rate: %s", data)
+				}
+			})
+		}
+	}
+}
