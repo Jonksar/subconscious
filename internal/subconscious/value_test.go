@@ -203,6 +203,97 @@ func TestValueLeavesUnpricedRulesUndecided(t *testing.T) {
 	}
 }
 
+func TestValueLeavesUnknownAttentionUnpriced(t *testing.T) {
+	for _, models := range [][]string{{"m", "unknown-model"}, {"m", "m", "unknown-model"}} {
+		t.Run(strings.Join(models, "/"), func(t *testing.T) {
+			a := valueFixture(t, 1.0)
+			var tr transcript
+			for _, model := range models {
+				tr.step(model)
+			}
+			path := filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "unpriced.jsonl")
+			if err := os.WriteFile(path, []byte(tr.text()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			at := float64(valueT0.Unix())
+			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+				map[string]any{"event": "started", "job": "unpriced", "agent": "unpriced", "stimulus": "prompt", "at": at, "transcript": path},
+				map[string]any{"event": "finished", "job": "unpriced", "note": "a useful note", "priced_calls": []map[string]any{{"usd": .001}}},
+				map[string]any{"event": "delivered", "job": "unpriced", "at": at + 30})
+			report, err := a.learn(valueT0.Add(time.Hour), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, r := range report.Rules {
+				if r.Agent == "good" && r.Attention == nil {
+					t.Fatal("priced population attention was lost")
+				}
+				if r.Agent == "unpriced" {
+					found = true
+					if r.Attention != nil || r.Utility != nil || r.Call != "explore" {
+						t.Fatalf("unknown attention was valued: %+v", r)
+					}
+				}
+			}
+			if !found || a.policy()["unpriced/prompt"].Wake != 1 {
+				t.Fatalf("unpriced rule policy = %+v", a.policy())
+			}
+		})
+	}
+}
+
+func TestValueBoundsNegativeReturnsAndThrottlesExploration(t *testing.T) {
+	for _, negativeValue := range []bool{false, true} {
+		t.Run(fmt.Sprint("negative_value=", negativeValue), func(t *testing.T) {
+			a := valueFixture(t, .001)
+			if negativeValue {
+				for _, name := range []string{"used0", "used1", "missed0", "missed1"} {
+					var tr transcript
+					tr.human("do the task").step("m").step("m").step("m")
+					if strings.HasPrefix(name, "used") {
+						tr.human("no, that's wrong")
+					}
+					tr.step("m")
+					if err := os.WriteFile(filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", name+".jsonl"), []byte(tr.text()), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			at := float64(valueT0.Unix())
+			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+				map[string]any{"event": "started", "job": "young", "agent": "young", "stimulus": "prompt", "at": at},
+				map[string]any{"event": "finished", "job": "young", "priced_calls": []map[string]any{{"usd": .001}}},
+				map[string]any{"event": "delivered", "job": "young", "at": at + 30},
+				map[string]any{"event": "utility_attempt_finished", "job": "young", "phase": "judge", "priced_calls": []map[string]any{{"usd": 100}}})
+			report, err := a.learn(valueT0.Add(time.Hour), true)
+			if err != nil || report.NoteValue.Lo == nil {
+				t.Fatalf("learn = %+v, %v", report, err)
+			}
+			for _, r := range report.Rules {
+				if r.Utility == nil {
+					t.Fatalf("rule has no utility: %+v", r)
+				}
+				lo, hi := math.Inf(1), math.Inf(-1)
+				for _, pNote := range []float64{r.PNote[0], r.PNote[2]} {
+					for _, pUsed := range []float64{r.PUsed[0], r.PUsed[2]} {
+						for _, g := range []float64{*report.NoteValue.Lo, *report.NoteValue.Hi} {
+							u := pNote*(pUsed*g-*r.Attention-*report.Judging) - *r.Research
+							lo, hi = min(lo, u), max(hi, u)
+						}
+					}
+				}
+				if math.Abs(r.Utility[0]-lo) > 1e-12 || math.Abs(r.Utility[2]-hi) > 1e-12 || r.Utility[1] < lo || r.Utility[1] > hi {
+					t.Fatalf("rule %s utility = %v, want bounds [%v, %v]", r.Agent, *r.Utility, lo, hi)
+				}
+			}
+			if p := a.policy()["young/prompt"]; p.Wake != wakeFloor {
+				t.Fatalf("negative-return exploration policy = %+v", p)
+			}
+		})
+	}
+}
+
 func slices_contains(list []string, part string) bool {
 	return strings.Contains(strings.Join(list, "\n"), part)
 }
@@ -249,6 +340,110 @@ func TestLearnPublishesPolicyAndHistory(t *testing.T) {
 	history, err := os.ReadFile(filepath.Join(a.state, "value-history.jsonl"))
 	if err != nil || strings.Count(string(history), "\n") != 2 {
 		t.Fatalf("history = %q, %v", history, err)
+	}
+}
+
+func TestLearnHonorsActiveClaimAndReleasesItOnFailure(t *testing.T) {
+	a := valueFixture(t, 1.0)
+	measure := func() valueReport {
+		t.Helper()
+		var report valueReport
+		if err := json.Unmarshal([]byte(hookRun(t, a, []string{"value"}, nil)), &report); err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+	path := filepath.Join(a.state, "value.running")
+	claim, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { claim.Close() })
+	if locked, err := tryLockExclusive(claim); err != nil || !locked {
+		t.Fatalf("claim = %v, %v", locked, err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if report := measure(); !report.Generated.IsZero() {
+		t.Fatalf("active claim measured again: %+v", report)
+	}
+	if _, err := os.Stat(filepath.Join(a.state, "value-history.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("active claim published history: %v", err)
+	}
+	if err := claim.Close(); err != nil {
+		t.Fatal(err)
+	}
+	card := os.Getenv("SUBCONSCIOUS_PRICE_CARD")
+	if err := os.WriteFile(card, []byte("invalid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr strings.Builder
+	if code := a.run([]string{"value"}, strings.NewReader(""), &stdout, &stderr); code == 0 {
+		t.Fatal("invalid prices did not fail measurement")
+	}
+	if err := writeJSON(card, valueBook); err != nil {
+		t.Fatal(err)
+	}
+	if report := measure(); report.Generated.IsZero() {
+		t.Fatalf("released claim did not measure: %+v", report)
+	}
+	history, err := os.ReadFile(filepath.Join(a.state, "value-history.jsonl"))
+	if err != nil || strings.Count(string(history), "\n") != 1 {
+		t.Fatalf("history = %q, %v", history, err)
+	}
+}
+
+func TestWithholdingUsesSeparateTriggerWordRules(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "0.5")
+	h := newHookHarness(t)
+	a := h.a
+	if err := writeJSON(filepath.Join(a.state, "rules.json"), map[string]rulePolicy{
+		"mind/word:decided":  {Need: 0, Wake: 1},
+		"mind/word:learning": {Need: 1, Wake: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plant := func(job, word string) {
+		t.Helper()
+		path := hookPlant(t, a.state, "s1", job, 0)
+		var note noteRecord
+		if err := readJSON(path, &note); err != nil {
+			t.Fatal(err)
+		}
+		note.Agent, note.Stimulus, note.Word = "mind", "word", word
+		if err := writeJSON(path, note); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plant("j1", "learning")
+	if output := hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
+		t.Fatalf("learning word reached the agent: %q", output)
+	}
+	plant("j2", "decided")
+	if output := hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1")); output == "" {
+		t.Fatal("decided word was withheld")
+	}
+	if rows := hookEvents(t, a.state, "delivered"); len(rows) != 1 || rows[0]["withhold_p"] != float64(0) {
+		t.Fatalf("decided word deliveries = %v", rows)
+	}
+	if rows := hookEvents(t, a.state, "withheld"); len(rows) != 1 || rows[0]["withhold_p"] != .5 {
+		t.Fatalf("learning word withholds = %v", rows)
+	}
+	var counts map[string]float64
+	if err := readJSON(filepath.Join(a.state, "withheld.json"), &counts); err != nil || len(counts) != 1 || counts["mind/word:learning"] != 1 {
+		t.Fatalf("word counts = %v, %v", counts, err)
+	}
+	counts["mind/word:learning"] = 100
+	if err := writeJSON(filepath.Join(a.state, "withheld.json"), counts); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := a.withholdRate(noteRecord{Agent: "mind", Stimulus: "word", Word: "learning"}); p != withholdHalf/(100+withholdHalf) {
+		t.Fatalf("learning word ignored its count: %v", p)
+	}
+	if p, _ := a.withholdRate(noteRecord{Agent: "mind", Stimulus: "word", Word: "new"}); p != .5 {
+		t.Fatalf("new word inherited another word's count: %v", p)
 	}
 }
 

@@ -237,7 +237,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		}
 		if enabled && wake == "" {
 			for _, term := range mind.Words {
-				if !state.Words[mind.Name+"/"+term] && containsWord(match(), term) {
+				if !state.Words[mind.Name+"/"+term] && containsWord(match(), term) && a.wakes(mind.Name, ruleStimulus("word", term), group) {
 					word = term
 					break
 				}
@@ -259,7 +259,10 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if mind.Rival != "" && !takesTurn(mind.Name, mind.Rival, group) {
 			continue // the rival variant owns this stimulus
 		}
-		if !a.wakes(mind.Name, ruleStimulus(wake, word), group) { // the learned wake share of this rule
+		if wake != "word" && !a.wakes(mind.Name, wake, group) {
+			if wake == "turns" {
+				state.Turns[mind.Name] = 0
+			}
 			continue
 		}
 		request := prompt
@@ -271,7 +274,6 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			Stimulus: wake, Word: word, Steps: steps, Prompt: request, Cwd: event.Cwd, TranscriptPath: event.TranscriptPath}
 		if started, _, _ := a.startAgent(j); started {
 			liveSnapshot[name] = true
-			// Any started research resets this sub-mind's counter; nothing else does.
 			state.Turns[mind.Name] = 0
 			if word != "" {
 				state.Words[mind.Name+"/"+word] = true

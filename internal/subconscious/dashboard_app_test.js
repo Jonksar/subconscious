@@ -191,6 +191,21 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "quota_estimate" });
   assert.match($("price-warning").textContent, /No recorded quota estimate rate for reported.*price future calls\./);
 
+  poll();
+  await succeed(requests.at(-1), true, 0, {
+    used_rate: [{ name: "research", color: 0, points: [
+      { at: 1, value: 10, used: 1, settled: 10 },
+      { at: 2, value: 15, used: 3, settled: 20 },
+      { at: 3, value: 30, used: 9, settled: 30 },
+    ] }],
+  });
+  assert.equal($("probation-chart-heading"), undefined);
+  assert.equal($("used_rate-chart-heading").textContent, "Cumulative used rate by mind");
+  assert.equal($("used_rate-table").querySelector("tbody").children.length, 3);
+  const feedbackSVG = $("used_rate-plot").querySelector("svg");
+  assert.equal(feedbackSVG.hidden, false);
+  assert.equal(feedbackSVG.children.some((el) => /target|needed|persists|probation/i.test(el.textContent)), false);
+
   // Utility leads the page: the verdict and amount carry the sign in words and color.
   const scored = (net, known) => ({
     utility: { scored: 3, paired: 3, eligible: 4, net_usd: net, known_net_usd: known,

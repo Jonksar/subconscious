@@ -997,65 +997,6 @@
       );
     });
   }
-  function renderProbation() {
-    const items = data.probation || [],
-      card = chart(
-        "probation",
-        "Probation and persistence",
-        ["Sub-mind", "Status", "Used", "Settled", "Settled target", "Used rate", "Rate target"],
-        items.map((item) => [
-          item.name,
-          item.status,
-          number(item.used),
-          number(item.settled),
-          "20",
-          percent(item.used_rate),
-          "20%",
-        ]),
-        items.filter((item) => item.settled).length,
-        "No settled feedback yet. Each mind needs 20 settled notes and a 20% used rate.",
-      );
-    const maxSettled = Math.max(20, ...items.map((item) => item.settled)),
-      maxRate = Math.max(100, ...items.map((item) => item.used_rate || 0));
-    card.height = items.length * 76 + 20;
-    card.svg.setAttribute("viewBox", "0 0 " + card.width + " " + Math.max(128, card.height));
-    const left = Math.min(112, card.width * 0.34),
-      width = card.width - left - 20;
-    items.forEach((item, i) => {
-      const top = i * 76 + 18;
-      text(card, 0, top, item.name.length > 20 ? item.name.slice(0, 18) + "…" : item.name);
-      text(card, 0, top + 18, item.status);
-      const desc =
-        item.name +
-        " · " +
-        item.status +
-        " · " +
-        number(item.used) +
-        " used / " +
-        number(item.settled) +
-        " settled · " +
-        percent(item.used_rate);
-      card.svg.append(svgNode("rect", { x: left, y: top - 10, width, height: 10, class: "meter-track", rx: 4 }));
-      bar(card, left, top - 10, (width * item.settled) / maxSettled, 10, 0, desc, "probation-settled-" + item.name);
-      line(card, left + (width * 20) / maxSettled, top - 14, left + (width * 20) / maxSettled, top + 4, "threshold");
-      text(
-        card,
-        left,
-        top + 17,
-        item.settled >= 20
-          ? number(item.settled) + " settled verdicts"
-          : number(item.settled) + " of the 20 settled verdicts needed",
-      );
-      card.svg.append(svgNode("rect", { x: left, y: top + 27, width, height: 8, class: "meter-track", rx: 4 }));
-      bar(card, left, top + 27, (width * (item.used_rate || 0)) / maxRate, 8, 1, desc, "probation-rate-" + item.name);
-      line(card, left + (width * 20) / maxRate, top + 23, left + (width * 20) / maxRate, top + 39, "threshold");
-      text(card, left, top + 54, percent(item.used_rate) + " · 20% target");
-    });
-    legend(card, [
-      ["Settled notes", 0],
-      ["Used rate", 1],
-    ]);
-  }
   function renderTimeline(id, title, items, step = false) {
     const all = items.flatMap((item) => item.points || []),
       card = chart(
@@ -1082,9 +1023,9 @@
       span = maxAt - minAt || 86400;
     const x = (at) => p.left + p.width * (all.length === 1 ? 0.5 : (at - minAt) / span),
       y = (value) => p.bottom - (p.height * value) / max;
-    for (const target of step ? [25, 1000].filter((bound) => bound <= max) : [20]) {
+    for (const target of step ? [25, 1000].filter((bound) => bound <= max) : []) {
       line(card, p.left, y(target), card.width - p.right, y(target), "reference");
-      text(card, card.width - p.right, y(target) - 5, step ? number(target) + " turns" : "20% target", "end");
+      text(card, card.width - p.right, y(target) - 5, number(target) + " turns", "end");
     }
     items.forEach((item) => {
       const points = item.points || [];
@@ -1649,7 +1590,6 @@
     renderFunnel();
     renderTrend();
     renderTimeline("used_rate", "Cumulative used rate by mind", data.used_rate || []);
-    renderProbation();
     renderSpend();
     renderSpendPerUsed();
     renderStimuli();

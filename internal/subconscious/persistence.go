@@ -11,10 +11,8 @@ import (
 )
 
 const (
-	probationVerdicts = 20
-	verdictWindow     = 30
-	retiredFile       = "retired.json"
-	retiredReadyFile  = ".retired-cache-ready"
+	retiredFile      = "retired.json"
+	retiredReadyFile = ".retired-cache-ready"
 )
 
 // mindStatus is a sub-mind's standing: retired by a ledger event, otherwise the

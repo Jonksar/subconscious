@@ -333,6 +333,17 @@ func TestDashboardAnalyticsFromLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	payload, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := fields["probation"]; present || data.Takeaways["probation"] != "" {
+		t.Fatalf("obsolete selection policy remains in dashboard: %s", payload)
+	}
 	for i, count := range []int{12, 9, 8, 7, 7, 1} {
 		if data.Funnel[i].Count != count {
 			t.Fatalf("funnel = %+v", data.Funnel)

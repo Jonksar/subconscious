@@ -254,6 +254,60 @@ printf '%s' "$FAKE_ANSWER" > "$output"`))
 	return dir
 }
 
+func TestWithheldVerdictLeavesHookResearchAvailable(t *testing.T) {
+	for _, by := range []string{"review", "followup"} {
+		for _, cached := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/cached=%t", by, cached), func(t *testing.T) {
+				h := newHookHarness(t)
+				checkinJudge(t, `{"verdict":"used","cause":"","evidence":"following response","reason":"supported"}`)
+				writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+				if cached {
+					if err := writeJSON(filepath.Join(h.a.state, "retired.json"), map[string]bool{}); err != nil {
+						t.Fatal(err)
+					}
+					if err := writeJSON(filepath.Join(h.a.state, ".retired-cache-ready"), true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := writeJSON(filepath.Join(h.a.state, "value.json"), valueReport{Generated: time.Now().UTC()}); err != nil {
+					t.Fatal(err)
+				}
+				at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+				transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+				checkinTranscript(t, transcript, at.Add(time.Second), "after", "following response")
+				checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
+					map[string]any{"at": float64(at.Add(-time.Minute).Unix()), "event": "started", "job": "held", "agent": "research", "session": "s", "prompt": hookPrompt, "transcript": transcript},
+					map[string]any{"at": float64(at.Add(-time.Second).Unix()), "event": "finished", "job": "held", "agent": "research", "note": hookNote},
+					map[string]any{"at": float64(at.Unix()), "event": "withheld", "job": "held", "agent": "research"},
+				)
+				if by == "review" {
+					hookRun(t, h.a, []string{"review"}, nil)
+				} else {
+					dir := filepath.Join(h.a.state, "runs", "held")
+					if err := os.MkdirAll(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := writeJSON(filepath.Join(dir, "followup.json"), followupWork{followup: followup{Job: "held", Agent: "research", Delivered: float64(at.Unix())}, Session: "s"}); err != nil {
+						t.Fatal(err)
+					}
+					hookRun(t, h.a, []string{"followup", dir}, nil)
+				}
+				checked := hookEvents(t, h.a.state, "checked")
+				if len(checked) != 1 || checked[0]["by"] != by || len(hookEvents(t, h.a.state, "reviewed")) != 0 {
+					t.Fatalf("comparison verdicts = %v", checked)
+				}
+				if _, present := checked[0]["retirement_check"]; present {
+					t.Fatalf("comparison affects retirement: %v", checked)
+				}
+				hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s"))
+				if started := hookEvents(t, h.a.state, "started"); len(started) != 2 || started[1]["stimulus"] != "prompt" {
+					t.Fatalf("hook research unavailable after comparison verdict: %v", started)
+				}
+			})
+		}
+	}
+}
+
 func TestReviewJudgesDeliveredEvidenceInAnIsolatedChild(t *testing.T) {
 	dir := checkinJudge(t, `{"verdict":"used","cause":"","evidence":"following assistant response","reason":"applied the finding"}`)
 	t.Setenv("SUBCONSCIOUS", "off")

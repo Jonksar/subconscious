@@ -306,9 +306,6 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 	if start.Agent != "" {
 		agent = start.Agent
 	}
-	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
-		return err
-	}
 	row := map[string]any{"event": "reviewed", "job": start.Job, "agent": agent, "by": by,
 		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence,
 		"retirement_check": true, "agent_version": start.Version}
@@ -316,6 +313,9 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 		row["event"] = "checked"
 		delete(row, "retirement_check")
 		return a.ledger(row)
+	}
+	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
+		return err
 	}
 	err = a.ledger(row)
 	rows, readErr := a.readLedger()

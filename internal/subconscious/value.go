@@ -145,6 +145,9 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 					i = len(s.steps)
 					stepOf[l.Message.ID] = i
 					cost, rate := priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
+					if cost == nil {
+						rate.CacheRead, rate.CacheWrite = math.NaN(), math.NaN()
+					}
 					s.steps = append(s.steps, step{at: l.Timestamp, cost: cost, read: rate.CacheRead / 1e6, write: rate.CacheWrite / 1e6})
 				}
 				for _, b := range blocks {
@@ -234,6 +237,9 @@ func (s session) after(t time.Time, tokens float64) (discarded, attention float6
 	for _, st := range s.steps[i+1:] {
 		attention += tokens * st.read
 	}
+	if math.IsNaN(attention) {
+		return 0, attention, false
+	}
 	seen := map[int]bool{}
 	for _, d := range s.discards {
 		if end := s.steps[d.to].at; d.to >= i && !end.After(t.Add(creditWindow)) {
@@ -293,23 +299,24 @@ func betaRate(k, n int, prior float64) [3]float64 {
 }
 
 type ruleValue struct {
-	Agent     string      `json:"sub_mind"`
-	Stimulus  string      `json:"stimulus"`
-	Wakes     int         `json:"wakes"`
-	Notes     int         `json:"notes"`
-	Judged    int         `json:"judged"`
-	Used      int         `json:"used"`
-	PNote     [3]float64  `json:"p_note"`
-	PUsed     [3]float64  `json:"p_used_given_note"`
-	Research  *float64    `json:"research_usd_per_wake"`
-	Attention *float64    `json:"attention_usd_per_note"`
-	BreakEven *float64    `json:"break_even_usd_per_used_note"`
-	Utility   *[3]float64 `json:"utility_usd_per_wake"`
-	Call      string      `json:"call"`              // keep, retire, explore
-	Need      float64     `json:"need_for_learning"` // scales how many of this rule's notes are withheld
-	Wake      float64     `json:"wake_share"`        // share of this rule's stimuli that wake it
-	research  []float64
-	attention []float64
+	Agent            string      `json:"sub_mind"`
+	Stimulus         string      `json:"stimulus"`
+	Wakes            int         `json:"wakes"`
+	Notes            int         `json:"notes"`
+	Judged           int         `json:"judged"`
+	Used             int         `json:"used"`
+	PNote            [3]float64  `json:"p_note"`
+	PUsed            [3]float64  `json:"p_used_given_note"`
+	Research         *float64    `json:"research_usd_per_wake"`
+	Attention        *float64    `json:"attention_usd_per_note"`
+	BreakEven        *float64    `json:"break_even_usd_per_used_note"`
+	Utility          *[3]float64 `json:"utility_usd_per_wake"`
+	Call             string      `json:"call"`              // keep, retire, explore
+	Need             float64     `json:"need_for_learning"` // scales how many of this rule's notes are withheld
+	Wake             float64     `json:"wake_share"`        // share of this rule's stimuli that wake it
+	research         []float64
+	attention        []float64
+	attentionUnknown bool
 }
 
 type valueReport struct {
@@ -488,6 +495,9 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			continue
 		}
 		usd, attention, ok := s.after(time.Unix(0, int64(j.at*1e9)), j.tokens)
+		if j.delivered && math.IsNaN(attention) {
+			j.rule.attentionUnknown = true
+		}
 		if !ok {
 			continue
 		}
@@ -540,7 +550,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		r.PNote = betaRate(r.Notes, r.Wakes, float64(notes)/float64(max(wakes, 1)))
 		r.PUsed = betaRate(r.Used, r.Judged, float64(usedN)/float64(max(judged, 1)))
 		r.Research, r.Attention = meanOf(r.research).Mean, meanOf(r.attention).Mean
-		if r.Attention == nil { // no note of this rule in a scanned session: use the population's
+		if r.Attention == nil && !r.attentionUnknown { // no note of this rule in a scanned session: use the population's
 			r.Attention = meanOf(attentions).Mean
 		}
 		r.Call, r.Need = "explore", 1
@@ -549,13 +559,18 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			breakEven := (*r.Research/r.PNote[1] + perNote) / r.PUsed[1]
 			r.BreakEven = &breakEven
 			if g.Lo != nil {
-				u := func(i int, worth float64) float64 {
-					if perUsed {
-						worth *= r.PUsed[i]
-					}
-					return r.PNote[i]*(worth-perNote) - *r.Research
+				lo, mean, hi := *g.Lo, *g.Mean, *g.Hi
+				if perUsed {
+					lo = min(lo*r.PUsed[0], lo*r.PUsed[2])
+					mean *= r.PUsed[1]
+					hi = max(hi*r.PUsed[0], hi*r.PUsed[2])
 				}
-				r.Utility = &[3]float64{u(0, *g.Lo), u(1, *g.Mean), u(2, *g.Hi)}
+				lo, mean, hi = lo-perNote, mean-perNote, hi-perNote
+				r.Utility = &[3]float64{
+					min(r.PNote[0]*lo, r.PNote[2]*lo) - *r.Research,
+					r.PNote[1]*mean - *r.Research,
+					max(r.PNote[0]*hi, r.PNote[2]*hi) - *r.Research,
+				}
 				if r.Wakes >= minExperience && r.Utility[2] < 0 {
 					r.Call = "retire"
 				} else if r.Utility[0] > 0 {
@@ -614,7 +629,7 @@ func (a app) withholdRate(note noteRecord) (float64, map[string]float64) {
 	if v, err := strconv.ParseFloat(os.Getenv("SUBCONSCIOUS_WITHHOLD"), 64); err == nil && v >= 0 && v <= 0.5 {
 		limit = v
 	}
-	rule, counts := agentName(note.Agent)+"/"+note.Stimulus, map[string]float64{}
+	rule, counts := agentName(note.Agent)+"/"+ruleStimulus(note.Stimulus, note.Word), map[string]float64{}
 	_ = readJSON(filepath.Join(a.state, "withheld.json"), &counts)
 	if p, known := a.policy()[rule]; known { // no report yet, or a new rule: the need is greatest
 		limit *= p.Need
@@ -629,7 +644,7 @@ func (a app) withhold(note noteRecord) (float64, bool) {
 	if float64(binary.BigEndian.Uint32(sum[:4]))/(1<<32) >= p {
 		return p, false
 	}
-	counts[agentName(note.Agent)+"/"+note.Stimulus]++
+	counts[agentName(note.Agent)+"/"+ruleStimulus(note.Stimulus, note.Word)]++
 	_ = writeJSONAtomic(filepath.Join(a.state, "withheld.json"), counts)
 	return p, true
 }
@@ -675,14 +690,20 @@ func (a app) wakes(agent, stimulus, id string) bool {
 // Unless forced it does nothing while the last report is fresh.
 func (a app) learn(now time.Time, force bool) (valueReport, error) {
 	latest, running := filepath.Join(a.state, "value.json"), filepath.Join(a.state, "value.running")
+	if err := os.MkdirAll(a.state, 0o700); err != nil {
+		return valueReport{}, err
+	}
+	claim, err := os.OpenFile(running, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return valueReport{}, err
+	}
+	defer claim.Close()
+	if locked, err := tryLockExclusive(claim); err != nil || !locked {
+		return valueReport{}, err
+	}
 	if info, err := os.Stat(latest); !force && err == nil && now.Sub(info.ModTime()) < learnEvery {
 		return valueReport{}, nil
 	}
-	if info, err := os.Stat(running); err == nil && now.Sub(info.ModTime()) < time.Hour {
-		return valueReport{}, nil // another worker is measuring
-	}
-	_ = os.WriteFile(running, nil, 0o600)
-	defer os.Remove(running)
 	report, err := a.measureValue(learnDays, now)
 	if err != nil {
 		return report, err

@@ -668,3 +668,106 @@ func TestHookConcurrentDeliveryClaimsEachNoteOnce(t *testing.T) {
 		t.Fatalf("delivered events = %v", events)
 	}
 }
+
+func TestHookPeriodicPolicySuppressionConsumesInterval(t *testing.T) {
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_EVERY", "25")
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	rules := map[string]rulePolicy{"research/turns": {Wake: 0}}
+	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
+		t.Fatal(err)
+	}
+	for range 24 {
+		hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+	}
+	hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+	if started := hookEvents(t, h.a.state, "started"); len(started) != 0 {
+		t.Fatalf("suppressed periodic rule woke: %v", started)
+	}
+	rules["research/turns"] = rulePolicy{Wake: 1}
+	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
+		t.Fatal(err)
+	}
+	for range 24 {
+		hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+	}
+	if started := hookEvents(t, h.a.state, "started"); len(started) != 0 {
+		t.Fatalf("periodic policy retried before next interval: %v", started)
+	}
+	hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+	if started := hookEvents(t, h.a.state, "started"); len(started) != 1 || started[0]["stimulus"] != "turns" || started[0]["steps"] != float64(25) {
+		t.Fatalf("next periodic wake = %v", started)
+	}
+}
+
+func TestHookPeriodicCapacityDeferralKeepsInterval(t *testing.T) {
+	for _, deferred := range []string{"parallel cap", "running agent"} {
+		t.Run(deferred, func(t *testing.T) {
+			h := newHookHarness(t)
+			t.Setenv("SUBCONSCIOUS_EVERY", "25")
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+			rules := map[string]rulePolicy{"research/turns": {Wake: 1}}
+			if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
+				t.Fatal(err)
+			}
+			for range 24 {
+				hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+			}
+			if deferred == "parallel cap" {
+				t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "0")
+			} else {
+				hookWriteLock(t, h.a.state, "s", os.Getpid(), 0)
+			}
+			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+			if started := hookEvents(t, h.a.state, "started"); len(started) != 0 {
+				t.Fatalf("periodic wake exceeded capacity: %v", started)
+			}
+			if deferred == "parallel cap" {
+				t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
+			} else if err := os.Remove(filepath.Join(h.a.state, "running", "s.lock")); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+			started := hookEvents(t, h.a.state, "started")
+			if len(started) != 1 || started[0]["stimulus"] != "turns" || started[0]["steps"] != float64(25) {
+				t.Fatalf("next periodic wake = %v", started)
+			}
+		})
+	}
+}
+
+func TestHookWordPolicyDoesNotHideLaterMatches(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		t.Run(via, func(t *testing.T) {
+			h := newHookHarness(t)
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "---\nwords: deadlock, oomkilled\n---\nFind a fact.")
+			rules := map[string]rulePolicy{"research/word:deadlock": {Wake: 0}, "research/word:oomkilled": {Wake: 1}}
+			if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
+				t.Fatal(err)
+			}
+			event := hookTestEvent("s")
+			event["prompt"], event["tool_response"] = "deadlock oomkilled", "deadlock oomkilled"
+			hookRun(t, h.a, []string{"hook", via}, event)
+			started := hookEvents(t, h.a.state, "started")
+			if len(started) != 1 || started[0]["word"] != "oomkilled" {
+				t.Fatalf("later eligible word did not wake: %v", started)
+			}
+			if err := os.Remove(filepath.Join(h.a.state, "running", "s.lock")); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, h.a, []string{"hook", via}, event)
+			if started := hookEvents(t, h.a.state, "started"); len(started) != 1 {
+				t.Fatalf("started word was not consumed: %v", started)
+			}
+			rules["research/word:deadlock"] = rulePolicy{Wake: 1}
+			if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, h.a, []string{"hook", via}, event)
+			started = hookEvents(t, h.a.state, "started")
+			if len(started) != 2 || started[1]["word"] != "deadlock" {
+				t.Fatalf("suppressed word was consumed: %v", started)
+			}
+		})
+	}
+}

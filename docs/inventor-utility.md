@@ -1,10 +1,9 @@
 # Utility and the inventor
 
-Utility estimates the model spend needed to reach a correct decision. Its evidence can override
-used-rate retirement under the [persistence rules](how-it-works.md#persistence).
-Utility selection leaves wake triggers and intervals unchanged. The inventor is a separate worker
-with a versioned identity. Its trials never enter the agent fitness selection paths, including ledger
-recovery. There is no expiry date or automatic switch to fitness selection.
+Utility estimates the model spend needed to reach a correct decision. The rule value report determines
+wake shares and retirement under the [persistence rules](how-it-works.md#persistence). The inventor is
+a separate worker with a versioned identity. Its trials do not count as live evidence in the rule value
+report, including during ledger recovery.
 
 ## Price cards
 
@@ -236,8 +235,7 @@ directory, or `unknown` when absent. Each chart has a table view with its exact 
 - **Headline tiles** lead with utility net savings, followed by background spend, used notes, and cost per used note, with daily sparklines. Positive net amounts include `+`. The utility verdict and amount are green for `▲ Saving money`, red for `▼ Losing money`, and neutral for `Break-even` or `Not measured yet`. With partial coverage, the tile shows the known subtotal and an incomplete-coverage detail. Per-version net amounts use the same signs and colors and retain their coverage labels.
 - **Funnel** follows wakes through trigger fit, note writing, delivery, judgment, and use, with the conversion from each previous stage.
 - **Daily outcome trend** stacks declined, silent, unused-note, and used-note runs by finish date.
-- **Used rate over time** plots each sub-mind's cumulative share of settled verdicts against the 20% retirement threshold.
-- **Probation and persistence** shows selected verdict counts and used rates against both thresholds, alongside each sub-mind's current status.
+- **Used rate over time** plots each sub-mind's cumulative share of settled verdicts.
 - **Daily spend** shows priced background spend by day, or token categories when prices are unavailable, with unpriced runs counted separately.
 - **Spend per used note** compares cost per used note by sub-mind in dollars or tokens and reports spend for sub-minds with zero uses.
 - **Stimulus yield** compares wakes, notes, and used notes for prompt, word, and turns triggers, with uses per 100 wakes.

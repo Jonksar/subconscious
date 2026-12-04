@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,6 +75,17 @@ func takesTurn(name, rival, id string) bool {
 // the most wakes among those the report cannot keep, that has no live variant
 // and has not been varied in the last report window.
 func (a app) vary(report valueReport, now time.Time) error {
+	if err := os.MkdirAll(a.state, 0o700); err != nil {
+		return err
+	}
+	variationLock, err := os.OpenFile(filepath.Join(a.state, ".vary.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer variationLock.Close()
+	if locked, err := tryLockExclusive(variationLock); err != nil || !locked {
+		return err
+	}
 	rows, err := a.readLedger()
 	if err != nil {
 		return err
@@ -109,15 +121,41 @@ func (a app) vary(report valueReport, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(revised) == strings.TrimSpace(agentMarkdown(parent)) {
-		return a.ledger(map[string]any{"event": "varied", "parent": parent.Name, "reason": "writer kept the file"})
-	}
-	name := fmt.Sprintf("%s-v%d", cut(parent.Name, 29), generations[parent.Name]+1)
 	lock, err := a.lockState()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
+	if strings.TrimSpace(revised) == strings.TrimSpace(agentMarkdown(parent)) {
+		return a.ledger(map[string]any{"event": "varied", "parent": parent.Name, "reason": "writer kept the file"})
+	}
+	minds, err = a.loadMinds(nil, true)
+	if err != nil {
+		return err
+	}
+	dir, err := agentsPath()
+	if err != nil {
+		return err
+	}
+	var name string
+	for generation := generations[parent.Name] + 1; ; generation++ {
+		suffix := fmt.Sprintf("-v%d", generation)
+		name = cut(parent.Name, 32-len(suffix)) + suffix
+		if slices.ContainsFunc(minds, func(m agent) bool { return m.Name == name }) {
+			continue
+		}
+		occupied := false
+		for _, path := range []string{filepath.Join(dir, name+".md"), filepath.Join(a.state, variantsDir, name+".json")} {
+			if _, err := os.Lstat(path); err == nil {
+				occupied = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		if !occupied {
+			break
+		}
+	}
 	if err := os.MkdirAll(filepath.Join(a.state, variantsDir), 0o700); err != nil {
 		return err
 	}
