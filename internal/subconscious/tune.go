@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const tuneInstructions = `You are revising one "sub-mind" of a background research tool. A sub-mind is a Markdown file with three parts: ` + "`words`" + ` (literal terms that wake it), ` + "`when`" + ` (one sentence stating when its research is worth doing, read by the sub-mind itself before it searches) and a body (what to look for and where). When it finds something worth interrupting a working coding agent for, it sends a note. Later it checks whether the note changed what the agent did.
+const tuneInstructions = `You are revising one "sub-mind" of a background research tool. A sub-mind is a Markdown file with three parts: ` + "`words`" + ` (literal terms that wake it), ` + "`when`" + ` (one sentence stating when its research is worth doing, read by the sub-mind itself before it searches) and a body (what to look for and where). When it finds something worth interrupting a working agent for, it sends a note. Later it checks whether the note changed what the agent did.
 
 Below are the current file, the sub-mind's record and its judged notes. Rewrite the file so that more of its notes are used and fewer runs are wasted, without making it silent.
 

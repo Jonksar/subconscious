@@ -13,6 +13,8 @@ package subconscious
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -252,19 +255,29 @@ type estimate struct {
 }
 
 // meanOf is a mean with a seeded percentile-bootstrap interval.
-func meanOf(x []float64) estimate {
+func meanOf(x []float64, weights ...[]float64) estimate {
 	e := estimate{N: len(x)}
 	if len(x) == 0 {
 		return e
 	}
-	m := stat.Mean(x, nil)
+	w := make([]float64, len(x))
+	for i := range w {
+		w[i] = 1
+		if len(weights) > 0 {
+			w[i] = weights[0][i]
+		}
+	}
+	m := stat.Mean(x, w)
 	e.Mean = &m
 	if len(x) > 1 {
 		rng, means := rand.New(rand.NewSource(1)), make([]float64, 2000)
 		for b := range means {
+			total := 0.0
 			for range x {
-				means[b] += x[rng.Intn(len(x))] / float64(len(x))
+				i := rng.Intn(len(x))
+				means[b], total = means[b]+w[i]*x[i], total+w[i]
 			}
+			means[b] /= total
 		}
 		slices.Sort(means)
 		e.Lo, e.Hi = &means[int(interval90*2000)], &means[int((1-interval90)*2000)-1]
@@ -292,26 +305,30 @@ type ruleValue struct {
 	Attention *float64    `json:"attention_usd_per_note"`
 	BreakEven *float64    `json:"break_even_usd_per_used_note"`
 	Utility   *[3]float64 `json:"utility_usd_per_wake"`
-	Call      string      `json:"call"` // keep, retire, explore
+	Call      string      `json:"call"`              // keep, retire, explore
+	Need      float64     `json:"need_for_learning"` // scales how many of this rule's notes are withheld
 	research  []float64
 	attention []float64
 }
 
 type valueReport struct {
-	Generated      time.Time            `json:"generated"`
-	Days           int                  `json:"window_days"`
-	CreditMinutes  float64              `json:"credit_window_minutes"`
-	Sessions       int                  `json:"sessions_scanned"`
-	PricedSessions int                  `json:"sessions_fully_priced"`
-	SessionUSD     estimate             `json:"session_usd"`
-	Discards       map[string]*estimate `json:"discarded_work_usd"`
-	DiscardedShare *float64             `json:"discarded_share_of_spend"`
-	AfterMissed    estimate             `json:"discarded_usd_after_missed_note"`
-	AfterUsed      estimate             `json:"discarded_usd_after_used_note"`
-	NoteValue      estimate             `json:"used_note_value_usd"`
-	Judging        *float64             `json:"judging_usd_per_note"`
-	Rules          []*ruleValue         `json:"rules"`
-	Unknown        []string             `json:"unknown,omitempty"`
+	Generated         time.Time            `json:"generated"`
+	Days              int                  `json:"window_days"`
+	CreditMinutes     float64              `json:"credit_window_minutes"`
+	Sessions          int                  `json:"sessions_scanned"`
+	PricedSessions    int                  `json:"sessions_fully_priced"`
+	SessionUSD        estimate             `json:"session_usd"`
+	Discards          map[string]*estimate `json:"discarded_work_usd"`
+	DiscardedShare    *float64             `json:"discarded_share_of_spend"`
+	Basis             string               `json:"note_value_basis"`
+	AfterMissed       estimate             `json:"discarded_usd_without_note"`
+	AfterUsed         estimate             `json:"discarded_usd_with_note"`
+	NoteValue         estimate             `json:"note_value_usd"`
+	FollowedWithheld  estimate             `json:"agent_did_it_anyway_when_withheld"`
+	FollowedDelivered estimate             `json:"agent_did_it_when_delivered"`
+	Judging           *float64             `json:"judging_usd_per_note"`
+	Rules             []*ruleValue         `json:"rules"`
+	Unknown           []string             `json:"unknown,omitempty"`
 }
 
 func known(calls []pricedCall) (float64, bool) {
@@ -394,7 +411,10 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		tokens     float64
 		at         float64 // delivery, or expiry for a note that never arrived
 		delivered  bool
-		fate       string // used, missed, ignored
+		fate       string  // used, missed, ignored
+		held       float64 // probability with which this note could have been withheld
+		withheld   bool
+		followed   *bool // did the agent end up doing what the note said
 	}
 	jobs, rules := map[string]*job{}, map[string]*ruleValue{}
 	var judging []float64
@@ -417,7 +437,13 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			}
 		case row.Event == "delivered":
 			j.rule.Notes++
-			j.at, j.delivered = row.At, true
+			j.at, j.delivered, j.held = row.At, true, row.WithholdP
+		case row.Event == "withheld":
+			j.rule.Notes++
+			j.at, j.withheld, j.held = row.At, true, row.WithholdP
+		case row.Event == "checked" && row.Verdict != "unclear":
+			followed := row.Verdict == "used"
+			j.followed = &followed
 		case row.Event == "expired":
 			j.at, j.fate = row.At, "missed"
 		case row.Event == "utility_attempt_finished" && row.Phase == "judge":
@@ -427,6 +453,8 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		case row.Event == "reviewed" && row.Verdict != "unclear":
 			j.rule.Judged++
 			j.fate = "ignored"
+			followed := row.Verdict == "used"
+			j.followed = &followed
 			if row.Verdict == "used" {
 				j.rule.Used++
 				j.fate = "used"
@@ -436,7 +464,22 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		}
 	}
 	var missed, used, attentions []float64
+	var held, shown, followedHeld, followedShown [2][]float64 // values, inverse-probability weights
+	add := func(group *[2][]float64, value, probability float64) {
+		group[0], group[1] = append(group[0], value), append(group[1], 1/probability)
+	}
 	for _, j := range jobs {
+		if j.followed != nil && j.held > 0 { // randomised: every note here had a known chance of either arm
+			value := 0.0
+			if *j.followed {
+				value = 1
+			}
+			if j.withheld {
+				add(&followedHeld, value, j.held)
+			} else {
+				add(&followedShown, value, 1-j.held)
+			}
+		}
 		s, ok := sessions[j.transcript]
 		if !ok || j.at == 0 {
 			continue
@@ -448,6 +491,12 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		if j.delivered {
 			j.rule.attention, attentions = append(j.rule.attention, attention), append(attentions, attention)
 		}
+		switch {
+		case j.withheld:
+			add(&held, usd, j.held)
+		case j.delivered && j.held > 0:
+			add(&shown, usd, 1-j.held)
+		}
 		switch j.fate {
 		case "missed":
 			missed = append(missed, usd)
@@ -455,11 +504,20 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			used = append(used, usd)
 		}
 	}
-	// 3. G: what a used note is worth, from the natural contrast missed − used.
-	report.AfterMissed, report.AfterUsed = meanOf(missed), meanOf(used)
-	g := estimate{N: min(len(missed), len(used))}
-	if report.AfterMissed.Lo != nil && report.AfterUsed.Lo != nil {
-		m, lo, hi := *report.AfterMissed.Mean-*report.AfterUsed.Mean, *report.AfterMissed.Lo-*report.AfterUsed.Hi, *report.AfterMissed.Hi-*report.AfterUsed.Lo
+	// 3. G: what a note is worth. With enough withheld notes it is the randomised
+	// contrast withheld − delivered, per delivered note. Until then it is the
+	// natural contrast missed − used, per used note, which can be biased.
+	report.FollowedWithheld, report.FollowedDelivered = meanOf(followedHeld[0], followedHeld[1]), meanOf(followedShown[0], followedShown[1])
+	before, after, perUsed := meanOf(missed), meanOf(used), true
+	report.Basis = "observational: missed minus used, per used note"
+	if len(held[0]) >= minExperience && len(shown[0]) >= minExperience {
+		before, after, perUsed = meanOf(held[0], held[1]), meanOf(shown[0], shown[1]), false
+		report.Basis = "randomised: withheld minus delivered, per delivered note"
+	}
+	report.AfterMissed, report.AfterUsed = before, after
+	g := estimate{N: min(before.N, after.N)}
+	if before.Lo != nil && after.Lo != nil {
+		m, lo, hi := *before.Mean-*after.Mean, *before.Lo-*after.Hi, *before.Hi-*after.Lo
 		g.Mean, g.Lo, g.Hi = &m, &lo, &hi
 	} else {
 		report.Unknown = append(report.Unknown, "used-note value: needs at least two missed and two used notes in priced sessions")
@@ -482,19 +540,28 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		if r.Attention == nil { // no note of this rule in a scanned session: use the population's
 			r.Attention = meanOf(attentions).Mean
 		}
-		r.Call = "explore"
+		r.Call, r.Need = "explore", 1
 		if r.Research != nil && r.Attention != nil && report.Judging != nil {
 			perNote := *r.Attention + *report.Judging
 			breakEven := (*r.Research/r.PNote[1] + perNote) / r.PUsed[1]
 			r.BreakEven = &breakEven
 			if g.Lo != nil {
-				u := func(i int, worth float64) float64 { return r.PNote[i]*(r.PUsed[i]*worth-perNote) - *r.Research }
+				u := func(i int, worth float64) float64 {
+					if perUsed {
+						worth *= r.PUsed[i]
+					}
+					return r.PNote[i]*(worth-perNote) - *r.Research
+				}
 				r.Utility = &[3]float64{u(0, *g.Lo), u(1, *g.Mean), u(2, *g.Hi)}
 				if r.Wakes >= minExperience && r.Utility[2] < 0 {
 					r.Call = "retire"
 				} else if r.Utility[0] > 0 {
 					r.Call = "keep"
 				}
+				// Need for learning: 1 when zero sits in the middle of the utility
+				// interval, 0 when the interval excludes zero and the call is made.
+				middle, half := (r.Utility[0]+r.Utility[2])/2, (r.Utility[2]-r.Utility[0])/2
+				r.Need = max(0, 1-math.Abs(middle)/max(half, 1e-12))
 			}
 		}
 		report.Rules = append(report.Rules, r)
@@ -520,5 +587,49 @@ func (a app) valueCLI(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The hook reads these shares; it never reads the ledger itself.
+	need := map[string]float64{}
+	for _, r := range report.Rules {
+		need[r.Agent+"/"+r.Stimulus] = r.Need
+	}
+	if err := writeJSONAtomic(filepath.Join(a.state, "withhold-need.json"), need); err != nil {
+		return err
+	}
 	return printJSON(out, report, "  ")
+}
+
+const (
+	withholdMax  = 0.1 // largest share of a rule's finished notes held back
+	withholdHalf = 5.0 // once a rule has held back 9x this many, the share starts to fall
+)
+
+// withholdRate is the probability that a finished note of this rule is held
+// back: at most withholdMax, falling as the rule's held-back count grows, so
+// the cost of learning is bounded. It reads one small counter file, never the
+// ledger.
+func (a app) withholdRate(note noteRecord) (float64, map[string]float64) {
+	limit := withholdMax
+	if v, err := strconv.ParseFloat(os.Getenv("SUBCONSCIOUS_WITHHOLD"), 64); err == nil && v >= 0 && v <= 0.5 {
+		limit = v
+	}
+	rule, counts, need := agentName(note.Agent)+"/"+note.Stimulus, map[string]float64{}, map[string]float64{}
+	_ = readJSON(filepath.Join(a.state, "withheld.json"), &counts)
+	if readJSON(filepath.Join(a.state, "withhold-need.json"), &need) == nil {
+		if share, known := need[rule]; known { // no report yet, or a new rule: the need is greatest
+			limit *= share
+		}
+	}
+	return min(limit, withholdHalf/(counts[rule]+withholdHalf)), counts
+}
+
+// withhold decides from the job ID alone, so a retried delivery decides the same way.
+func (a app) withhold(note noteRecord) (float64, bool) {
+	p, counts := a.withholdRate(note)
+	sum := sha256.Sum256([]byte(note.Job))
+	if float64(binary.BigEndian.Uint32(sum[:4]))/(1<<32) >= p {
+		return p, false
+	}
+	counts[agentName(note.Agent)+"/"+note.Stimulus]++
+	_ = writeJSONAtomic(filepath.Join(a.state, "withheld.json"), counts)
+	return p, true
 }

@@ -498,11 +498,26 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 		if len(kept) == 0 {
 			continue
 		}
-		message := formatNotes(kept, delivered)
+		// A few finished notes are held back at random, so that what follows a
+		// note can be compared with what follows none.
+		var shown []noteRecord
 		var rows []map[string]any
 		for _, note := range kept {
-			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered}
-			if len(kept) > 1 || kept[0].bound {
+			p, held := a.withhold(note)
+			if held {
+				rows = append(rows, map[string]any{"event": "withheld", "job": note.Job, "agent": agentName(note.Agent), "withhold_p": p, "at": delivered})
+			} else {
+				shown = append(shown, note)
+			}
+		}
+		message := ""
+		if len(shown) > 0 {
+			message = formatNotes(shown, delivered)
+		}
+		for _, note := range shown {
+			p, _ := a.withholdRate(note)
+			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered, "withhold_p": p}
+			if len(shown) > 1 || shown[0].bound {
 				row["message"] = message
 			}
 			rows = append(rows, row)
@@ -513,7 +528,9 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 			}
 			continue
 		}
-		texts = append(texts, message)
+		if message != "" {
+			texts = append(texts, message)
+		}
 		for _, note := range kept {
 			if turns := followupTurns(); turns > 0 && pending != nil {
 				*pending = append(*pending, followup{Job: note.Job, Agent: agentName(note.Agent), Delivered: delivered, TurnsLeft: turns})
@@ -562,7 +579,7 @@ func (a app) recoverNotes() error {
 	bound := map[string]bool{}
 	for _, row := range rows {
 		switch row.Event {
-		case "delivered", "expired", "merged":
+		case "delivered", "withheld", "expired", "merged":
 			terminal[row.Job] = true
 		case "bound", "bind-failed":
 			bound[row.Group] = true

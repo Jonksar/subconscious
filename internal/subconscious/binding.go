@@ -16,7 +16,7 @@ import (
 )
 
 const bindingSchema = `{"type":"object","additionalProperties":false,"required":["keep","merged"],"properties":{"keep":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","conflict"],"properties":{"id":{"type":"string"},"conflict":{"type":"string"}}}},"merged":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","into"],"properties":{"id":{"type":"string"},"into":{"type":"string"}}}}}}`
-const bindingTask = `You combine notes that background researchers wrote for a coding agent at the same moment, so that the agent gets one message instead of several. Each note has an id, a sub-mind, a kind, a claim and an action.
+const bindingTask = `You combine notes that background researchers wrote for a working agent at the same moment, so that the agent gets one message instead of several. Each note has an id, a sub-mind, a kind, a claim and an action.
 
 - If two notes state the same fact, keep the clearer one and list the other as merged into it.
 - If two notes contradict each other, keep both and set ` + "`conflict`" + ` on each, naming the other's id.

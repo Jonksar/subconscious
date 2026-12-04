@@ -181,6 +181,11 @@ func TestValueKeepsAndRetiresRulesFromLogsAlone(t *testing.T) {
 	if calls["good"] != "keep" || calls["bad"] != "retire" {
 		t.Fatalf("calls = %v", calls)
 	}
+	for _, r := range report.Rules {
+		if r.Need != 0 {
+			t.Fatalf("decided rule %s still asks for learning: %v", r.Agent, r.Need)
+		}
+	}
 }
 
 func TestValueLeavesUnpricedRulesUndecided(t *testing.T) {
@@ -189,7 +194,7 @@ func TestValueLeavesUnpricedRulesUndecided(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range report.Rules {
-		if r.Agent == "bad" && (r.Utility != nil || r.Research != nil || r.Call != "explore") {
+		if r.Agent == "bad" && (r.Utility != nil || r.Research != nil || r.Call != "explore" || r.Need != 1) {
 			t.Fatalf("an unpriced rule was valued: %+v", r)
 		}
 	}
@@ -200,4 +205,48 @@ func TestValueLeavesUnpricedRulesUndecided(t *testing.T) {
 
 func slices_contains(list []string, part string) bool {
 	return strings.Contains(strings.Join(list, "\n"), part)
+}
+
+func init() { os.Setenv("SUBCONSCIOUS_WITHHOLD", "0") } // tests deliver every note unless they say otherwise
+
+func TestHookWithholdsByNeedAndStillChecksIn(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "0.5") // the job ID "j1" draws below 0.1
+	h := newHookHarness(t)
+	hookPlant(t, h.a.state, "s1", "j1", 0)
+	if output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
+		t.Fatalf("a withheld note reached the agent: %q", output)
+	}
+	rows := hookEvents(t, h.a.state, "withheld")
+	if len(rows) != 1 || rows[0]["withhold_p"] != 0.5 || len(hookEvents(t, h.a.state, "delivered")) != 0 {
+		t.Fatalf("withheld rows = %v", rows)
+	}
+	if pending, _ := h.a.readFollowups("s1"); len(pending) != 1 {
+		t.Fatalf("a withheld note got no check-in: %v", pending)
+	}
+	// The verdict on a withheld note is a comparison point, never evidence about the sub-mind.
+	if err := h.a.saveVerdict(ledgerRow{Job: "j1", Agent: "mind", Via: "withheld"}, "mind", "followup", verdict{Verdict: "used"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(hookEvents(t, h.a.state, "checked")) != 1 || len(hookEvents(t, h.a.state, "reviewed")) != 0 {
+		t.Fatal("a withheld note's verdict was recorded as a review")
+	}
+	// A rule whose keep-or-retire call is made has no need for learning, so nothing is withheld.
+	rule := ""
+	var counts map[string]float64
+	if err := readJSON(filepath.Join(h.a.state, "withheld.json"), &counts); err != nil || len(counts) != 1 {
+		t.Fatalf("withheld counts = %v, %v", counts, err)
+	}
+	for key := range counts {
+		rule = key
+	}
+	if err := writeJSON(filepath.Join(h.a.state, "withhold-need.json"), map[string]float64{rule: 0}); err != nil {
+		t.Fatal(err)
+	}
+	agent, stimulus, _ := strings.Cut(rule, "/")
+	if p, _ := h.a.withholdRate(noteRecord{Agent: agent, Stimulus: stimulus}); p != 0 {
+		t.Fatalf("a decided rule still withholds with probability %v", p)
+	}
+	if p, _ := h.a.withholdRate(noteRecord{Agent: "new-mind", Stimulus: "prompt"}); p != 0.5 {
+		t.Fatalf("a rule with no report withholds with probability %v, want the ceiling", p)
+	}
 }

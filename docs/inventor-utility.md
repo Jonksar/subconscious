@@ -146,7 +146,8 @@ There is no second contribution from the rollup.
 
 `subconscious value [DAYS]` (default 30) estimates what each rule is worth from logs alone. A rule
 is one sub-mind under one stimulus (`prompt`, `word` or `turns`). It runs only when invoked, calls
-no model, re-runs nothing and writes nothing. The method does not assume a task domain: it reads
+no model and re-runs nothing. Its only write is `withhold-need.json`, the share of each rule's notes
+to withhold (below). The method does not assume a task domain: it reads
 the host's transcripts by shape (messages, tool calls, human turns).
 
 ```text
@@ -172,8 +173,23 @@ Each rule gets a call. `retire`: at least 20 wakes and utility is below zero eve
 end of every interval. `keep`: utility is above zero at the pessimistic end. `explore`: everything
 else. The report is advisory; it does not change selection or wake intervals.
 
-Limits. The missed-versus-used contrast is observational: notes are not missed at random, so `G`
-can be biased. Its interval is wide while discarded work is rare. The used verdict comes from the
+### Withheld notes
+
+Notes are not missed at random, so the missed-versus-used contrast can be biased. To get an unbiased
+one, the hook holds back a small random share of finished notes: the note is written, logged as
+`withheld` and never shown. The same follow-up that checks delivered notes checks withheld ones,
+asking whether the agent did on its own what the note said, and records a `checked` row that never
+counts toward a sub-mind's used rate, interval or retirement. Once 20 withheld and 20 delivered
+notes sit in priced sessions, `G` becomes discarded work after withheld notes minus after delivered
+ones, per delivered note, weighted by the logged probabilities.
+
+Withholding costs the value of the note, so it follows the need for learning. The share for a rule
+is `SUBCONSCIOUS_WITHHOLD` (default 0.1, `0` turns it off) times that rule's need: 1 while zero sits
+in the middle of its utility interval or nothing is known, falling to 0 as the interval moves off
+zero and the keep-or-retire call is made. The share also falls once a rule has about 45 withheld
+notes. The draw depends only on the job ID, and the hook reads two small files, never the ledger.
+
+Limits. `G` rests on rare discarded work, so its interval is wide. The used verdict comes from the
 judge model. The markers are a lower bound on discarded work.
 
 ## Dashboard
