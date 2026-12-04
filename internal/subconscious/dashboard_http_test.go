@@ -210,6 +210,7 @@ func TestDashboardCacheTracksDefaultPriceCard(t *testing.T) {
 	testAgentsDir(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
 	if err := os.Unsetenv("SUBCONSCIOUS_PRICE_CARD"); err != nil {
 		t.Fatal(err)

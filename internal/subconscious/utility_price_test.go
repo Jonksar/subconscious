@@ -77,6 +77,7 @@ func TestPriceReplayArmRejectsIncompleteEvidence(t *testing.T) {
 func TestQuoteReplayUsageResolvesDefaultAndExplicitPriceCards(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
 	card := filepath.Join(home, ".config", "subconscious", "prices.json")
 	if err := os.MkdirAll(filepath.Dir(card), 0700); err != nil {

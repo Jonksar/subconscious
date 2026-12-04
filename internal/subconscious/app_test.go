@@ -83,6 +83,7 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 func TestAgentsInitUsesDefaultDirectoryAndRefusesOverwrite(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("SUBCONSCIOUS_AGENTS", "")
 	if err := os.Unsetenv("SUBCONSCIOUS_AGENTS"); err != nil {
 		t.Fatal(err)
@@ -127,6 +128,7 @@ func TestAgentsInitUsesDefaultDirectoryAndRefusesOverwrite(t *testing.T) {
 func TestAgentsPathIsIndependentOfCwd(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	for _, tc := range []struct {
 		value string
 		want  string

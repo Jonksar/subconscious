@@ -11,6 +11,7 @@ import (
 func TestStatePath(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	for _, tc := range []struct{ value, want string }{
 		{"", ""},
 		{"~", home},

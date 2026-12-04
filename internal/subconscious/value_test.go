@@ -21,9 +21,13 @@ var (
 type transcript struct {
 	lines []string
 	n     int
+	start time.Time
 }
 
 func (t *transcript) step(model string, tools ...map[string]any) *transcript {
+	if t.start.IsZero() {
+		t.start = valueT0
+	}
 	content := []map[string]any{{"type": "text", "text": "working"}}
 	var results []map[string]any
 	for _, input := range tools {
@@ -38,7 +42,7 @@ func (t *transcript) step(model string, tools ...map[string]any) *transcript {
 		results = append(results, map[string]any{"type": "tool_result", "tool_use_id": id, "content": "success"})
 	}
 	line, _ := json.Marshal(map[string]any{
-		"type": "assistant", "timestamp": valueT0.Add(time.Duration(t.n) * time.Minute),
+		"type": "assistant", "timestamp": t.start.Add(time.Duration(t.n) * time.Minute),
 		"message": map[string]any{"id": fmt.Sprint("msg-", t.n), "model": model, "content": content,
 			"usage": map[string]any{"input_tokens": 1_000_000, "output_tokens": 0, "service_tier": "standard"}},
 	})
@@ -63,7 +67,7 @@ func write(target, old, new string) map[string]any {
 	return map[string]any{"file_path": target, "old_string": old, "new_string": new}
 }
 
-func transcriptValue(t *testing.T, tr transcript) valueReport {
+func transcriptValue(t *testing.T, tr transcript, more ...transcript) valueReport {
 	t.Helper()
 	a := app{state: t.TempDir()}
 	root := t.TempDir()
@@ -73,6 +77,16 @@ func transcriptValue(t *testing.T, tr transcript) valueReport {
 	path := filepath.Join(root, "p", "session.jsonl")
 	if err := os.WriteFile(path, []byte(tr.text()), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	for i, other := range more {
+		otherPath := filepath.Join(root, "p", fmt.Sprintf("session-%d.jsonl", i))
+		if err := os.WriteFile(otherPath, []byte(other.text()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		old := valueT0.Add(-30 * 24 * time.Hour)
+		if err := os.Chtimes(otherPath, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 	card := filepath.Join(t.TempDir(), "rates.json")
 	if err := writeJSON(card, valueBook); err != nil {
@@ -236,6 +250,73 @@ func TestValueKeepsUnpricedMainWorkUnknown(t *testing.T) {
 	report := transcriptValue(t, tr)
 	if report.PricedSessions != 0 || report.SessionUSD.Mean != nil || len(report.Discards) != 0 || len(report.Rules) != 1 || report.Rules[0].Attention != nil {
 		t.Fatalf("unpriced main work was valued: %+v", report)
+	}
+}
+
+func TestValueReportsOnlySpendInsideTheWindow(t *testing.T) {
+	var resumed transcript
+	resumed.start = valueT0.Add(-8 * 24 * time.Hour)
+	resumed.step("m", write("memo", "x", "y")).step("unknown-model")
+	resumed.start = valueT0
+	resumed.step("m").step("m", write("memo", "y", "x")).human("no, that's wrong").step("m")
+	resumed.start = valueT0.Add(2 * time.Hour)
+	resumed.step("unknown-model")
+	var old, future, staleFile transcript
+	old.start = valueT0.Add(-8 * 24 * time.Hour)
+	old.step("m").human("no, that's wrong")
+	future.start = valueT0.Add(2 * time.Hour)
+	future.step("m").human("no, that's wrong")
+	staleFile.step("m")
+	report := transcriptValue(t, resumed, old, future, staleFile)
+	if report.Sessions != 2 || report.PricedSessions != 2 || report.SessionUSD.N != 2 || report.SessionUSD.Mean == nil || *report.SessionUSD.Mean != 2 {
+		t.Fatalf("window session spend = %+v over %d sessions (%d priced)", report.SessionUSD, report.Sessions, report.PricedSessions)
+	}
+	for _, class := range []string{"undone", "corrected"} {
+		if d := report.Discards[class]; d == nil || d.N != 1 || d.Mean == nil || *d.Mean != 2 {
+			t.Fatalf("window %s spend = %+v, want one discard of $2", class, d)
+		}
+	}
+	if report.DiscardedShare == nil || *report.DiscardedShare != .5 {
+		t.Fatalf("window discarded share = %v, want 0.5", report.DiscardedShare)
+	}
+}
+
+func TestValueIncludesBothWindowBoundaries(t *testing.T) {
+	var tr transcript
+	tr.start = valueT0.Add(time.Hour - 7*24*time.Hour)
+	tr.step("m")
+	tr.start = valueT0.Add(59 * time.Minute)
+	tr.step("m")
+	tr.start = valueT0.Add(time.Hour)
+	tr.step("unknown-model")
+	report := transcriptValue(t, tr)
+	if report.Sessions != 1 || report.PricedSessions != 1 || report.SessionUSD.Mean == nil || *report.SessionUSD.Mean != 2 {
+		t.Fatalf("inclusive window spend = %+v over %d sessions (%d priced)", report.SessionUSD, report.Sessions, report.PricedSessions)
+	}
+}
+
+func TestValueExcludesFutureReversalsFromCurrentDiscards(t *testing.T) {
+	var tr transcript
+	tr.step("m", write("memo", "x", "y"))
+	tr.start = valueT0.Add(2 * time.Hour)
+	tr.step("m", write("memo", "y", "x"))
+	report := transcriptValue(t, tr)
+	if report.Sessions != 1 || report.PricedSessions != 1 || report.SessionUSD.Mean == nil || *report.SessionUSD.Mean != 1 || len(report.Discards) != 0 || report.DiscardedShare == nil || *report.DiscardedShare != 0 {
+		t.Fatalf("future reversal changed current spend: %+v", report)
+	}
+}
+
+func TestValueLeavesWindowCoverageUnknownForMissingTimestamps(t *testing.T) {
+	for _, model := range []string{"m", "unknown-model"} {
+		t.Run(model, func(t *testing.T) {
+			var tr transcript
+			tr.step("m").step(model).human("no, that's wrong")
+			tr.lines[1] = strings.Replace(tr.lines[1], `"timestamp":"2026-12-01T10:01:00Z"`, `"timestamp":null`, 1)
+			report := transcriptValue(t, tr)
+			if report.Sessions != 1 || report.PricedSessions != 0 || report.SessionUSD.Mean != nil || len(report.Discards) != 0 || report.DiscardedShare != nil {
+				t.Fatalf("unassignable message cost was treated as known: %+v", report)
+			}
+		})
 	}
 }
 
@@ -624,6 +705,110 @@ func TestValueJudgingKeepsIncompleteAttemptCostsUnknown(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestValueChargesBindingToItsOwnerAcrossNoteStates(t *testing.T) {
+	for _, state := range []string{"delivered", "withheld", "expired", "merged"} {
+		t.Run(state, func(t *testing.T) {
+			a := valueFixture(t, 1.0)
+			if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
+				t.Fatal(err)
+			}
+			var before valueReport
+			if err := readJSON(filepath.Join(a.state, "value.json"), &before); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range before.Rules {
+				if r.Agent == "good" && (r.Call != "keep" || a.policy()["good/prompt"].Wake != 1) {
+					t.Fatalf("owner rule before binding = %+v", r)
+				}
+			}
+			at := float64(valueT0.Unix())
+			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+				map[string]any{"event": "started", "job": "owner", "agent": "good", "stimulus": "prompt", "at": at, "group": "batch", "transcript": filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "used0.jsonl")},
+				map[string]any{"event": "finished", "job": "owner", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+				map[string]any{"event": "started", "job": "sibling", "agent": "bad", "stimulus": "prompt", "at": at, "group": "batch"},
+				map[string]any{"event": "finished", "job": "sibling", "note": "sibling note", "priced_calls": []map[string]any{{"usd": 1}}},
+				map[string]any{"event": "utility_attempt_started", "job": "owner", "phase": "binding", "attempt_id": "failed"},
+				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "failed", "exit": 7, "priced_calls": []map[string]any{{"usd": 40}}},
+				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "failed", "exit": 7, "priced_calls": []map[string]any{{"usd": 40}}},
+				map[string]any{"event": "bind-failed", "group": "batch"},
+				map[string]any{"event": "utility_attempt_started", "job": "owner", "phase": "binding", "attempt_id": "retry"},
+				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": 60}}},
+				map[string]any{"event": "utility_attempt_started", "job": "owner", "phase": "binding", "attempt_id": "retry"},
+				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": 60}}},
+				map[string]any{"event": state, "job": "owner", "at": at + 30, "withhold_p": .5, "into": "sibling"})
+			if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
+				t.Fatal(err)
+			}
+			var report valueReport
+			if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Rules) != 2 || len(report.Unknown) != 0 {
+				t.Fatalf("binding report = %+v", report)
+			}
+			for _, r := range report.Rules {
+				research := 1.0
+				if r.Agent == "good" {
+					research = .001 + 100.0/21
+				}
+				if r.Research == nil || math.Abs(*r.Research-research) > 1e-12 || r.Attention == nil || r.Judging == nil || math.Abs(*r.Judging-.001) > 1e-12 || r.Utility == nil || r.BreakEven == nil || report.NoteValue.Mean == nil {
+					t.Fatalf("binding attribution for %s = %+v, want research %v", r.Agent, r, research)
+				}
+				utility := r.PNote[1]*(r.PUsed[1]*(*report.NoteValue.Mean)-*r.Attention-*r.Judging) - research
+				breakEven := (research/r.PNote[1] + *r.Attention + *r.Judging) / r.PUsed[1]
+				if math.Abs(r.Utility[1]-utility) > 1e-12 || math.Abs(*r.BreakEven-breakEven) > 1e-12 || r.Call != "retire" || a.policy()[r.Agent+"/prompt"].Wake != wakeFloor {
+					t.Fatalf("binding selection for %s = %+v, want utility %v and break-even %v", r.Agent, r, utility, breakEven)
+				}
+			}
+		})
+	}
+}
+
+func TestValueKeepsIncompleteBindingCostsUnknownForOnlyTheirOwner(t *testing.T) {
+	for _, state := range []string{"delivered", "withheld", "expired", "merged"} {
+		for _, tc := range []struct {
+			name, event string
+			calls       []map[string]any
+		}{
+			{"partially priced retry", "utility_attempt_finished", []map[string]any{{"usd": .02}, {"usd": nil}}},
+			{"missing retry bill", "utility_attempt_finished", nil},
+			{"unfinished retry", "utility_attempt_started", nil},
+		} {
+			t.Run(state+"/"+tc.name, func(t *testing.T) {
+				a := valueFixture(t, 1.0)
+				at := float64(valueT0.Unix())
+				checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+					map[string]any{"event": "started", "job": "owner", "agent": "good", "stimulus": "prompt", "at": at, "group": "batch", "transcript": filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "used0.jsonl")},
+					map[string]any{"event": "finished", "job": "owner", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+					map[string]any{"event": "started", "job": "sibling", "agent": "bad", "stimulus": "prompt", "at": at, "group": "batch"},
+					map[string]any{"event": "finished", "job": "sibling", "priced_calls": []map[string]any{{"usd": 1}}},
+					map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "priced", "priced_calls": []map[string]any{{"usd": .01}}},
+					map[string]any{"event": "utility_attempt_started", "job": "owner", "phase": "binding", "attempt_id": "unknown"},
+					map[string]any{"event": tc.event, "job": "owner", "phase": "binding", "attempt_id": "unknown", "priced_calls": tc.calls},
+					map[string]any{"event": state, "job": "owner", "at": at + 30, "withhold_p": .5, "into": "sibling"})
+				if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
+					t.Fatal(err)
+				}
+				var report valueReport
+				if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+					t.Fatal(err)
+				}
+				if len(report.Rules) != 2 || !slices_contains(report.Unknown, "research cost") {
+					t.Fatalf("binding report = %+v", report)
+				}
+				for _, r := range report.Rules {
+					if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || a.policy()["good/prompt"].Wake != 1) {
+						t.Fatalf("incomplete binding cost was valued: %+v", r)
+					}
+					if r.Agent == "bad" && (r.Research == nil || *r.Research != 1 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
+						t.Fatalf("unrelated priced sibling was disabled: %+v", r)
+					}
+				}
+			})
+		}
 	}
 }
 

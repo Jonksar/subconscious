@@ -161,7 +161,8 @@ break-even       = (research / P(note) + attention + judging) / P(used | note)
 | Term | Source |
 |---|---|
 | `P(note)`, `P(used \| note)` | Ledger counts per rule, as Beta posteriors shrunk toward the population rate (4 pseudo-observations), with 90% intervals |
-| research, judging | Priced calls in the ledger. A rule with no priced research run has no utility |
+| research | Research calls plus every recorded binding attempt attributed to the waking job, per wake. All research runs and recorded binding attempts must be finished and priced |
+| judging | Priced judging calls in the ledger, per observed note |
 | attention | The note's tokens: one cache write, then one cache read on every later main-agent step of that session, at that step's model rate |
 | `G`, the worth of a used note | One population-wide number: dollars of discarded work in the 30 minutes after a *missed* note (expired, late or unseen) minus the same after a *used* note |
 
@@ -171,6 +172,11 @@ write exactly reverses an earlier write to the same target (`undone`). Each main
 priced once from its own usage with the card in `SUBCONSCIOUS_PRICE_CARD`. A message with an unknown
 model or a non-standard tier, region or speed has no price, and anything it touches is reported as
 unknown, never zero.
+
+Binding cost stays with the job recorded by the binder, including failed and retried attempts,
+whether its note is delivered, withheld, expired or merged. Each attempt is charged once; batch
+siblings do not share or repeat that charge. The `research` term includes this cost outside the
+note-probability term, so a note's delivery outcome cannot erase its binding spend.
 
 Each rule gets a call. `retire`: at least 20 wakes and utility is below zero even at the optimistic
 end of every interval. `keep`: utility is above zero at the pessimistic end. `explore`: everything

@@ -53,9 +53,7 @@ type step struct {
 type change struct{ target, old, new string }
 
 type discard struct {
-	Class    string  `json:"class"`
-	Steps    int     `json:"steps"`
-	USD      float64 `json:"usd"`
+	Class    string `json:"class"`
 	from, to int
 }
 
@@ -135,7 +133,7 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 	pending := map[string]*pendingChange{}
 	turn := 0 // first step of the current human turn
 	add := func(class string, from, to int) {
-		s.discards = append(s.discards, discard{Class: class, Steps: to - from + 1, from: from, to: to})
+		s.discards = append(s.discards, discard{Class: class, from: from, to: to})
 	}
 
 	for {
@@ -220,9 +218,6 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 		if err != nil {
 			return s, err
 		}
-	}
-	for i, d := range s.discards {
-		s.discards[i].USD, _ = s.cost(d.from, d.to+1, nil)
 	}
 	return s, nil
 }
@@ -397,11 +392,8 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	sessions, byClass := map[string]session{}, map[string][]float64{}
 	var sessionUSD []float64
 	spend, discarded := 0.0, 0.0
+	start := now.Add(-time.Duration(days) * 24 * time.Hour)
 	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err != nil || now.Sub(info.ModTime()) > time.Duration(days)*24*time.Hour {
-			continue
-		}
 		file, err := os.Open(path)
 		if err != nil {
 			continue
@@ -412,22 +404,56 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			continue
 		}
 		sessions[path] = s
+		window, fullyTimed := session{}, true
+		positions := make([]int, len(s.steps))
+		for i, st := range s.steps {
+			positions[i] = -1
+			if st.at.IsZero() {
+				fullyTimed = false
+				continue
+			}
+			if st.at.Before(start) || st.at.After(now) {
+				continue
+			}
+			positions[i] = len(window.steps)
+			window.steps = append(window.steps, st)
+		}
+		if len(window.steps) == 0 {
+			continue
+		}
+		report.Sessions++
 		for _, d := range s.discards {
-			if !math.IsNaN(d.USD) {
-				byClass[d.Class] = append(byClass[d.Class], d.USD)
+			if end := s.steps[d.to].at; end.IsZero() || end.Before(start) || end.After(now) {
+				continue
+			}
+			from, to := -1, 0
+			for _, i := range positions[d.from : d.to+1] {
+				if i >= 0 {
+					if from < 0 {
+						from = i
+					}
+					to = i + 1
+				}
+			}
+			if from < 0 {
+				continue
+			}
+			window.discards = append(window.discards, discard{Class: d.Class, from: from, to: to - 1})
+			if usd, ok := window.cost(from, to, nil); fullyTimed && ok {
+				byClass[d.Class] = append(byClass[d.Class], usd)
 			}
 		}
-		if total, ok := s.cost(0, len(s.steps), nil); ok {
+		if total, ok := window.cost(0, len(window.steps), nil); fullyTimed && ok {
 			sessionUSD = append(sessionUSD, total)
 			spend += total
 			seen := map[int]bool{}
-			for _, d := range s.discards {
-				usd, _ := s.cost(d.from, d.to+1, seen)
+			for _, d := range window.discards {
+				usd, _ := window.cost(d.from, d.to+1, seen)
 				discarded += usd
 			}
 		}
 	}
-	report.Sessions, report.PricedSessions, report.SessionUSD = len(sessions), len(sessionUSD), meanOf(sessionUSD)
+	report.PricedSessions, report.SessionUSD = len(sessionUSD), meanOf(sessionUSD)
 	for class, usd := range byClass {
 		e := meanOf(usd)
 		report.Discards[class] = &e
@@ -437,7 +463,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		report.DiscardedShare = &share
 	}
 	// 2. Join the ledger's notes to what followed them.
-	type judgeAttempt struct {
+	type costAttempt struct {
 		calls    []pricedCall
 		finished bool
 	}
@@ -452,7 +478,8 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		held       float64 // probability with which this note could have been withheld
 		withheld   bool
 		followed   *bool // did the agent end up doing what the note said
-		judging    map[string]judgeAttempt
+		judging    map[string]costAttempt
+		binding    map[string]costAttempt
 	}
 	jobs, rules := map[string]*job{}, map[string]*ruleValue{}
 	since := float64(now.Add(-time.Duration(days) * 24 * time.Hour).Unix())
@@ -486,18 +513,22 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			j.followed = &followed
 		case row.Event == "expired":
 			j.at, j.fate = row.At, "missed"
-		case (row.Event == "utility_attempt_started" || row.Event == "utility_attempt_finished") && row.Phase == "judge":
-			if j.judging == nil {
-				j.judging = map[string]judgeAttempt{}
+		case (row.Event == "utility_attempt_started" || row.Event == "utility_attempt_finished") && (row.Phase == "judge" || row.Phase == "binding"):
+			attempts := &j.judging
+			if row.Phase == "binding" {
+				attempts = &j.binding
+			}
+			if *attempts == nil {
+				*attempts = map[string]costAttempt{}
 			}
 			id := row.Attempt
 			if id == "" {
 				id = fmt.Sprintf("legacy:%d", index)
 			}
-			attempt := j.judging[id]
+			attempt := (*attempts)[id]
 			if !attempt.finished {
 				attempt.calls, attempt.finished = row.Calls, row.Event == "utility_attempt_finished"
-				j.judging[id] = attempt
+				(*attempts)[id] = attempt
 			}
 		case row.Event == "reviewed" && row.Verdict != "unclear":
 			j.rule.Judged++
@@ -521,7 +552,15 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		if j.research == nil {
 			j.rule.researchUnknown = true
 		} else {
-			j.rule.research = append(j.rule.research, *j.research)
+			total := *j.research
+			for _, attempt := range j.binding {
+				usd, known := known(attempt.calls)
+				if !attempt.finished || !known {
+					j.rule.researchUnknown = true
+				}
+				total += usd
+			}
+			j.rule.research = append(j.rule.research, total)
 		}
 		if (j.delivered || j.withheld) && len(j.judging) > 0 {
 			total := 0.0
@@ -645,7 +684,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	}
 	slices.SortFunc(report.Rules, func(x, y *ruleValue) int { return strings.Compare(x.Agent+x.Stimulus, y.Agent+y.Stimulus) })
 	if slices.ContainsFunc(report.Rules, func(r *ruleValue) bool { return r.Research == nil }) {
-		report.Unknown = append(report.Unknown, "research cost: rules need complete priced research runs")
+		report.Unknown = append(report.Unknown, "research cost: rules need complete priced research runs and binding attempts")
 	}
 	if slices.ContainsFunc(report.Rules, func(r *ruleValue) bool { return r.Attention == nil }) {
 		report.Unknown = append(report.Unknown, "attention cost: rules need complete priced delivery observations")
