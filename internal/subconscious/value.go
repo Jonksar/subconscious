@@ -599,8 +599,8 @@ func (a app) valueCLI(args []string, out io.Writer) error {
 }
 
 const (
-	withholdMax  = 0.1 // largest share of a rule's finished notes held back
-	withholdHalf = 5.0 // once a rule has held back 9x this many, the share starts to fall
+	withholdMax  = 0.5 // share of a rule's finished notes held back while nothing is known: an even split learns fastest
+	withholdHalf = 5.0 // the share falls below the ceiling once a rule has held back this many
 )
 
 // withholdRate is the probability that a finished note of this rule is held

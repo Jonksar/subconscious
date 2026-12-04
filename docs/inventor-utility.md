@@ -184,10 +184,12 @@ notes sit in priced sessions, `G` becomes discarded work after withheld notes mi
 ones, per delivered note, weighted by the logged probabilities.
 
 Withholding costs the value of the note, so it follows the need for learning. The share for a rule
-is `SUBCONSCIOUS_WITHHOLD` (default 0.1, `0` turns it off) times that rule's need: 1 while zero sits
+is `SUBCONSCIOUS_WITHHOLD` (default 0.5, `0` turns it off) times that rule's need: 1 while zero sits
 in the middle of its utility interval or nothing is known, falling to 0 as the interval moves off
-zero and the keep-or-retire call is made. The share also falls once a rule has about 45 withheld
-notes. The draw depends only on the job ID, and the hook reads two small files, never the ledger.
+zero and the keep-or-retire call is made. An even split is the fastest way to the first 20 withheld
+and 20 delivered notes, so a rule starts there. The share is also capped at `5 / (withheld + 5)`:
+half for a rule's first five withheld notes, a fifth after 20, a tenth after 45. The draw depends
+only on the job ID, and the hook reads two small files, never the ledger.
 
 Limits. `G` rests on rare discarded work, so its interval is wide. The used verdict comes from the
 judge model. The markers are a lower bound on discarded work.
