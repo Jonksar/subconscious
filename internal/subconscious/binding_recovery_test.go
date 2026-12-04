@@ -113,6 +113,77 @@ func TestBindingRecoveryAndMeteringCLI(t *testing.T) {
 			}
 		})
 	}
+	t.Run("recovery preserves run retention", func(t *testing.T) {
+		workerEnv(t)
+		t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "cat >/dev/null\nexit 7"))
+		state := t.TempDir()
+		checkinRows(t, filepath.Join(state, "ledger.jsonl"),
+			map[string]any{"event": "merged", "job": "folded", "into": "kept"},
+			map[string]any{"event": "bound", "group": "pending"},
+			map[string]any{"event": "delivered", "job": "old-note"},
+			map[string]any{"event": "bound", "group": "old-group"},
+			map[string]any{"event": "expired", "job": "pruned-note"},
+			map[string]any{"event": "bind-failed", "group": "pruned-group"},
+		)
+		path := filepath.Join(state, "groups", "old-session", "pending.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"done":true,"notes":[{"job":"kept"},{"job":"folded"}],"result":{"keep":[{"id":"kept","conflict":""}],"merged":[{"id":"folded","into":"kept"}]}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-4 * 24 * time.Hour).Truncate(time.Second)
+		for _, id := range []string{"folded", "pending", "old-note", "old-group"} {
+			dir := filepath.Join(state, "runs", id)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "codex.log"), []byte("old research payload"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			marker := ""
+			if id == "folded" {
+				marker = ".note-terminal"
+			} else if id == "pending" {
+				marker = ".bound-terminal"
+			}
+			if marker != "" {
+				if err := os.WriteFile(filepath.Join(dir, marker), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chtimes(dir, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run(t, state, "recover-notes", state)
+		run(t, state, "recover-notes", state)
+		for _, id := range []string{"pruned-note", "pruned-group"} {
+			if _, err := os.Stat(filepath.Join(state, "runs", id)); !os.IsNotExist(err) {
+				t.Fatalf("recreated pruned run %s: %v", id, err)
+			}
+		}
+		for _, id := range []string{"folded", "pending", "old-note", "old-group"} {
+			info, err := os.Stat(filepath.Join(state, "runs", id))
+			if err != nil || !info.ModTime().Equal(old) {
+				t.Fatalf("recovery refreshed old run %s: %v, %v", id, info, err)
+			}
+		}
+		runDir := filepath.Join(state, "runs", "cleanup")
+		if err := os.MkdirAll(runDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSON(filepath.Join(runDir, "job.json"), job{ID: "cleanup", Agent: "research", Session: "current"}); err != nil {
+			t.Fatal(err)
+		}
+		run(t, state, "worker", runDir)
+		run(t, state, "recover-notes", state)
+		for _, id := range []string{"folded", "pending", "old-note", "old-group"} {
+			if _, err := os.Stat(filepath.Join(state, "runs", id)); !os.IsNotExist(err) {
+				t.Fatalf("old run %s survived pruning: %v", id, err)
+			}
+		}
+	})
 	for _, mode := range []string{"success", "invalid", "failure", "released", "replaced"} {
 		t.Run("metering/"+mode, func(t *testing.T) {
 			workerEnv(t)

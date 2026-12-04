@@ -163,7 +163,7 @@ func (a app) ledgerBatch(records []map[string]any) error {
 }
 
 func (a app) saveReceipt(id, name string) {
-	if id != "" && id == safeSession(id) {
+	if id != "" && id == safeSession(id) && !a.hasReceipt(id, name) {
 		path := filepath.Join(a.state, "runs", id, name)
 		if os.MkdirAll(filepath.Dir(path), 0700) == nil {
 			_ = writeFileAtomic(path, nil, keepTempPermissions)

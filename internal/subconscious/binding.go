@@ -469,7 +469,7 @@ func (a app) pruneBindings() {
 	}
 }
 
-func (a app) recoverBindings() error {
+func (a app) recoverBindings(terminal, bound map[string]bool) error {
 	root := filepath.Join(a.state, "groups")
 	sessions, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -495,7 +495,17 @@ func (a app) recoverBindings() error {
 			if err != nil {
 				return err
 			}
-			if state.Done {
+			if state.Done && !state.Recorded {
+				if state.Result != nil {
+					for _, merge := range state.Result.Merged {
+						if terminal[merge.ID] {
+							a.saveReceipt(merge.ID, ".note-terminal")
+						}
+					}
+				}
+				if bound[group] {
+					a.saveReceipt(group, ".bound-terminal")
+				}
 				if err := a.finishBinding(session.Name(), group, &state); err != nil {
 					return err
 				}
