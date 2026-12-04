@@ -70,8 +70,8 @@ Four sub-minds are built in: `existing-work`, `premise`, `known-failure` and `ex
 file of your own, only files run; `subconscious agents init` writes the four built-ins as files so you keep
 them.
 
-Woken sub-minds get [shared context](docs/how-it-works.md#notes-and-awareness) to avoid repeating notes
-and research.
+Woken sub-minds get [shared context](docs/how-it-works.md#notes-awareness-and-binding) to avoid repeating notes
+and research, and notes woken together can arrive as one message.
 
 ## Install
 

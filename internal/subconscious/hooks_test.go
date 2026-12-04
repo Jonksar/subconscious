@@ -234,7 +234,7 @@ printf '{"repeats":false,"useful":true,"kind":"premise","claim":"%s","action":"c
 		}
 	}
 	text := hookToolText(t, hookRun(t, h.a, []string{"hook", "tool"}, event))
-	for _, want := range []string{"Subconscious note (history)", "History fact.", "Subconscious note (upstream)", "Upstream fact."} {
+	for _, want := range []string{"Subconscious notes (history, upstream)", "(history, premise) History fact.", "(upstream, premise) Upstream fact."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("batched delivery lacks %q: %s", want, text)
 		}

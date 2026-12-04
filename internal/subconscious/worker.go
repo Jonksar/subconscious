@@ -26,6 +26,7 @@ const answerSchema = `{"type":"object","additionalProperties":false,"required":[
 
 type job struct {
 	Version        *agentVersion `json:"agent_version,omitempty"`
+	Group          string        `json:"group,omitempty"`
 	When           string        `json:"when,omitempty"`
 	Stimulus       string        `json:"stimulus,omitempty"`
 	Word           string        `json:"word,omitempty"`
@@ -305,7 +306,48 @@ func decodeAnswer(text string) parsedAnswer {
 		Note: renderNote(claim, action), Sources: sources, valid: true}
 }
 
-func runCodex(runDir, task, schema string, allowSearch bool, cwd string) ([]byte, error) {
+type codexOptions struct {
+	timeout time.Duration
+	noTools bool
+}
+
+var safeMCPName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+func withoutCodexTools(ctx context.Context, command []string, cwd string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, command[0], "mcp", "list", "--json")
+	cmd.Dir = cwd
+	cmd.Env = append(os.Environ(), childEnv+"=1")
+	cmd.WaitDelay = 100 * time.Millisecond
+	data, err := cmd.Output()
+	if err != nil {
+		return nil, errors.New("cannot enumerate Codex MCP servers")
+	}
+	var servers []struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(data, &servers) != nil || servers == nil {
+		return nil, errors.New("invalid Codex MCP server list")
+	}
+	// CLI override paths split on dots and do not support quoted key segments.
+	for _, server := range servers {
+		if !safeMCPName.MatchString(server.Name) {
+			return nil, errors.New("unsupported Codex MCP server name")
+		}
+		command = append(command[:len(command)-1], "-c", "mcp_servers."+server.Name+".enabled=false", "-")
+	}
+	for _, override := range []string{
+		"features.apps=false", "agents.enabled=false", "features.multi_agent=false", "features.goals=false",
+		"features.sleep_tool=false", "features.view_image=false", "features.browser_use=false",
+		"features.browser_use_external=false", "features.in_app_browser=false", "features.computer_use=false",
+		"features.image_generation=false", "features.code_mode=false", "features.skill_search=false",
+		"features.request_permissions_tool=false", "tools.update_plan=false", "tools.experimental_request_user_input=false",
+	} {
+		command = append(command[:len(command)-1], "-c", override, "-")
+	}
+	return command, nil
+}
+
+func runCodex(runDir, task, schema string, allowSearch bool, cwd string, options ...codexOptions) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Join(runDir, "cwd"), 0o755); err != nil {
 		return nil, err
 	}
@@ -320,9 +362,23 @@ func runCodex(runDir, task, schema string, allowSearch bool, cwd string) ([]byte
 		return nil, err
 	}
 	defer log.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), researchTimeout())
+	limit := researchTimeout()
+	var option codexOptions
+	if len(options) > 0 {
+		option = options[0]
+		if option.timeout != 0 {
+			limit = option.timeout
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	command := codexCommand(runDir, allowSearch, cwd)
+	if option.noTools {
+		command, err = withoutCodexTools(ctx, command, filepath.Join(runDir, "cwd"))
+		if err != nil {
+			return nil, err
+		}
+	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), childEnv+"=1")
@@ -463,7 +519,6 @@ func (a app) runWorker(runDir string) error {
 	if err != nil {
 		return err
 	}
-	defer stateLock.Close()
 	if result.Useful {
 		if err := a.saveNote(j, result); err != nil {
 			result.Useful = false
@@ -488,10 +543,15 @@ func (a app) runWorker(runDir string) error {
 		err = a.ledger(row)
 	}
 	if j.Session != "" && validAgent.MatchString(j.Agent) {
-		a.releaseSlot(agentLock(j.Session, j.Agent))
+		a.releaseAgentSlot(j)
 	}
+	bind, bindErr := a.prepareBinding(j)
 	a.pruneRuns()
-	return err
+	stateLock.Close()
+	if bind != nil {
+		bindErr = errors.Join(bindErr, a.runBinding(j, runDir, bind))
+	}
+	return errors.Join(err, bindErr)
 }
 
 const triggerAnswerSchema = `{"type":"object","additionalProperties":false,"required":["woke","repeats","useful","kind","claim","action","sources"],"properties":{"woke":{"type":"boolean"},` + answerProperties + `}}`

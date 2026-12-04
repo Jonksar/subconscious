@@ -117,7 +117,7 @@ func (a app) runFollowup(runDir string) error {
 		return err
 	}
 	defer reviewLock.Close()
-	start, note, done, err := a.reviewInput(work.Job)
+	start, note, message, done, err := a.reviewInput(work.Job)
 	if err != nil || done || note == "" {
 		return err
 	}
@@ -127,7 +127,7 @@ func (a app) runFollowup(runDir string) error {
 	}
 	answer := verdict{Verdict: "unclear", Reason: "The transcript after delivery is unavailable."}
 	if excerptErr == nil {
-		answer, err = a.judgeNote(start, note, excerpt)
+		answer, err = a.judgeNote(start, note, message, excerpt)
 		if err != nil {
 			if work.Tries == 0 {
 				return a.retryFollowup(work)

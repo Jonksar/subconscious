@@ -414,3 +414,55 @@ func TestAnswerSchemasShareRequiredFields(t *testing.T) {
 		}
 	}
 }
+
+func TestToolFreeCodexEnumeratesServersAndPreservesProvider(t *testing.T) {
+	workerEnv(t)
+	dir := t.TempDir()
+	t.Setenv("TOOL_FREE_CAPTURE", dir)
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `if [ "$1" = mcp ]; then
+  printf '%s' "$PWD" > "$TOOL_FREE_CAPTURE/cwd"
+  printf '%s' '[{"name":"local-tools","transport":{"secret":"unlogged"}},{"name":"other_server"}]'
+  exit
+fi
+printf '%s\n' "$@" > "$TOOL_FREE_CAPTURE/args"
+while [ "$1" != -o ]; do shift; done
+cat >/dev/null
+printf '%s' '{}' > "$2"`))
+	runDir := filepath.Join(dir, "run")
+	if _, err := runCodex(runDir, "Judge the supplied notes.", `{}`, false, "/ignored", codexOptions{timeout: time.Second, noTools: true}); err != nil {
+		t.Fatal(err)
+	}
+	wantCwd, err := filepath.EvalSymlinks(filepath.Join(runDir, "cwd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cwd := workerRead(t, filepath.Join(dir, "cwd")); cwd != wantCwd {
+		t.Fatalf("MCP enumeration cwd = %q, want %q", cwd, wantCwd)
+	}
+	args := workerRead(t, filepath.Join(dir, "args"))
+	for _, flag := range []string{"mcp_servers.local-tools.enabled=false", "mcp_servers.other_server.enabled=false", "features.apps=false", "agents.enabled=false", "features.multi_agent=false", "features.goals=false", "features.sleep_tool=false", "features.view_image=false", "features.browser_use=false", "features.computer_use=false", "features.image_generation=false", "tools.update_plan=false", "tools.experimental_request_user_input=false"} {
+		if !strings.Contains(args, flag+"\n") {
+			t.Errorf("missing tool restriction %q", flag)
+		}
+	}
+	if strings.Contains(args, "--ignore-user-config") || strings.Contains(args, "model_provider=") || strings.Contains(args, "unlogged") {
+		t.Fatalf("tool isolation changed provider or exposed server config: %s", args)
+	}
+}
+
+func TestToolFreeCodexFailsClosedOnEnumerationFailure(t *testing.T) {
+	for _, response := range []string{"exit 7", "printf 'not json'", "printf 'null'", `printf '%s' '[{}]'`, `printf '%s' '[{"name":"server.name"}]'`, `printf '%s' '[{"name":"bad\\\"name"}]'`} {
+		t.Run(response, func(t *testing.T) {
+			workerEnv(t)
+			dir := t.TempDir()
+			t.Setenv("TOOL_FREE_CAPTURE", dir)
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "if [ \"$1\" = mcp ]; then\n"+response+"\nexit\nfi\ntouch \"$TOOL_FREE_CAPTURE/model-called\""))
+			if _, err := runCodex(filepath.Join(dir, "run"), "Judge.", `{}`, false, "", codexOptions{noTools: true}); err == nil {
+				t.Fatal("enumeration failure reached model")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "model-called")); !os.IsNotExist(err) {
+				t.Fatalf("model called after enumeration failed: %v", err)
+			}
+		})
+	}
+}

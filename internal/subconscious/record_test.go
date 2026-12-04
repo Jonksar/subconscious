@@ -31,10 +31,10 @@ func TestRecordJoinsOutcomesAndKeepsHistoricalAgents(t *testing.T) {
 	)
 	out := hookRun(t, a, []string{"record", "history"}, nil)
 	want := "history, probation 0/20\ninterval 50 steps (starting 50)\n" +
-		"wakes 2, declines 1, notes 1, delivered 1, used 0, ignored 1, unclear 0\n" +
-		"stimulus prompt: wakes 1, declines 0, notes 1, delivered 1, used 0, ignored 1, unclear 0\n" +
-		"stimulus word: wakes 1, declines 1, notes 0, delivered 0, used 0, ignored 0, unclear 0\n" +
-		"stimulus turns: wakes 0, declines 0, notes 0, delivered 0, used 0, ignored 0, unclear 0\n" +
+		"wakes 2, declines 1, notes 1, delivered 1, merged 0, used 0, ignored 1, unclear 0\n" +
+		"stimulus prompt: wakes 1, declines 0, notes 1, delivered 1, merged 0, used 0, ignored 1, unclear 0\n" +
+		"stimulus word: wakes 1, declines 1, notes 0, delivered 0, merged 0, used 0, ignored 0, unclear 0\n" +
+		"stimulus turns: wakes 0, declines 0, notes 0, delivered 0, merged 0, used 0, ignored 0, unclear 0\n" +
 		"ignored causes: already-known 1\n" +
 		"word \"check\": wakes 2, notes 1\n" +
 		"recent verdicts:\nignored/already-known: Already checked. No change.\n"
@@ -42,14 +42,14 @@ func TestRecordJoinsOutcomesAndKeepsHistoricalAgents(t *testing.T) {
 		t.Fatalf("record = %q, want %q", out, want)
 	}
 	out = hookRun(t, a, []string{"record"}, nil)
-	want = "active: wakes 0, declines 0, notes 0, delivered 0, used 0, ignored 0, unclear 0, interval 50 steps, probation 0/20\n" +
-		"history: wakes 2, declines 1, notes 1, delivered 1, used 0, ignored 1, unclear 0, interval 50 steps, probation 0/20\n"
+	want = "active: wakes 0, declines 0, notes 0, delivered 0, merged 0, used 0, ignored 0, unclear 0, interval 50 steps, probation 0/20\n" +
+		"history: wakes 2, declines 1, notes 1, delivered 1, merged 0, used 0, ignored 1, unclear 0, interval 50 steps, probation 0/20\n"
 	if out != want {
 		t.Fatalf("record summary = %q, want %q", out, want)
 	}
 	writeAgentFile(t, agents, "research.md", "Research new findings.")
 	out = hookRun(t, a, []string{"record"}, nil)
-	want += "research: wakes 1, declines 0, notes 1, delivered 0, used 0, ignored 0, unclear 0, interval 50 steps, probation 1/20\n"
+	want += "research: wakes 1, declines 0, notes 1, delivered 0, merged 0, used 0, ignored 0, unclear 0, interval 50 steps, probation 1/20\n"
 	if out != want {
 		t.Fatalf("record summary with configured research = %q, want %q", out, want)
 	}

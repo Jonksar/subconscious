@@ -23,7 +23,7 @@ func TestSharedAwarenessSelectsCurrentNotesNewestFirst(t *testing.T) {
 	rows = append(rows, awarenessRows("foreign", "other", "/project", "Other session.", now)...)
 	rows = append(rows, awarenessRows("stale", "session", "/project", "Stale fact.", now-noteTTL.Seconds()-1)...)
 	rows = append(rows, ledgerRow{Event: "delivered", Job: "stale", At: now - noteTTL.Seconds() - 1})
-	for _, event := range []string{"expired"} {
+	for _, event := range []string{"expired", "merged"} {
 		rows = append(rows, awarenessRows(event, "session", "/project", event+" fact.", now)...)
 		rows = append(rows, ledgerRow{Event: event, Job: event, At: now})
 	}
@@ -41,7 +41,7 @@ func TestSharedAwarenessSelectsCurrentNotesNewestFirst(t *testing.T) {
 			t.Errorf("awareness missing %q in %q", want, got)
 		}
 	}
-	for _, unwanted := range []string{"Other session.", "Stale fact.", "expired fact.", "Silent fact.", "How notes have been received"} {
+	for _, unwanted := range []string{"Other session.", "Stale fact.", "expired fact.", "merged fact.", "Silent fact.", "How notes have been received"} {
 		if strings.Contains(got, unwanted) {
 			t.Errorf("awareness includes %q in %q", unwanted, got)
 		}

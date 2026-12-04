@@ -34,7 +34,7 @@ Codex input totals include cache reads. Billing subtracts them from total input 
 the uncached rate. Claude reports disjoint categories. Reasoning tokens already included in output are
 charged once. Use a price card only when the reported categories support its rates.
 
-Research, manual research, follow-up, manual review and tuning all record attempts. Failed or
+Research, manual research, binding, follow-up, manual review and tuning all record attempts. Failed or
 declined runs are priced when model, usage and rates can be established. Old ledger rows, unfinished
 calls, Codex logs that identify only the requested model, and unpriced calls remain unknown in dollars. A dry
 run of `tune` records inference spend without applying the prompt.
@@ -90,9 +90,9 @@ the original evidence.
 
 For `paired`, enter metered main-agent and incumbent totals through acceptance for both arms. Use
 the same task, incumbent population, acceptance test and observation horizon. The candidate's own
-research and judging spend is linked from `jobs`, so leave it out of the entered totals. Main-agent
-note reading and verification already count in the metered candidate arm. If either arm's totals
-include incumbent research and judging from this ledger, list those fully accounted jobs under
+research, binding and judging spend is linked from `jobs`, so leave it out of the entered totals.
+Main-agent note reading and verification already count in the metered candidate arm. If either arm's totals
+include incumbent research, binding and judging from this ledger, list those fully accounted jobs under
 `included_incumbent_jobs`. Use the same session and wait for their judging to settle. The report
 shows their token spend but applies it to the paired comparison only once.
 
@@ -118,7 +118,7 @@ for each unique decision:
         OR estimated difference = avoided research + avoided rework - extra verification - extra harm
     else:
         leave the difference unknown
-    charge linked research and judging from the ledger once
+    charge linked research, binding and judging from the ledger once
 
 for each version:
     sum eligible decision differences

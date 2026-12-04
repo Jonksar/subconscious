@@ -8,9 +8,10 @@ and where it cannot.
 ## The model in one paragraph
 
 A mind is many unconscious sub-minds, each with one job. Consciousness produces nothing itself; it is the
-place where sub-minds put content that other sub-minds tuned in to it can receive. A sub-mind decides on its own that something
-deserves notice and projects it, with more or less force. The system as a whole then takes it up or lets it
-pass. That response is the teaching signal. Content that is taken up gets presented again, along with things
+place where sub-minds put content that other sub-minds tuned in to it can receive. A sub-mind decides on
+its own that something deserves notice and projects it, with more or less force. Content from different
+sub-minds is bound together before it reaches consciousness. The system as a whole then takes it up or
+lets it pass. That response is the teaching signal. Content that is taken up gets presented again, along with things
 like it. Content that is passed over stops being presented. The same content can matter in one situation and
 not in another, and sub-minds learn that difference from what was taken up where. Results are evaluated, and
 the evaluation strengthens or weakens whatever produced them. Repeated often enough, a deliberate response
@@ -33,7 +34,8 @@ flowchart TB
     AW["<b>Awareness</b><br/>note is in context"] -->|"taken up"| AT["<b>Attention</b><br/>agent acts on it"]
   end
 
-  N --> AW
+  N --> B["Bind notes from the same wake"]
+  B --> AW
   AT -->|"used"| F["<b>Follow-up</b><br/>the sub-mind reads what the agent did next"]
   AW -.->|"passed over: ignored"| F
   F --> R["<b>Record</b> of verdicts per sub-mind"]
@@ -51,8 +53,9 @@ flowchart TB
 | Words | A signal strong enough to capture attention unasked | Literal terms that wake one sub-mind, matched without a model call |
 | Trigger | A sub-mind takes only what is relevant to its job | One sentence saying when this research is worth doing; the sub-mind reads it first and declines if it does not fit |
 | Note | Content projected into consciousness | The finding a sub-mind sends |
-| Tuned in | Only sub-minds receiving what is in consciousness can learn from it | Each research task receives a snapshot of [shared context](how-it-works.md#notes-and-awareness) |
-| Lingua franca | Sub-minds exchange information in a form they all understand | A [structured note](how-it-works.md#notes-and-awareness) |
+| Tuned in | Only sub-minds receiving what is in consciousness can learn from it | Each research task receives a snapshot of [shared context](how-it-works.md#notes-awareness-and-binding) |
+| Binding moment | What reaches consciousness is already combined from many sub-minds | Ready notes from the same wake can be [bound before delivery](how-it-works.md#notes-awareness-and-binding) |
+| Lingua franca | Sub-minds exchange information in a form they all understand | A [structured note](how-it-works.md#notes-awareness-and-binding) |
 | Peripheral awareness | Content is present, not yet acted on | A delivered note |
 | Attention | The system takes the content up | A note judged `used` |
 | Blocked | The system looks and lets it pass | A note judged `ignored`, with a cause |

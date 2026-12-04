@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -106,40 +107,63 @@ func readJSONOptional(path string, value any) error {
 	return err
 }
 
-func appendJSON(path string, value any, durable bool) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
-	if err != nil {
-		return err
-	}
-	err = encodeJSON(file, value)
-	if err == nil && durable {
-		err = file.Sync()
-	}
-	return errors.Join(err, file.Close())
+func (a app) ledger(record map[string]any) error {
+	return a.ledgerBatch([]map[string]any{record})
 }
 
-func (a app) ledger(record map[string]any) error {
+// Inventor spend rows must survive a crash, so they are synced to disk.
+func durableEvent(event any) bool {
+	return event == "inventor_call_started" || event == "inventor_call_finished" || event == "inventor_published"
+}
+
+// The state lock serializes appends from hooks and workers.
+func (a app) ledgerBatch(records []map[string]any) error {
+	if len(records) == 0 {
+		return nil
+	}
 	if err := os.MkdirAll(a.state, 0777); err != nil {
 		return err
 	}
-	if _, ok := record["at"]; !ok {
-		record["at"] = roundSeconds(nowSeconds())
+	var data bytes.Buffer
+	for _, record := range records {
+		if _, ok := record["at"]; !ok {
+			record["at"] = roundSeconds(nowSeconds())
+		}
+		if err := encodeJSON(&data, record); err != nil {
+			return err
+		}
 	}
-	event, _ := record["event"].(string)
-	durable := event == "inventor_call_started" || event == "inventor_call_finished" || event == "inventor_published"
-	if err := appendJSON(filepath.Join(a.state, "ledger.jsonl"), record, durable); err != nil {
+	durable := slices.ContainsFunc(records, func(record map[string]any) bool { return durableEvent(record["event"]) })
+	file, err := os.OpenFile(filepath.Join(a.state, "ledger.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
+	if err != nil {
 		return err
 	}
-	switch event {
-	case "delivered", "expired":
-		id, _ := record["job"].(string)
-		a.saveReceipt(id, ".note-terminal")
+	info, statErr := file.Stat()
+	n, err := file.Write(data.Bytes())
+	if n > 0 && n < data.Len() && statErr == nil && info.Mode().IsRegular() {
+		err = errors.Join(err, file.Truncate(info.Size()))
+	}
+	if err == nil && durable {
+		err = file.Sync()
+	}
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	for _, record := range records {
+		switch record["event"] {
+		case "delivered", "expired", "merged":
+			id, _ := record["job"].(string)
+			a.saveReceipt(id, ".note-terminal")
+		case "bound", "bind-failed":
+			group, _ := record["group"].(string)
+			a.saveReceipt(group, ".bound-terminal")
+		}
 	}
 	return nil
 }
 
 func (a app) saveReceipt(id, name string) {
-	if id != "" && id == safeSession(id) {
+	if id != "" && id == safeSession(id) && !a.hasReceipt(id, name) {
 		path := filepath.Join(a.state, "runs", id, name)
 		if os.MkdirAll(filepath.Dir(path), 0700) == nil {
 			_ = writeFileAtomic(path, nil, keepTempPermissions)
@@ -156,6 +180,8 @@ func (a app) hasReceipt(id, name string) bool {
 }
 
 func (a app) noteTerminal(id string) bool { return a.hasReceipt(id, ".note-terminal") }
+
+func (a app) boundTerminal(group string) bool { return a.hasReceipt(group, ".bound-terminal") }
 
 // Lock the state directory across cap checks, PID publication and note claims.
 func (a app) lockState() (*os.File, error) {
@@ -202,15 +228,33 @@ func (a app) setDisabled(off bool) error {
 	return errors.Join(f.Close(), os.Chtimes(path, now, now))
 }
 
-func lockPID(path string) (int, error) {
+type runningLock struct {
+	PID   int    `json:"pid"`
+	Job   string `json:"job,omitempty"`
+	Group string `json:"group,omitempty"`
+}
+
+func readRunningLock(path string) (runningLock, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, err
+		return runningLock{}, err
 	}
 	if len(data) == 0 {
-		return 0, nil
+		return runningLock{}, nil
 	}
-	return strconv.Atoi(strings.TrimSpace(string(data)))
+	text := strings.TrimSpace(string(data))
+	if strings.HasPrefix(text, "{") {
+		var lock runningLock
+		err := json.Unmarshal(data, &lock)
+		return lock, err
+	}
+	pid, err := strconv.Atoi(text)
+	return runningLock{PID: pid}, err
+}
+
+func lockPID(path string) (int, error) {
+	lock, err := readRunningLock(path)
+	return lock.PID, err
 }
 
 func parallelLimit() int { return envInt("SUBCONSCIOUS_MAX_PARALLEL", 4) }
@@ -269,6 +313,10 @@ type ledgerRow struct {
 	Evidence     string          `json:"evidence"`
 	Reason       string          `json:"reason"`
 	Agent        string          `json:"agent"`
+	Group        string          `json:"group"`
+	Kept         int             `json:"kept"`
+	Merged       int             `json:"merged"`
+	Conflicts    int             `json:"conflicts"`
 	At           float64         `json:"at"`
 	Event        string          `json:"event"`
 	Job          string          `json:"job"`
@@ -281,6 +329,7 @@ type ledgerRow struct {
 	Kind         string          `json:"kind"`
 	Claim        string          `json:"claim"`
 	Action       string          `json:"action"`
+	Message      string          `json:"message"`
 	Prompt       string          `json:"prompt"`
 	Transcript   string          `json:"transcript"`
 	Verdict      string          `json:"verdict"`
@@ -339,7 +388,7 @@ func (a app) showLog(w io.Writer, count int) {
 		fmt.Fprintln(w, "no jobs yet")
 		return
 	}
-	delivered, expired := map[string]string{}, map[string]bool{}
+	delivered, expired, merged := map[string]string{}, map[string]bool{}, map[string]bool{}
 	var finished []ledgerRow
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		var row ledgerRow
@@ -351,6 +400,8 @@ func (a app) showLog(w io.Writer, count int) {
 			delivered[row.Job] = row.Via
 		case "expired":
 			expired[row.Job] = true
+		case "merged":
+			merged[row.Job] = true
 		case "finished":
 			finished = append(finished, row)
 		}
@@ -365,6 +416,8 @@ func (a app) showLog(w io.Writer, count int) {
 		status := "nothing"
 		if via, ok := delivered[row.Job]; ok {
 			status = "sent via " + via
+		} else if merged[row.Job] {
+			status = "merged"
 		} else if expired[row.Job] || (row.Useful && a.noteExpired(row)) {
 			status = "expired"
 		} else if row.Useful {

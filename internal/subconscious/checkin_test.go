@@ -69,7 +69,7 @@ func TestStatsReportsWindowedOutcomesAndMeasuredUsage(t *testing.T) {
 		"Delivery: 3 tool, 1 prompt\nExpired notes: 1\nReviews: 1 used, 1 ignored, 1 unclear, 1 not reviewed\n" +
 		"Wakes: 4 prompt, 1 word, 1 turns\nDeclined: 1 (20.0%)\n" +
 		"Verdicts by follow-up: 1 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 1 ignored, 1 unclear\n" +
-		"Sub-minds: 0 active, 4 on probation, 0 retired\n"
+		"Sub-minds: 0 active, 4 on probation, 0 retired\nBinding: 0 groups bound, 0 notes merged, 0 conflicts, 0 failed\n"
 	if got := hookRun(t, a, []string{"stats"}, nil); got != want {
 		t.Fatalf("stats = %q, want %q", got, want)
 	}
@@ -109,7 +109,7 @@ func TestStatsAggregatesAgentsIncludingLegacyRows(t *testing.T) {
 		"Delivery: 1 tool, 1 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, 2 not reviewed\n" +
 		"Wakes: 2 prompt, 0 word, 0 turns\nDeclined: 0 (0.0%)\n" +
 		"Verdicts by follow-up: 0 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 0 ignored, 0 unclear\n" +
-		"Sub-minds: 0 active, 4 on probation, 0 retired\n"
+		"Sub-minds: 0 active, 4 on probation, 0 retired\nBinding: 0 groups bound, 0 notes merged, 0 conflicts, 0 failed\n"
 	got := hookRun(t, a, []string{"stats"}, nil)
 	if got != want {
 		t.Fatalf("stats = %q, want %q", got, want)
@@ -150,7 +150,7 @@ func TestStatsRatesOnlyRunsStartedInWindow(t *testing.T) {
 				"Delivery: %d tool, 2 prompt\nExpired notes: 0\nReviews: 0 used, 0 ignored, 0 unclear, %d not reviewed\n"+
 				"Wakes: %d prompt, 0 word, 0 turns\nDeclined: 0 (0.0%%)\n"+
 				"Verdicts by follow-up: 0 used, 0 ignored, 0 unclear\nVerdicts by review: 0 used, 0 ignored, 0 unclear\n"+
-				"Sub-minds: 0 active, 4 on probation, 0 retired\n",
+				"Sub-minds: 0 active, 4 on probation, 0 retired\nBinding: 0 groups bound, 0 notes merged, 0 conflicts, 0 failed\n",
 				tc.runs, 2+tc.delivered, tc.rate, tc.delivered, 2+tc.delivered, tc.runs)
 			if got := hookRun(t, a, []string{"stats"}, nil); got != want {
 				t.Fatalf("stats = %q, want %q", got, want)
