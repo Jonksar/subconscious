@@ -25,8 +25,17 @@ type transcript struct {
 
 func (t *transcript) step(model string, tools ...map[string]any) *transcript {
 	content := []map[string]any{{"type": "text", "text": "working"}}
+	var results []map[string]any
 	for _, input := range tools {
-		content = append(content, map[string]any{"type": "tool_use", "id": fmt.Sprint("tool-", t.n, len(content)), "input": input})
+		name := "Bash"
+		if _, ok := input["new_string"]; ok {
+			name = "Edit"
+		} else if _, ok := input["content"]; ok {
+			name = "Write"
+		}
+		id := fmt.Sprintf("tool-%d-%d", t.n, len(content))
+		content = append(content, map[string]any{"type": "tool_use", "id": id, "name": name, "input": input})
+		results = append(results, map[string]any{"type": "tool_result", "tool_use_id": id, "content": "success"})
 	}
 	line, _ := json.Marshal(map[string]any{
 		"type": "assistant", "timestamp": valueT0.Add(time.Duration(t.n) * time.Minute),
@@ -35,6 +44,10 @@ func (t *transcript) step(model string, tools ...map[string]any) *transcript {
 	})
 	t.n++
 	t.lines = append(t.lines, string(line))
+	if len(results) > 0 {
+		line, _ = json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": results}})
+		t.lines = append(t.lines, string(line))
+	}
 	return t
 }
 
@@ -50,48 +63,179 @@ func write(target, old, new string) map[string]any {
 	return map[string]any{"file_path": target, "old_string": old, "new_string": new}
 }
 
-func TestScanSessionPricesDiscardedWork(t *testing.T) {
+func transcriptValue(t *testing.T, tr transcript) valueReport {
+	t.Helper()
+	a := app{state: t.TempDir()}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "p"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "p", "session.jsonl")
+	if err := os.WriteFile(path, []byte(tr.text()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	card := filepath.Join(t.TempDir(), "rates.json")
+	if err := writeJSON(card, valueBook); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", root)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"event": "started", "job": "note", "agent": "rule", "stimulus": "prompt", "at": valueT0.Unix() - 30, "transcript": path},
+		map[string]any{"event": "finished", "job": "note", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+		map[string]any{"event": "delivered", "job": "note", "at": valueT0.Unix() - 30},
+		map[string]any{"event": "utility_attempt_finished", "job": "note", "phase": "judge", "priced_calls": []map[string]any{{"usd": .001}}})
+	var report valueReport
+	if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+func TestValuePricesCompletedMainAgentWork(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		build func(*transcript)
-		class string
-		usd   float64
+		name   string
+		modify func(*transcript)
+		class  string
 	}{
-		{"a write exactly reversed later", func(t *transcript) {
-			t.human("draft the clause").step("m", write("contract", "x", "y")).step("m").step("m", write("contract", "y", "x"))
-		}, "undone", 3},
-		{"the user rejects the turn", func(t *transcript) {
-			t.human("summarise it").step("m").step("m").human("no, that's the wrong one").step("m")
-		}, "corrected", 2},
-		{"ordinary work", func(t *transcript) {
-			t.human("draft").step("m", write("memo", "x", "y")).step("m", write("memo", "y", "z")).human("good, now the next part").step("m", map[string]any{"command": "anything"})
-		}, "", 0},
-		{"one message written as two lines is one step", func(t *transcript) {
-			t.human("go").step("m", write("memo", "x", "y"))
-			t.lines = append(t.lines, t.lines[1])
-			t.step("m", write("memo", "y", "x"))
-		}, "undone", 2},
-		{"an unpriced step leaves the cost unknown", func(t *transcript) {
-			t.human("go").step("m", write("memo", "x", "y")).step("unknown-model", write("memo", "y", "x"))
-		}, "undone", math.NaN()},
+		{"successful reversal", func(tr *transcript) {}, "undone"},
+		{"ordinary edit", func(tr *transcript) {
+			tr.lines[4] = strings.Replace(tr.lines[4], `"new_string":"x"`, `"new_string":"z"`, 1)
+		}, ""},
+		{"Write has unknown previous contents", func(tr *transcript) {
+			tr.lines[1] = strings.Replace(tr.lines[1], `"file_path":"contract","new_string":"y","old_string":"x"`, `"file_path":"contract","content":"y"`, 1)
+			tr.lines[1] = strings.Replace(tr.lines[1], `"name":"Edit"`, `"name":"Write"`, 1)
+			tr.lines[4] = strings.Replace(tr.lines[4], `"new_string":"x"`, `"new_string":""`, 1)
+		}, ""},
+		{"failed first edit", func(tr *transcript) {
+			tr.lines[2] = strings.Replace(tr.lines[2], `"type":"tool_result"`, `"is_error":true,"type":"tool_result"`, 1)
+		}, ""},
+		{"failed reversal", func(tr *transcript) {
+			tr.lines[5] = strings.Replace(tr.lines[5], `"type":"tool_result"`, `"is_error":true,"type":"tool_result"`, 1)
+		}, ""},
+		{"missing first result", func(tr *transcript) { tr.lines[2] = "" }, ""},
+		{"missing reversal result", func(tr *transcript) { tr.lines[5] = "" }, ""},
+		{"unknown result", func(tr *transcript) {
+			tr.lines[5] = strings.Replace(tr.lines[5], `"tool_use_id":"tool-2-1"`, `"tool_use_id":"unknown"`, 1)
+		}, ""},
+		{"missing tool name", func(tr *transcript) {
+			tr.lines[1] = strings.Replace(tr.lines[1], `"name":"Edit",`, "", 1)
+		}, ""},
+		{"unknown tool name", func(tr *transcript) {
+			tr.lines[1] = strings.Replace(tr.lines[1], `"name":"Edit"`, `"name":"Other"`, 1)
+		}, ""},
+		{"missing tool id", func(tr *transcript) {
+			tr.lines[1] = strings.Replace(tr.lines[1], `"id":"tool-0-1",`, "", 1)
+		}, ""},
+		{"missing result id", func(tr *transcript) {
+			tr.lines[2] = strings.Replace(tr.lines[2], `"tool_use_id":"tool-0-1",`, "", 1)
+		}, ""},
+		{"duplicate messages and results", func(tr *transcript) {
+			tr.lines = append(tr.lines, tr.lines[1], tr.lines[2], tr.lines[4], tr.lines[5])
+		}, "undone"},
+		{"result after next assistant", func(tr *transcript) {
+			tr.lines[2], tr.lines[3] = tr.lines[3], tr.lines[2]
+		}, "undone"},
+		{"result before request", func(tr *transcript) {
+			tr.lines[1], tr.lines[2] = tr.lines[2], tr.lines[1]
+		}, ""},
+		{"sidechain request", func(tr *transcript) {
+			tr.lines[1] = strings.Replace(tr.lines[1], `"type":"assistant"`, `"type":"assistant","isSidechain":true`, 1)
+		}, ""},
+		{"sidechain result", func(tr *transcript) {
+			tr.lines[2] = strings.Replace(tr.lines[2], `"type":"user"`, `"type":"user","isSidechain":true`, 1)
+		}, ""},
+		{"sidechain failed result does not consume main request", func(tr *transcript) {
+			side := strings.Replace(tr.lines[2], `"type":"user"`, `"type":"user","isSidechain":true`, 1)
+			side = strings.Replace(side, `"type":"tool_result"`, `"type":"tool_result","is_error":true`, 1)
+			tr.lines = append(tr.lines[:2], append([]string{side}, tr.lines[2:]...)...)
+		}, "undone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var tr transcript
-			tc.build(&tr)
-			s, err := scanSession(strings.NewReader(tr.text()), valueBook)
-			if err != nil {
-				t.Fatal(err)
-			}
+			tr.human("draft the clause").step("m", write("contract", "x", "y")).step("m").step("m", write("contract", "y", "x"))
+			tc.modify(&tr)
+			report := transcriptValue(t, tr)
 			if tc.class == "" {
-				if len(s.discards) != 0 {
-					t.Fatalf("ordinary work flagged: %+v", s.discards)
+				if len(report.Discards) != 0 {
+					t.Fatalf("incomplete work flagged: %+v", report.Discards)
 				}
-				return
+			} else if d := report.Discards[tc.class]; d == nil || d.N != 1 || d.Mean == nil || *d.Mean != 3 {
+				t.Fatalf("discarded work = %+v, want one %s of $3", d, tc.class)
 			}
-			if len(s.discards) != 1 || s.discards[0].Class != tc.class || (s.discards[0].USD != tc.usd && !(math.IsNaN(tc.usd) && math.IsNaN(s.discards[0].USD))) {
-				t.Fatalf("discards = %+v, want one %s of $%v", s.discards, tc.class, tc.usd)
+			steps := 3
+			if tc.name == "sidechain request" {
+				steps--
+			}
+			if report.PricedSessions != 1 || report.SessionUSD.Mean == nil || *report.SessionUSD.Mean != float64(steps) {
+				t.Fatalf("session spend = %+v over %d priced sessions", report.SessionUSD, report.PricedSessions)
+			}
+			wantAttention := 10 * (1.25 + float64(steps-1)*.1) / 1e6
+			if len(report.Rules) != 1 || report.Rules[0].Attention == nil || math.Abs(*report.Rules[0].Attention-wantAttention) > 1e-12 {
+				t.Fatalf("attention changed with tool outcomes: %+v", report.Rules)
 			}
 		})
+	}
+}
+
+func TestValueUsesOnlyMainHumanCorrections(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		modify    func(*transcript)
+		corrected bool
+	}{
+		{"main human correction", func(tr *transcript) { tr.human("no, that's wrong") }, true},
+		{"main human text block correction", func(tr *transcript) {
+			tr.lines = append(tr.lines, `{"type":"user","message":{"content":[{"type":"text","text":"no, that's wrong"}]}}`)
+		}, true},
+		{"sidechain correction", func(tr *transcript) {
+			tr.lines = append(tr.lines, `{"type":"user","isSidechain":true,"message":{"content":"no, that's wrong"}}`)
+		}, false},
+		{"sidechain user leaves main turn intact", func(tr *transcript) {
+			tr.lines = append(tr.lines, `{"type":"user","isSidechain":true,"message":{"content":"continue"}}`)
+			tr.human("no, that's wrong")
+		}, true},
+		{"tool result before correction text", func(tr *transcript) {
+			tr.lines = append(tr.lines, `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"unknown"},{"type":"text","text":"no, that's wrong"}]}}`)
+		}, false},
+		{"tool result after correction text", func(tr *transcript) {
+			tr.lines = append(tr.lines, `{"type":"user","message":{"content":[{"type":"text","text":"no, that's wrong"},{"type":"tool_result","tool_use_id":"unknown"}]}}`)
+		}, false},
+		{"unpriced child with reused main message id", func(tr *transcript) {
+			child := strings.Replace(tr.lines[1], `"model":"m"`, `"model":"unknown-model"`, 1)
+			child = strings.Replace(child, `"type":"assistant"`, `"type":"assistant","isSidechain":true`, 1)
+			tr.lines = append(tr.lines[:1], append([]string{child}, tr.lines[1:]...)...)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tr transcript
+			tr.human("draft").step("m").step("m")
+			tc.modify(&tr)
+			tr.step("m")
+			report := transcriptValue(t, tr)
+			if tc.corrected {
+				if d := report.Discards["corrected"]; d == nil || d.N != 1 || d.Mean == nil || *d.Mean != 2 {
+					t.Fatalf("corrected work = %+v, want $2", d)
+				}
+			} else if len(report.Discards) != 0 {
+				t.Fatalf("nonhuman response discarded main work: %+v", report.Discards)
+			}
+			if report.PricedSessions != 1 || report.SessionUSD.Mean == nil || *report.SessionUSD.Mean != 3 || len(report.Rules) != 1 || report.Rules[0].Attention == nil || math.Abs(*report.Rules[0].Attention-.0000145) > 1e-12 {
+				t.Fatalf("main spend = %+v, attention = %+v", report.SessionUSD, report.Rules)
+			}
+		})
+	}
+}
+
+func TestValueKeepsUnpricedMainWorkUnknown(t *testing.T) {
+	var tr transcript
+	tr.step("m", write("memo", "x", "y")).step("unknown-model", write("memo", "y", "x"))
+	report := transcriptValue(t, tr)
+	if report.PricedSessions != 0 || report.SessionUSD.Mean != nil || len(report.Discards) != 0 || len(report.Rules) != 1 || report.Rules[0].Attention != nil {
+		t.Fatalf("unpriced main work was valued: %+v", report)
 	}
 }
 
@@ -151,7 +295,8 @@ func valueFixture(t *testing.T, research any) app {
 		case i < 2:
 			wake("bad", i, research, session(fmt.Sprint("missed", i), true), map[string]any{"event": "expired"})
 		case i < 4:
-			wake("bad", i, research, path, map[string]any{"event": "delivered"}, map[string]any{"event": "reviewed", "verdict": "ignored", "cause": "off-topic"})
+			wake("bad", i, research, path, map[string]any{"event": "delivered"}, map[string]any{"event": "reviewed", "verdict": "ignored", "cause": "off-topic"},
+				map[string]any{"event": "utility_attempt_finished", "phase": "judge", "priced_calls": calls(.001)})
 		default:
 			wake("bad", i, research, "")
 		}
@@ -200,6 +345,45 @@ func TestValueLeavesUnpricedRulesUndecided(t *testing.T) {
 	}
 	if !slices_contains(report.Unknown, "research cost") {
 		t.Fatalf("unknown = %v", report.Unknown)
+	}
+}
+
+func TestValueKeepsMixedResearchCostsUnknownForOnlyTheirRule(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		finished bool
+		calls    []map[string]any
+	}{
+		{"partially priced run", true, []map[string]any{{"usd": .001}, {"usd": nil}}},
+		{"missing research bill", true, nil},
+		{"unfinished research run", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := valueFixture(t, 1.0)
+			ledger := filepath.Join(a.state, "ledger.jsonl")
+			checkinRows(t, ledger, map[string]any{"event": "started", "job": "unknown-research", "agent": "good", "stimulus": "prompt", "at": valueT0.Unix()})
+			if tc.finished {
+				checkinRows(t, ledger, map[string]any{"event": "finished", "job": "unknown-research", "priced_calls": tc.calls})
+			}
+			if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
+				t.Fatal(err)
+			}
+			var report valueReport
+			if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Rules) != 2 || !slices_contains(report.Unknown, "research cost") {
+				t.Fatalf("research report = %+v", report)
+			}
+			for _, r := range report.Rules {
+				if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || a.policy()["good/prompt"].Wake != 1) {
+					t.Fatalf("incomplete research cost was valued: %+v", r)
+				}
+				if r.Agent == "bad" && (r.Research == nil || *r.Research != 1 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
+					t.Fatalf("unrelated priced rule was disabled: %+v", r)
+				}
+			}
+		})
 	}
 }
 
@@ -299,7 +483,7 @@ func TestValueBoundsNegativeReturnsAndThrottlesExploration(t *testing.T) {
 				for _, pNote := range []float64{r.PNote[0], r.PNote[2]} {
 					for _, pUsed := range []float64{r.PUsed[0], r.PUsed[2]} {
 						for _, g := range []float64{*report.NoteValue.Lo, *report.NoteValue.Hi} {
-							u := pNote*(pUsed*g-*r.Attention-*report.Judging) - *r.Research
+							u := pNote*(pUsed*g-*r.Attention-*r.Judging) - *r.Research
 							lo, hi = min(lo, u), max(hi, u)
 						}
 					}
@@ -312,6 +496,50 @@ func TestValueBoundsNegativeReturnsAndThrottlesExploration(t *testing.T) {
 				t.Fatalf("negative-return exploration policy = %+v", p)
 			}
 		})
+	}
+}
+
+func TestValuePricesEachRulesJudgingSeparately(t *testing.T) {
+	a := valueFixture(t, .001)
+	at := float64(valueT0.Unix())
+	for i := range 20 {
+		job := fmt.Sprint("expensive", i)
+		checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+			map[string]any{"event": "started", "job": job, "agent": "expensive", "stimulus": "prompt", "at": at, "transcript": filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "used0.jsonl")},
+			map[string]any{"event": "finished", "job": job, "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+			map[string]any{"event": "delivered", "job": job, "at": at + 30},
+			map[string]any{"event": "reviewed", "job": job, "verdict": "used"},
+			map[string]any{"event": "utility_attempt_finished", "job": job, "phase": "judge", "attempt_id": "judge", "priced_calls": []map[string]any{{"usd": 100}}})
+	}
+	if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	var report valueReport
+	if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, r := range report.Rules {
+		cost, call, wake := .001, "keep", 1.0
+		switch r.Agent {
+		case "good":
+		case "expensive":
+			cost, call, wake = 100, "retire", wakeFloor
+		default:
+			continue
+		}
+		found++
+		if r.Judging == nil || math.Abs(*r.Judging-cost) > 1e-12 || r.Utility == nil || r.BreakEven == nil {
+			t.Fatalf("%s judging or utility = %+v", r.Agent, r)
+		}
+		utility := r.PNote[1]*(r.PUsed[1]*2-*r.Attention-cost) - *r.Research
+		breakEven := (*r.Research/r.PNote[1] + *r.Attention + cost) / r.PUsed[1]
+		if math.Abs(r.Utility[1]-utility) > 1e-12 || math.Abs(*r.BreakEven-breakEven) > 1e-12 || r.Call != call || a.policy()[r.Agent+"/prompt"].Wake != wake {
+			t.Fatalf("%s selection = %+v, want utility %v, break-even %v, call %s, wake %v", r.Agent, r, utility, breakEven, call, wake)
+		}
+	}
+	if found != 2 {
+		t.Fatalf("priced sibling rules = %d, want 2", found)
 	}
 }
 
@@ -328,9 +556,13 @@ func TestValueJudgingChargesAllAttemptsPerNote(t *testing.T) {
 		map[string]any{"event": "started", "job": "held", "agent": "good", "stimulus": "prompt", "at": at},
 		map[string]any{"event": "finished", "job": "held", "note": "withheld note", "priced_calls": []map[string]any{{"usd": .001}}},
 		map[string]any{"event": "withheld", "job": "held", "at": at + 30, "withhold_p": .5},
-		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "failed", "priced_calls": []map[string]any{{"usd": .04}}},
-		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "success", "priced_calls": []map[string]any{{"usd": .01}}},
+		map[string]any{"event": "utility_attempt_started", "job": "held", "phase": "judge", "attempt_id": "retry"},
+		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .04}}},
+		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .04}}},
+		map[string]any{"event": "utility_attempt_started", "job": "held", "phase": "judge", "attempt_id": "manual"},
+		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "manual", "priced_calls": []map[string]any{{"usd": .01}}},
 		map[string]any{"event": "started", "job": "unjudged", "agent": "good", "stimulus": "prompt", "at": at},
+		map[string]any{"event": "finished", "job": "unjudged", "priced_calls": []map[string]any{{"usd": .001}}},
 		map[string]any{"event": "withheld", "job": "unjudged", "at": at + 30, "withhold_p": .5})
 	if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
 		t.Fatal(err)
@@ -339,14 +571,15 @@ func TestValueJudgingChargesAllAttemptsPerNote(t *testing.T) {
 	if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
 		t.Fatal(err)
 	}
-	if report.Judging == nil || math.Abs(*report.Judging-.01) > 1e-12 {
-		t.Fatalf("judging per note = %v, want $0.01", report.Judging)
-	}
 	for _, r := range report.Rules {
-		if r.Attention == nil || math.Abs(*r.Attention-.0000145) > 1e-12 || r.Utility == nil {
+		judging := .001
+		if r.Agent == "good" {
+			judging = .01
+		}
+		if r.Attention == nil || math.Abs(*r.Attention-.0000145) > 1e-12 || r.Judging == nil || math.Abs(*r.Judging-judging) > 1e-12 || r.Utility == nil {
 			t.Fatalf("priced rule = %+v", r)
 		}
-		want := r.PNote[1]*(r.PUsed[1]*2-.0000145-.01) - *r.Research
+		want := r.PNote[1]*(r.PUsed[1]*2-.0000145-judging) - *r.Research
 		if math.Abs(r.Utility[1]-want) > 1e-12 {
 			t.Fatalf("%s utility = %v, want %v", r.Agent, r.Utility[1], want)
 		}
@@ -369,6 +602,7 @@ func TestValueJudgingKeepsIncompleteAttemptCostsUnknown(t *testing.T) {
 			at := float64(valueT0.Unix())
 			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
 				map[string]any{"event": "started", "job": "held", "agent": "good", "stimulus": "prompt", "at": at},
+				map[string]any{"event": "finished", "job": "held", "priced_calls": []map[string]any{{"usd": .001}}},
 				map[string]any{"event": "withheld", "job": "held", "at": at + 30, "withhold_p": .5},
 				map[string]any{"event": tc.event, "job": tc.job, "phase": "judge", "attempt_id": "unknown", "priced_calls": tc.calls})
 			if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
@@ -378,12 +612,15 @@ func TestValueJudgingKeepsIncompleteAttemptCostsUnknown(t *testing.T) {
 			if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
 				t.Fatal(err)
 			}
-			if report.Judging != nil || !slices_contains(report.Unknown, "judging cost") {
-				t.Fatalf("judging = %v, unknown = %v", report.Judging, report.Unknown)
+			if !slices_contains(report.Unknown, "judging cost") {
+				t.Fatalf("unknown = %v", report.Unknown)
 			}
 			for _, r := range report.Rules {
-				if r.Utility != nil || r.BreakEven != nil || r.Call != "explore" {
+				if r.Agent == "good" && (r.Judging != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || a.policy()["good/prompt"].Wake != 1) {
 					t.Fatalf("incomplete judging cost was valued: %+v", r)
+				}
+				if r.Agent == "bad" && (r.Judging == nil || math.Abs(*r.Judging-.001) > 1e-12 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
+					t.Fatalf("unrelated priced rule was disabled: %+v", r)
 				}
 			}
 		})

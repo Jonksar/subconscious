@@ -226,8 +226,8 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	}
 	group := runPrefix() + hex.EncodeToString(groupBytes[:])
 	type stimulus struct {
-		wake, word string
-		steps      int
+		wake  string
+		steps int
 	}
 	stimuli := map[string]stimulus{}
 	wordMatches := map[string][]string{}
@@ -240,7 +240,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		}
 	}
 	for _, mind := range agents {
-		wake, word, steps := "", "", 0
+		wake, steps := "", 0
 		if tool {
 			turns := min(state.Turns[mind.Name], math.MaxInt-1) + 1
 			state.Turns[mind.Name] = turns
@@ -252,21 +252,18 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		}
 		if enabled && wake == "" {
 			for _, term := range mind.Words {
-				if !state.Words[mind.Name+"/"+term] && containsWord(match(), term) && a.wakes(mind.Name, ruleStimulus("word", term), group) {
+				if !state.Words[mind.Name+"/"+term] && containsWord(match(), term) {
 					wordMatches[mind.Name] = append(wordMatches[mind.Name], term)
-					if word == "" {
-						word = term
-					}
 				}
 			}
-			if word != "" {
+			if len(wordMatches[mind.Name]) > 0 {
 				wake = "word"
 			}
 		}
 		if !enabled || wake == "" {
 			continue
 		}
-		stimuli[mind.Name] = stimulus{wake, word, steps}
+		stimuli[mind.Name] = stimulus{wake, steps}
 	}
 	for _, mind := range agents {
 		candidate, eligible := stimuli[mind.Name]
@@ -274,19 +271,43 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			continue
 		}
 		rival, shared := stimuli[mind.Rival]
-		if candidate.wake == "word" && rival.wake == "word" {
-			common := ""
+		word := ""
+		if candidate.wake == "word" {
+			var common []string
 			for _, term := range wordMatches[mind.Name] {
-				if slices.Contains(wordMatches[mind.Rival], term) && (common == "" || term < common) {
-					common = term
+				if slices.Contains(wordMatches[mind.Rival], term) {
+					common = append(common, term)
 				}
 			}
-			if common != "" {
-				candidate.word, rival.word = common, common
+			shared = false
+			if len(common) > 0 {
+				slices.Sort(common)
+				owner := mind.Name
+				if !takesTurn(owner, mind.Rival, group) {
+					owner = mind.Rival
+				}
+				for _, term := range common {
+					if a.wakes(owner, ruleStimulus("word", term), group) {
+						word, shared = term, true
+						break
+					}
+				}
 			}
+			if !shared {
+				for _, term := range wordMatches[mind.Name] {
+					if !slices.Contains(wordMatches[mind.Rival], term) && a.wakes(mind.Name, ruleStimulus("word", term), group) {
+						word = term
+						break
+					}
+				}
+			}
+			if word == "" {
+				continue
+			}
+		} else {
+			shared = shared && rival == candidate
 		}
-		wake, word, steps := candidate.wake, candidate.word, candidate.steps
-		shared = shared && rival == candidate
+		wake, steps := candidate.wake, candidate.steps
 		if shared && !takesTurn(mind.Name, mind.Rival, group) {
 			continue
 		}

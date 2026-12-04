@@ -128,7 +128,9 @@ if it has retired, a writer model (Claude Fable 5.2, falling back to Opus 5.5) r
 record, as `subconscious tune` does.
 The variant is stored in `variants/NAME-vN.json` in the state directory and competes with its parent:
 while both are active, each stimulus goes to one of the two at random, so both are measured on the same situations, and the
-value report keeps or retires each like any other sub-mind. At most one sub-mind is varied per report,
+value report keeps or retires each like any other sub-mind. If several stored variants are active, only
+the first by name participates, including after parent retirement; all remain available for inspection
+and revival. At most one sub-mind is varied per report,
 each at most once per week. Set `SUBCONSCIOUS_VARY=0` to turn variation off.
 
 The ledger is the source of retirement state. The state directory caches retired names in `retired.json`,

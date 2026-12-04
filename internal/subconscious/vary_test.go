@@ -38,6 +38,119 @@ func TestRuleStimulusValuesEachTriggerWord(t *testing.T) {
 	}
 }
 
+func TestRevivedVariantWaitsInOneReciprocalCompetition(t *testing.T) {
+	h := newHookHarness(t)
+	hookRivals(t, h, "deadlock", "deadlock")
+	if err := writeJSON(filepath.Join(h.a.state, variantsDir, "cache-v2.json"), variant{
+		Parent: "cache", Markdown: "---\nwords: deadlock\nwhen: Look into prior failures.\n---\nCheck earlier incidents.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.a.changeRetirement(map[string]any{"event": "retired", "agent": "cache-v1"}, map[string]bool{"cache-v1": true}); err != nil {
+		t.Fatal(err)
+	}
+	assertPopulation := func(wantPair string) {
+		t.Helper()
+		retired, err := h.a.readRetired()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, includeRetired := range []bool{false, true} {
+			minds, err := h.a.loadMinds(retired, includeRetired)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rivals := map[string]string{}
+			for _, mind := range minds {
+				rivals[mind.Name] = mind.Rival
+			}
+			if rivals["cache"] != wantPair || rivals[wantPair] != "cache" {
+				t.Fatalf("inspection=%v rivals=%v, want pair cache/%s", includeRetired, rivals, wantPair)
+			}
+			for name, rival := range rivals {
+				if rival != "" && rivals[rival] != name {
+					t.Fatalf("nonreciprocal pair: %v", rivals)
+				}
+			}
+			wantCount := 2
+			if includeRetired {
+				wantCount = 3
+			}
+			if len(minds) != wantCount {
+				t.Fatalf("inspection=%v population=%v, want %d minds", includeRetired, rivals, wantCount)
+			}
+		}
+	}
+	assertPopulation("cache-v2")
+	hookRun(t, h.a, []string{"revive", "cache-v1"}, nil)
+	assertPopulation("cache-v1")
+	listing := hookRun(t, h.a, []string{"agents"}, nil)
+	if !strings.Contains(listing, "cache-v1\tvariant of cache\t") || !strings.Contains(listing, "cache-v2\tvariant of cache\t") {
+		t.Fatalf("active siblings missing from agents: %s", listing)
+	}
+	t.Setenv("SUBCONSCIOUS_EVERY", "25")
+	for i, via := range []string{"prompt", "tool"} {
+		session := "s" + strconv.Itoa(i)
+		if err := h.a.writeSession(session, sessionState{Turns: map[string]int{"cache": 2, "cache-v1": 24, "cache-v2": 19}}); err != nil {
+			t.Fatal(err)
+		}
+		hookRun(t, h.a, []string{"hook", via}, hookTestEvent(session))
+		rows := hookEvents(t, h.a.state, "started")
+		if len(rows) != i+1 || (rows[i]["agent"] != "cache" && rows[i]["agent"] != "cache-v1") {
+			t.Fatalf("revived population started more than one competitor: %v", rows)
+		}
+		state, err := h.a.readSession(session)
+		if err != nil || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 || state.Turns["cache-v2"] != 19 {
+			t.Fatalf("revived pair counters=%v, error=%v", state.Turns, err)
+		}
+		if via == "tool" && (rows[i]["stimulus"] != "turns" || rows[i]["steps"] != float64(25)) {
+			t.Fatalf("paired maximum counter did not trigger periodic work: %v", rows[i])
+		}
+	}
+	if err := h.a.changeRetirement(map[string]any{"event": "retired", "agent": "cache-v2"}, map[string]bool{"cache-v2": true}); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"revive", "cache-v2"}, nil)
+	assertPopulation("cache-v1")
+	if err := h.a.changeRetirement(map[string]any{"event": "retired", "agent": "cache-v1"}, map[string]bool{"cache-v1": true}); err != nil {
+		t.Fatal(err)
+	}
+	assertPopulation("cache-v2")
+	hookRun(t, h.a, []string{"revive", "cache-v1"}, nil)
+	if err := h.a.changeRetirement(map[string]any{"event": "retired", "agent": "cache"}, map[string]bool{"cache": true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, includeRetired := range []bool{false, true} {
+		minds, err := h.a.loadMinds(map[string]bool{"cache": true}, includeRetired)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCount := 1
+		if includeRetired {
+			wantCount = 3
+		}
+		if len(minds) != wantCount || (!includeRetired && minds[0].Name != "cache-v1") {
+			t.Fatalf("retired parent inspection=%v population=%v", includeRetired, minds)
+		}
+		for _, mind := range minds {
+			if mind.Rival != "" {
+				t.Fatalf("retired parent retained a competitor: %+v", mind)
+			}
+		}
+	}
+	for i, via := range []string{"prompt", "tool"} {
+		session := "retired-parent-" + strconv.Itoa(i)
+		if err := h.a.writeSession(session, sessionState{Turns: map[string]int{"cache": 24, "cache-v1": 24, "cache-v2": 24}}); err != nil {
+			t.Fatal(err)
+		}
+		hookRun(t, h.a, []string{"hook", via}, hookTestEvent(session))
+		rows := hookEvents(t, h.a.state, "started")
+		if len(rows) != i+3 || rows[i+2]["agent"] != "cache-v1" {
+			t.Fatalf("retired parent dispatched multiple siblings: %v", rows)
+		}
+	}
+}
+
 func TestVaryWritesAVariantThatSplitsItsParentsStimuli(t *testing.T) {
 	a, _ := tuneFixture(t, 20)
 	prompts := 0

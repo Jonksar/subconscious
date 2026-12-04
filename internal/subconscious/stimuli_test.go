@@ -1,6 +1,8 @@
 package subconscious
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,7 +178,6 @@ func TestHookRivalsRouteOnlySharedEligibleWords(t *testing.T) {
 		for _, tc := range []struct {
 			name, parent, child, text string
 			seen                      map[string]bool
-			policy                    map[string]rulePolicy
 			want                      map[string]string
 			shared                    bool
 		}{
@@ -186,16 +187,10 @@ func TestHookRivalsRouteOnlySharedEligibleWords(t *testing.T) {
 			{name: "shared word", parent: "deadlock", child: "deadlock", text: "deadlock", shared: true},
 			{name: "parent already saw word", parent: "deadlock", child: "deadlock", text: "deadlock", seen: map[string]bool{"cache/deadlock": true}, want: map[string]string{"cache-v1": "deadlock"}},
 			{name: "variant already saw word", parent: "deadlock", child: "deadlock", text: "deadlock", seen: map[string]bool{"cache-v1/deadlock": true}, want: map[string]string{"cache": "deadlock"}},
-			{name: "parent word suppressed", parent: "deadlock", child: "deadlock", text: "deadlock", policy: map[string]rulePolicy{"cache/word:deadlock": {Wake: 0}}, want: map[string]string{"cache-v1": "deadlock"}},
 		} {
 			t.Run(via+"/"+tc.name, func(t *testing.T) {
 				h := newHookHarness(t)
 				hookRivals(t, h, tc.parent, tc.child)
-				if tc.policy != nil {
-					if err := writeJSON(filepath.Join(h.a.state, "rules.json"), tc.policy); err != nil {
-						t.Fatal(err)
-					}
-				}
 				for i := range 32 {
 					session := fmt.Sprintf("s%d", i)
 					if err := h.a.writeSession(session, sessionState{Turns: map[string]int{"cache": 13, "cache-v1": 2}, Words: tc.seen}); err != nil {
@@ -232,6 +227,165 @@ func TestHookRivalsRouteOnlySharedEligibleWords(t *testing.T) {
 					hookRun(t, h.a, []string{"hook", via}, event)
 					if rows := hookEvents(t, h.a.state, "started"); len(rows) != before+wantCount {
 						t.Fatalf("same word woke again: %v", rows[before:])
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHookSharedWordAppliesOnlyItsOwnersLearnedShare(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, tc := range []struct {
+			name          string
+			parent, child float64
+		}{
+			{name: "half shares", parent: .5, child: .5},
+			{name: "parent suppressed", parent: 0, child: 1},
+		} {
+			t.Run(via+"/"+tc.name, func(t *testing.T) {
+				h := newHookHarness(t)
+				hookRivals(t, h, "deadlock", "deadlock")
+				if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{
+					"cache/word:deadlock": {Wake: tc.parent}, "cache-v1/word:deadlock": {Wake: tc.child},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				const opportunities = 256
+				for i := range opportunities {
+					event := hookTestEvent(fmt.Sprintf("s%d", i))
+					event["prompt"], event["tool_response"] = "deadlock", "deadlock"
+					hookRun(t, h.a, []string{"hook", via}, event)
+					if err := os.RemoveAll(filepath.Join(h.a.state, "running")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				rows := hookEvents(t, h.a.state, "started")
+				if len(rows) < 90 || len(rows) > 166 {
+					t.Fatalf("shared word started %d of %d opportunities, want about half", len(rows), opportunities)
+				}
+				sessions := map[string]bool{}
+				for _, row := range rows {
+					group, name, session := row["group"].(string), row["agent"].(string), row["session"].(string)
+					owner, share := "cache", tc.parent
+					turn := sha256.Sum256([]byte("turn cache cache-v1 " + group))
+					if turn[0]&1 != 0 {
+						owner, share = "cache-v1", tc.child
+					}
+					wake := sha256.Sum256([]byte("wake " + owner + group))
+					if name != owner || float64(binary.BigEndian.Uint32(wake[:4]))/(1<<32) >= share || sessions[session] {
+						t.Fatalf("shared opportunity bypassed owner policy: owner=%s share=%v row=%v", owner, share, row)
+					}
+					sessions[session] = true
+				}
+				for i := range opportunities {
+					session := fmt.Sprintf("s%d", i)
+					state, err := h.a.readSession(session)
+					if err != nil || state.Words["cache/deadlock"] != sessions[session] || state.Words["cache-v1/deadlock"] != sessions[session] {
+						t.Fatalf("shared word consumption differs from started work: session=%s words=%v, error %v", session, state.Words, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHookSharedWordPolicyKeepsLaterEligibleMatches(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, tc := range []struct {
+			name                    string
+			parentFirst, childFirst bool
+		}{
+			{name: "both later"},
+			{name: "parent later", childFirst: true},
+			{name: "variant later", parentFirst: true},
+		} {
+			t.Run(via+"/"+tc.name, func(t *testing.T) {
+				h := newHookHarness(t)
+				hookRivals(t, h, "oomkilled, deadlock", "deadlock, oomkilled")
+				rules := map[string]rulePolicy{}
+				want := map[string]string{}
+				for name, first := range map[string]bool{"cache": tc.parentFirst, "cache-v1": tc.childFirst} {
+					rules[name+"/word:deadlock"], rules[name+"/word:oomkilled"] = rulePolicy{Wake: 0}, rulePolicy{Wake: 1}
+					want[name] = "oomkilled"
+					if first {
+						rules[name+"/word:deadlock"], rules[name+"/word:oomkilled"] = rulePolicy{Wake: 1}, rulePolicy{Wake: 0}
+						want[name] = "deadlock"
+					}
+				}
+				if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
+					t.Fatal(err)
+				}
+				for i := range 32 {
+					event := hookTestEvent(fmt.Sprintf("s%d", i))
+					event["prompt"], event["tool_response"] = "deadlock oomkilled", "deadlock oomkilled"
+					hookRun(t, h.a, []string{"hook", via}, event)
+					if err := os.RemoveAll(filepath.Join(h.a.state, "running")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				rows := hookEvents(t, h.a.state, "started")
+				if len(rows) != 32 {
+					t.Fatalf("shared word policy masked later matches: %v", rows)
+				}
+				for _, row := range rows {
+					owner := "cache"
+					turn := sha256.Sum256([]byte("turn cache cache-v1 " + row["group"].(string)))
+					if turn[0]&1 != 0 {
+						owner = "cache-v1"
+					}
+					if row["agent"] != owner || row["word"] != want[owner] {
+						t.Fatalf("shared word did not use its owner's policy: owner=%s expected=%s row=%v", owner, want[owner], row)
+					}
+					state, err := h.a.readSession(row["session"].(string))
+					if err != nil || !state.Words["cache/"+want[owner]] || !state.Words["cache-v1/"+want[owner]] {
+						t.Fatalf("eligible shared word was not consumed for both rivals: %v, error %v", state.Words, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHookDeclinedSharedWordKeepsExclusiveOpportunities(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, tc := range []struct {
+			name, parent, child string
+			want                map[string]string
+		}{
+			{name: "parent exclusive", parent: "deadlock, panic, oomkilled", child: "panic, deadlock", want: map[string]string{"cache": "oomkilled"}},
+			{name: "variant exclusive", parent: "panic, deadlock", child: "deadlock, panic, oomkilled", want: map[string]string{"cache-v1": "oomkilled"}},
+			{name: "both exclusive", parent: "deadlock, panic, oomkilled", child: "panic, deadlock, deprecated", want: map[string]string{"cache": "oomkilled", "cache-v1": "deprecated"}},
+		} {
+			t.Run(via+"/"+tc.name, func(t *testing.T) {
+				h := newHookHarness(t)
+				hookRivals(t, h, tc.parent, tc.child)
+				if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{
+					"cache/word:deadlock": {Wake: 0}, "cache-v1/word:deadlock": {Wake: 0},
+					"cache/word:panic": {Wake: 0}, "cache-v1/word:panic": {Wake: 0},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				event := hookTestEvent("s")
+				event["prompt"], event["tool_response"] = "deadlock panic oomkilled deprecated", "deadlock panic oomkilled deprecated"
+				hookRun(t, h.a, []string{"hook", via}, event)
+				rows := hookEvents(t, h.a.state, "started")
+				if len(rows) != len(tc.want) {
+					t.Fatalf("exclusive starts=%v, want=%v", rows, tc.want)
+				}
+				state, err := h.a.readSession("s")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range rows {
+					name, word := row["agent"].(string), row["word"].(string)
+					if tc.want[name] != word || !state.Words[name+"/"+word] {
+						t.Fatalf("exclusive start=%v, seen=%v", row, state.Words)
+					}
+				}
+				for _, name := range []string{"cache", "cache-v1"} {
+					if state.Words[name+"/deadlock"] || state.Words[name+"/panic"] {
+						t.Fatalf("declined shared opportunity consumed another shared word: %v", state.Words)
 					}
 				}
 			})

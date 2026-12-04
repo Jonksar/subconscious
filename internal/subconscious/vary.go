@@ -33,10 +33,9 @@ func agentMarkdown(m agent) string {
 	return fmt.Sprintf("---\nwords: %s\nwhen: %s\n---\n%s", strings.Join(m.Words, ", "), m.When, m.Instructions)
 }
 
-// loadVariants adds the stored variants to the population and pairs each
-// active variant with its active parent.
 func (a app) loadVariants(minds []agent, retired map[string]bool, includeRetired bool) []agent {
 	entries, _ := os.ReadDir(filepath.Join(a.state, variantsDir))
+	activeVariants := map[string]bool{}
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".json")
 		if !ok || !validAgent.MatchString(name) || slices.ContainsFunc(minds, func(m agent) bool { return m.Name == name }) {
@@ -51,9 +50,15 @@ func (a app) loadVariants(minds []agent, retired map[string]bool, includeRetired
 			continue
 		}
 		m.Name, m.Source = name, "variant of "+v.Parent
-		if !retired[name] && !retired[v.Parent] {
-			if i := slices.IndexFunc(minds, func(p agent) bool { return p.Name == v.Parent }); i >= 0 {
-				minds[i].Rival, m.Rival = name, v.Parent
+		if !retired[name] {
+			if activeVariants[v.Parent] && !includeRetired {
+				continue
+			}
+			activeVariants[v.Parent] = true
+			if !retired[v.Parent] {
+				if i := slices.IndexFunc(minds, func(p agent) bool { return p.Name == v.Parent }); i >= 0 && minds[i].Rival == "" {
+					minds[i].Rival, m.Rival = name, v.Parent
+				}
 			}
 		}
 		minds = append(minds, m)

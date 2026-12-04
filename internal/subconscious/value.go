@@ -66,10 +66,11 @@ type session struct {
 }
 
 type transcriptLine struct {
-	Type      string    `json:"type"`
-	Timestamp time.Time `json:"timestamp"`
-	IsMeta    bool      `json:"isMeta"`
-	Message   struct {
+	Type        string    `json:"type"`
+	Timestamp   time.Time `json:"timestamp"`
+	IsMeta      bool      `json:"isMeta"`
+	IsSidechain bool      `json:"isSidechain"`
+	Message     struct {
 		ID      string          `json:"id"`
 		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
@@ -78,9 +79,13 @@ type transcriptLine struct {
 }
 
 type contentBlock struct {
-	Type  string          `json:"type"`
-	Input json.RawMessage `json:"input"`
-	Text  string          `json:"text"`
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	Text      string          `json:"text"`
+	ToolUseID string          `json:"tool_use_id"`
+	IsError   bool            `json:"is_error"`
 }
 
 // priceStep prices one message from its own usage, or returns nil when any
@@ -124,6 +129,11 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 	var s session
 	reader := bufio.NewReaderSize(r, 1<<20)
 	stepOf := map[string]int{}
+	type pendingChange struct {
+		step   int
+		change change
+	}
+	pending := map[string]*pendingChange{}
 	turn := 0 // first step of the current human turn
 	add := func(class string, from, to int) {
 		s.discards = append(s.discards, discard{Class: class, Steps: to - from + 1, from: from, to: to})
@@ -132,7 +142,7 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 	for {
 		line, err := reader.ReadBytes('\n')
 		var l transcriptLine
-		if len(line) > 0 && json.Unmarshal(line, &l) == nil {
+		if len(line) > 0 && json.Unmarshal(line, &l) == nil && !l.IsSidechain {
 			var blocks []contentBlock
 			text := ""
 			if json.Unmarshal(l.Message.Content, &blocks) != nil {
@@ -151,22 +161,42 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 					s.steps = append(s.steps, step{at: l.Timestamp, cost: cost, read: rate.CacheRead / 1e6, write: rate.CacheWrite / 1e6})
 				}
 				for _, b := range blocks {
-					var in struct {
-						Target  string  `json:"file_path"`
-						Old     string  `json:"old_string"`
-						New     *string `json:"new_string"`
-						Content *string `json:"content"`
-					}
-					if b.Type != "tool_use" || json.Unmarshal(b.Input, &in) != nil {
+					if b.Type != "tool_use" || b.Name != "Edit" || b.ID == "" {
 						continue
 					}
-					if in.Target == "" || (in.New == nil && in.Content == nil) {
-						continue // not a write
+					if _, seen := pending[b.ID]; seen {
+						continue
 					}
-					c := change{target: in.Target, old: in.Old}
-					if in.New != nil {
-						c.new = *in.New
+					var in struct {
+						Target string  `json:"file_path"`
+						Old    *string `json:"old_string"`
+						New    *string `json:"new_string"`
 					}
+					if json.Unmarshal(b.Input, &in) != nil || in.Target == "" || in.Old == nil || in.New == nil {
+						continue
+					}
+					c := change{target: in.Target, old: *in.Old, new: *in.New}
+					pending[b.ID] = &pendingChange{step: i, change: c}
+				}
+			case l.Type == "user":
+				toolResult := false
+				for _, b := range blocks {
+					if b.Type == "text" && text == "" {
+						text = b.Text
+					}
+					if b.Type != "tool_result" {
+						continue
+					}
+					toolResult = true
+					p := pending[b.ToolUseID]
+					if p == nil {
+						continue
+					}
+					pending[b.ToolUseID] = nil
+					if b.IsError {
+						continue
+					}
+					i, c := p.step, p.change
 					for j := i; j >= 0 && c.old != ""; j-- { // exactly reverses an earlier write
 						if slices.ContainsFunc(s.steps[j].writes, func(p change) bool {
 							return p.target == c.target && p.new == c.old && p.old == c.new
@@ -177,16 +207,7 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 					}
 					s.steps[i].writes = append(s.steps[i].writes, c)
 				}
-			case l.Type == "user":
-				human := !l.IsMeta && text != ""
-				for _, b := range blocks {
-					if b.Type == "tool_result" {
-						human = false
-					} else if b.Type == "text" && !l.IsMeta && text == "" {
-						text, human = b.Text, true
-					}
-				}
-				if human && !strings.HasPrefix(strings.TrimSpace(text), "<") {
+				if !l.IsMeta && !toolResult && text != "" && !strings.HasPrefix(strings.TrimSpace(text), "<") {
 					if len(s.steps) > turn && correctionText.MatchString(text) {
 						add("corrected", turn, len(s.steps)-1)
 					}
@@ -309,14 +330,18 @@ type ruleValue struct {
 	PUsed            [3]float64  `json:"p_used_given_note"`
 	Research         *float64    `json:"research_usd_per_wake"`
 	Attention        *float64    `json:"attention_usd_per_note"`
+	Judging          *float64    `json:"judging_usd_per_note"`
 	BreakEven        *float64    `json:"break_even_usd_per_used_note"`
 	Utility          *[3]float64 `json:"utility_usd_per_wake"`
 	Call             string      `json:"call"`              // keep, retire, explore
 	Need             float64     `json:"need_for_learning"` // scales how many of this rule's notes are withheld
 	Wake             float64     `json:"wake_share"`        // share of this rule's stimuli that wake it
 	research         []float64
+	researchUnknown  bool
 	attention        []float64
 	attentionUnknown bool
+	judging          []float64
+	judgingUnknown   bool
 }
 
 type valueReport struct {
@@ -334,7 +359,6 @@ type valueReport struct {
 	NoteValue         estimate             `json:"note_value_usd"`
 	FollowedWithheld  estimate             `json:"agent_did_it_anyway_when_withheld"`
 	FollowedDelivered estimate             `json:"agent_did_it_when_delivered"`
-	Judging           *float64             `json:"judging_usd_per_note"`
 	UtilityPerWake    *float64             `json:"utility_usd_per_wake"` // wake-weighted mean over valued rules
 	Rules             []*ruleValue         `json:"rules"`
 	Unknown           []string             `json:"unknown,omitempty"`
@@ -421,6 +445,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	type job struct {
 		rule       *ruleValue
 		transcript string
+		research   *float64
 		tokens     float64
 		at         float64 // delivery, or expiry for a note that never arrived
 		delivered  bool
@@ -431,8 +456,6 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		judging    map[string]judgeAttempt
 	}
 	jobs, rules := map[string]*job{}, map[string]*ruleValue{}
-	var judging []float64
-	judgingUnknown := false
 	since := float64(now.Add(-time.Duration(days) * 24 * time.Hour).Unix())
 	for index, row := range rows {
 		j := jobs[row.Job]
@@ -449,7 +472,9 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		case row.Event == "finished":
 			j.tokens = float64(len(row.Note)) / 4
 			if usd, ok := known(row.Calls); ok {
-				j.rule.research = append(j.rule.research, usd)
+				j.research = &usd
+			} else {
+				j.rule.researchUnknown = true
 			}
 		case row.Event == "delivered" && !j.delivered: // a note delivered again is still one note
 			j.rule.Notes++
@@ -494,16 +519,21 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		group[0], group[1] = append(group[0], value), append(group[1], 1/probability)
 	}
 	for _, j := range jobs {
+		if j.research == nil {
+			j.rule.researchUnknown = true
+		} else {
+			j.rule.research = append(j.rule.research, *j.research)
+		}
 		if (j.delivered || j.withheld) && len(j.judging) > 0 {
 			total := 0.0
 			for _, attempt := range j.judging {
 				usd, known := known(attempt.calls)
 				if !attempt.finished || !known {
-					judgingUnknown = true
+					j.rule.judgingUnknown = true
 				}
 				total += usd
 			}
-			judging = append(judging, total)
+			j.rule.judging = append(j.rule.judging, total)
 		}
 		if j.followed != nil && j.held > 0 { // randomised: every note here had a known chance of either arm
 			value := 0.0
@@ -565,11 +595,6 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		report.Unknown = append(report.Unknown, "used-note value: needs at least two missed and two used notes in priced sessions")
 	}
 	report.NoteValue = g
-	if len(judging) > 0 && !judgingUnknown {
-		report.Judging = meanOf(judging).Mean
-	} else {
-		report.Unknown = append(report.Unknown, "judging cost: needs complete priced attempts for observed judge jobs")
-	}
 	// 4. Per-rule utility and the call.
 	wakes, notes, judged, usedN := 0, 0, 0, 0
 	for _, r := range rules {
@@ -578,13 +603,19 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	for _, r := range rules {
 		r.PNote = betaRate(r.Notes, r.Wakes, float64(notes)/float64(max(wakes, 1)))
 		r.PUsed = betaRate(r.Used, r.Judged, float64(usedN)/float64(max(judged, 1)))
-		r.Research, r.Attention = meanOf(r.research).Mean, meanOf(r.attention).Mean
+		r.Research, r.Attention, r.Judging = meanOf(r.research).Mean, meanOf(r.attention).Mean, meanOf(r.judging).Mean
+		if r.researchUnknown {
+			r.Research = nil
+		}
 		if r.attentionUnknown {
 			r.Attention = nil
 		}
+		if r.judgingUnknown {
+			r.Judging = nil
+		}
 		r.Call, r.Need = "explore", 1
-		if r.Research != nil && r.Attention != nil && report.Judging != nil {
-			perNote := *r.Attention + *report.Judging
+		if r.Research != nil && r.Attention != nil && r.Judging != nil {
+			perNote := *r.Attention + *r.Judging
 			breakEven := (*r.Research/r.PNote[1] + perNote) / r.PUsed[1]
 			r.BreakEven = &breakEven
 			if g.Lo != nil {
@@ -615,10 +646,13 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	}
 	slices.SortFunc(report.Rules, func(x, y *ruleValue) int { return strings.Compare(x.Agent+x.Stimulus, y.Agent+y.Stimulus) })
 	if slices.ContainsFunc(report.Rules, func(r *ruleValue) bool { return r.Research == nil }) {
-		report.Unknown = append(report.Unknown, "research cost: rules without a priced research run have no utility")
+		report.Unknown = append(report.Unknown, "research cost: rules need complete priced research runs")
 	}
 	if slices.ContainsFunc(report.Rules, func(r *ruleValue) bool { return r.Attention == nil }) {
 		report.Unknown = append(report.Unknown, "attention cost: rules need complete priced delivery observations")
+	}
+	if slices.ContainsFunc(report.Rules, func(r *ruleValue) bool { return r.Judging == nil }) {
+		report.Unknown = append(report.Unknown, "judging cost: rules need complete priced attempts for observed judge jobs")
 	}
 	return report, nil
 }
