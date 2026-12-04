@@ -175,6 +175,11 @@ unknown, never zero. Research, binding and judging calls must also carry a froze
 combine with these API-priced gains; quota estimates and calls without that rate stay unknown
 for their rule.
 
+Aggregate session spend and discarded work count only steps inside the reporting window. Missing
+timestamps exclude a session from priced aggregates; missing or out-of-order timestamps leave note
+attribution unknown. Subagent sidechains are excluded. Missing delivery observations or unknown
+attention costs leave the rule's mean attention cost unknown.
+
 Binding cost stays with the job recorded by the binder, including failed and retried attempts,
 whether its note is delivered, withheld, expired or merged. Each attempt is charged once; batch
 siblings do not share or repeat that charge. The `research` term includes this cost outside the
@@ -193,17 +198,15 @@ work completes whenever the last report is at least six hours old. Hooks do not 
 
 The policy holds two numbers per rule. `wake_share` is the share of a rule's stimuli that wake it:
 1 for a `keep` rule or one that cannot be valued yet, the fraction of its utility interval above
-zero for an `explore` rule, and 0.05 for a `retire` rule, so a retired rule still gathers the
+zero with a 0.05 floor for an `explore` rule, and 0.05 for a `retire` rule, so a retired rule still gathers the
 evidence that could bring it back. `need_for_learning` scales withholding (below). The hook draws
 both from a hash of the wake or job ID and reads only this file, never the ledger.
 
 A sub-mind retires only when `prompt`, `turns`, and each currently configured trigger word all have a
 `retire` call. Missing rules prevent retirement; removed words do not count. Variants follow the same
 rule, and a revived sub-mind gets seven days before a new report can retire it again.
-A configured sub-mind the report cannot keep, including a retired one, gets at most once a week and
-one sub-mind per report a variant written by Claude Fable 5.2 (or Opus 5.5)
-from its record; while both are active, the two split the parent's stimuli at random and are valued separately, so
-selection between them needs no other rule ([Persistence](how-it-works.md#persistence)).
+Automatic variation uses the same value report. See [Persistence](how-it-works.md#persistence) for
+writer models, eligibility, limits and settings.
 
 The dashboard's "Rule utility over time" section plots wake-weighted utility per 1,000 wakes among
 valued rules across the reports in the history. The summary and chart tooltips show how many rules

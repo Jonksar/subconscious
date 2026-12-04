@@ -6,8 +6,9 @@ package subconscious
 //	U = pNote · (pUsed·G − attention − judging) − research
 //
 // pNote, pUsed and every cost are measured per rule. G, the worth of one used
-// note, is one population-wide number: discarded main-agent work that follows a
-// missed note minus the same after a used note. Nothing is re-run and no model
+// note, starts as discarded main-agent work after a missed note minus the same
+// after a used note. With enough random withholding, discarded work after
+// withheld minus delivered notes replaces pUsed·G. Nothing is re-run and no model
 // is called. Unknown prices stay unknown. The scan reads the host's transcripts
 // by shape (messages, tool calls, results), so no task domain is assumed.
 

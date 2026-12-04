@@ -17,7 +17,7 @@ not in another, and sub-minds learn that difference from what was taken up where
 the evaluation strengthens or weakens whatever produced them. Repeated often enough, a deliberate response
 becomes automatic.
 
-![Sub-minds sit in the unconscious mind around the main agent. Those whose trigger fits are woken and exchange notes with the main agent's awareness, at whose centre is attention. Others stay asleep, and one whose notes went unused is retired.](mind-system.svg)
+![Sub-minds sit in the unconscious mind around the main agent. Those whose trigger fits are woken and exchange notes with the main agent's awareness, at whose centre is attention. Others stay asleep, and one whose rules all receive a retire call is retired.](mind-system.svg)
 
 ## The loop, step by step
 
@@ -38,9 +38,9 @@ flowchart TB
   B --> AW
   AT -->|"used"| F["<b>Follow-up</b><br/>the sub-mind reads what the agent did next"]
   AW -.->|"passed over: ignored"| F
-  F --> R["<b>Record</b> of verdicts per sub-mind"]
-  R -->|"proves useful: persists"| M
-  R -.->|"not useful enough: retires"| X(["Retired: stops waking"])
+  F --> R["<b>Rule value</b> from verdicts, costs and discarded work"]
+  R -->|"keep or explore: learned wake share"| M
+  R -.->|"all rules retire"| X(["Retired: stops waking"])
 ```
 
 ## Vocabulary
@@ -62,9 +62,9 @@ flowchart TB
 | Follow-up | Results are evaluated and the evaluation reaches the process that produced them | The sub-mind reads what the main agent did after its note and records a verdict |
 | Record | What a sub-mind has learned about its own worth | Its wakes, declines, notes and verdicts, read on its next run |
 | Checking in | Looking on a rhythm instead of waiting to notice | The wake every N steps |
-| Interval | Content that is consistently passed over is presented less often | Each sub-mind's learned tool-call interval for [periodic checks](how-it-works.md#which-prompts-are-researched) |
+| Interval | Looking on a rhythm | A fixed tool-call interval for [periodic checks](how-it-works.md#which-prompts-are-researched); learned wake shares control how often each rule runs |
 | Retirement | Content that is consistently passed over stops being presented | A sub-mind that fails its [persistence check](how-it-works.md#persistence) stops waking until revived |
-| Reprogramming | Deliberate, repeated correction changes the automatic response | `subconscious tune`, which rewrites a sub-mind's file from its record |
+| Reprogramming | Deliberate, repeated correction changes the automatic response | `subconscious tune` and [automatic variation](how-it-works.md#persistence), which revise instructions from a sub-mind's record |
 
 ## Where the tool follows the model
 
@@ -81,12 +81,9 @@ flowchart TB
 ## Where it cannot
 
 - **The research model does not change.** A real sub-mind rewires itself. Here learning is explicit state:
-  the record a sub-mind reads, and the file `tune` rewrites.
+  the record a sub-mind reads, learned wake shares and revised instructions.
 - **A note arrives late.** Projection in the model is moment by moment. Research takes about half a minute,
-  and the main agent has often moved on. A note ignored as `late` is a timing fault and does not count
-  against the research.
+  and the main agent has often moved on. The [value report](inventor-utility.md#rule-value) treats a note
+  ignored as `late` as a missed note.
 - **Self-assessment is lenient.** A sub-mind judging its own note leans towards `used`, so a `used` verdict
   must quote the agent's action word for word, and the quote is checked against the transcript.
-- **Rewriting is deliberate, not automatic.** The model's habits form by themselves. Here a stronger model
-  rewrites a sub-mind's words, trigger and instructions, only when asked, and shows the change before
-  applying it.

@@ -17,8 +17,8 @@ import (
 // model proposes a revised version of it. The variant and its parent then
 // split the parent's stimuli at random, so both are measured on the same
 // situations, and the value report keeps or retires each like any other rule.
-// Selection needs no extra machinery: a variant that does worse is retired, a
-// parent beaten by its variant is retired the same way.
+// Both face the same absolute utility test; their comparison adds no separate
+// selection rule.
 
 const variantsDir = "variants"
 

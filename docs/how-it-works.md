@@ -40,10 +40,8 @@ whether the finding adds anything. An answer with `repeats` set to true sends no
 sets `useful` to true.
 
 If an interrupted delivery leaves a claimed note without a receipt, a detached recovery command checks
-the ledger before that note becomes eligible again. The same detached command expires stale notes and
-reconciles interrupted cadence updates; hooks never read the ledger or call a model. A tool hook keeps
-incrementing the affected sub-mind's step counter and defers its periodic wake until reconciliation.
-Other sub-minds can still wake.
+the ledger before that note becomes eligible again. The same detached command expires stale notes;
+hooks never read the ledger or call a model.
 
 Jobs woken by one hook share a group ID. The hook holds their notes while another job in that group is
 running. Other notes can still be delivered. The wait starts when the first note in the group is saved.
@@ -117,7 +115,7 @@ and the agents' own transcripts over the last seven days when the last report is
 - **explore**: anything in between.
 
 Each rule then wakes on a share of its stimuli: all of them when kept or not yet valued, the share of its
-utility interval above zero while exploring, and 5% when retired, so a retired rule can still recover.
+utility interval above zero while exploring with a 5% floor, and 5% when retired, so a retired rule can still recover.
 A sub-mind retires as a whole only when every currently configured rule is retired: `prompt`, `turns`,
 and each trigger word separately. A configured rule missing from the report is undecided and prevents
 retirement; a removed word no longer counts. This applies to variants too. The report writes a `retired`
