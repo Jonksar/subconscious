@@ -29,6 +29,7 @@
   const costPerUsed = (spend) =>
     spend.per_used_usd != null ? money(spend.per_used_usd) : spend.per_used_tokens != null ? tokens(spend.per_used_tokens) : "—";
   const money = (value) => (value == null ? "Unpriced" : dollars.format(value));
+  const signedMoney = (value) => (value > 0 ? "+" : "") + money(value === 0 ? 0 : value);
   const unpriced = (spend) => (spend.unpriced_runs ? number(spend.unpriced_runs) + " runs unpriced" : "");
   const write = (id, value) => {
     $(id).textContent = value;
@@ -199,7 +200,7 @@
     });
   }
   function netLabel(item) {
-    return item.net_usd == null ? money(item.known_net_usd) + " known subtotal" : money(item.net_usd);
+    return item.net_usd == null ? signedMoney(item.known_net_usd) + " known subtotal" : signedMoney(item.net_usd);
   }
   // Utility sign: what the scored decisions say, complete or not.
   function netValue(item) {
@@ -252,7 +253,7 @@
     const call = verdict(utility);
     write("net-verdict", call.text);
     tone($("net-verdict"), call.tone);
-    write("net", measured ? money(netValue(utility)) : number(utility.paired) + " paired decisions");
+    write("net", measured ? signedMoney(netValue(utility)) : number(utility.paired) + " paired decisions");
     tone($("net"), call.tone);
     $("net").classList.toggle("words", !measured);
     write(
@@ -264,7 +265,7 @@
         (!measured
           ? "Selected decisions"
           : utility.per_100_usd != null
-            ? money(utility.per_100_usd) + " per 100 decisions · Selected decisions"
+            ? signedMoney(utility.per_100_usd) + " per 100 decisions · Selected decisions"
             : "Known subtotal, incomplete coverage · Selected decisions"),
     );
     const warnings = [];

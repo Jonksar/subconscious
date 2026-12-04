@@ -193,7 +193,9 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
 
   // Utility leads the page: the verdict and amount carry the sign in words and color.
   const scored = (net, known) => ({
-    utility: { scored: 3, paired: 3, eligible: 4, net_usd: net, known_net_usd: known, inventor: {},
+    utility: { scored: 3, paired: 3, eligible: 4, net_usd: net, known_net_usd: known,
+      per_100_usd: net == null ? null : net / 3 * 100,
+      inventor: { own_usd: 1, net_usd: net, known_net_usd: known },
       versions: [{ id: "v1", name: "research", scored: 3, eligible: 4, net_usd: net, known_net_usd: known }] },
   });
   const tones = (id) => ["gain", "loss"].filter((name) => $(id).classList.contains(name));
@@ -205,13 +207,31 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.deepEqual(tones("net-verdict"), ["loss"]);
   assert.deepEqual(tones("net"), ["loss"]);
   assert.match($("net-detail").textContent, /Known subtotal, incomplete coverage/);
+  assert.equal(netCell().textContent, "-$0.15 known subtotal");
   assert.deepEqual(["gain", "loss"].filter((name) => netCell().classList.contains(name)), ["loss"]);
   poll();
   await succeed(requests.at(-1), true, 3, scored(0.42, 0.42));
   assert.equal($("net-verdict").textContent, "▲ Saving money");
+  assert.equal($("net").textContent, "+$0.42");
+  assert.equal(netCell().textContent, "+$0.42");
+  assert.match($("net-detail").textContent, /\+\$14\.00 per 100 decisions/);
+  assert.match($("inventor-summary").textContent, /\$1\.00 inventor spend.*\+\$0\.42 net rollup/);
+  assert.equal($("total-spend").textContent, "$1.00");
   assert.deepEqual(tones("net"), ["gain"]);
   poll();
-  await succeed(requests.at(-1), true, 3, scored(0, 0));
+  await succeed(requests.at(-1), true, 3, scored(null, 0.42));
+  assert.equal($("net").textContent, "+$0.42");
+  assert.equal(netCell().textContent, "+$0.42 known subtotal");
+  assert.match($("net-detail").textContent, /Known subtotal, incomplete coverage/);
+  assert.match($("inventor-summary").textContent, /\+\$0\.42 known subtotal net rollup/);
+  poll();
+  await succeed(requests.at(-1), true, 3, scored(-0.15, -0.15));
+  assert.equal($("net").textContent, "-$0.15");
+  assert.equal(netCell().textContent, "-$0.15");
+  poll();
+  await succeed(requests.at(-1), true, 3, scored(-0, -0));
   assert.equal($("net-verdict").textContent, "Break-even");
+  assert.equal($("net").textContent, "$0.00");
+  assert.equal(netCell().textContent, "$0.00");
   assert.deepEqual(tones("net"), []);
 });
