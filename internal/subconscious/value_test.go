@@ -96,9 +96,9 @@ func transcriptValue(t *testing.T, tr transcript, more ...transcript) valueRepor
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
 	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
 		map[string]any{"event": "started", "job": "note", "agent": "rule", "stimulus": "prompt", "at": valueT0.Unix() - 30, "transcript": path},
-		map[string]any{"event": "finished", "job": "note", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+		map[string]any{"event": "finished", "job": "note", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 		map[string]any{"event": "delivered", "job": "note", "at": valueT0.Unix() - 30},
-		map[string]any{"event": "utility_attempt_finished", "job": "note", "phase": "judge", "priced_calls": []map[string]any{{"usd": .001}}})
+		map[string]any{"event": "utility_attempt_finished", "job": "note", "phase": "judge", "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}})
 	var report valueReport
 	if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
 		t.Fatal(err)
@@ -342,9 +342,9 @@ func TestValueLeavesNoteAttributionUnknownForInvalidTimestampCoverage(t *testing
 			wake := func(job, event string) {
 				rows := []map[string]any{
 					{"event": "started", "job": job, "agent": "good", "stimulus": "prompt", "at": at, "transcript": path},
-					{"event": "finished", "job": job, "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+					{"event": "finished", "job": job, "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 					{"event": event, "job": job, "at": at + 30, "withhold_p": .5},
-					{"event": "utility_attempt_finished", "job": job, "phase": "judge", "priced_calls": []map[string]any{{"usd": .001}}},
+					{"event": "utility_attempt_finished", "job": job, "phase": "judge", "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 				}
 				if event == "delivered" {
 					rows = append(rows, map[string]any{"event": "reviewed", "job": job, "verdict": "used"})
@@ -410,7 +410,7 @@ func valueFixture(t *testing.T, research any) app {
 		return path
 	}
 	ledger, at := filepath.Join(a.state, "ledger.jsonl"), float64(valueT0.Unix())
-	calls := func(usd any) []map[string]any { return []map[string]any{{"usd": usd, "rate": nil}} }
+	calls := func(usd any) []map[string]any { return []map[string]any{{"usd": usd, "rate": valueBook.Rates[0]}} }
 	wake := func(agent string, i int, usd any, transcript string, more ...map[string]any) {
 		job := fmt.Sprint(agent, i)
 		rows := []map[string]any{
@@ -496,7 +496,9 @@ func TestValueKeepsMixedResearchCostsUnknownForOnlyTheirRule(t *testing.T) {
 		finished bool
 		calls    []map[string]any
 	}{
-		{"partially priced run", true, []map[string]any{{"usd": .001}, {"usd": nil}}},
+		{"partially priced run", true, []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}, {"usd": nil, "rate": valueBook.Rates[0]}}},
+		{"quota research", true, []map[string]any{{"usd": 100, "rate": priceRate{Basis: "quota_estimate"}}}},
+		{"missing frozen research rate", true, []map[string]any{{"usd": 100}}},
 		{"missing research bill", true, nil},
 		{"unfinished research run", false, nil},
 	} {
@@ -517,8 +519,11 @@ func TestValueKeepsMixedResearchCostsUnknownForOnlyTheirRule(t *testing.T) {
 			if len(report.Rules) != 2 || !slices_contains(report.Unknown, "research cost") {
 				t.Fatalf("research report = %+v", report)
 			}
+			if report.NoteValue.Mean == nil || *report.NoteValue.Mean != 2 {
+				t.Fatalf("API-priced note value = %+v, want $2", report.NoteValue)
+			}
 			for _, r := range report.Rules {
-				if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || a.policy()["good/prompt"].Wake != 1) {
+				if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["good/prompt"].Wake != 1) {
 					t.Fatalf("incomplete research cost was valued: %+v", r)
 				}
 				if r.Agent == "bad" && (r.Research == nil || *r.Research != 1 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
@@ -562,7 +567,7 @@ func TestValueLeavesUnknownAttentionUnpriced(t *testing.T) {
 			}
 			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
 				map[string]any{"event": "started", "job": "unpriced", "agent": "good", "stimulus": "prompt", "at": at, "transcript": path},
-				map[string]any{"event": "finished", "job": "unpriced", "note": "a useful note", "priced_calls": []map[string]any{{"usd": .001}}},
+				map[string]any{"event": "finished", "job": "unpriced", "note": "a useful note", "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 				map[string]any{"event": "delivered", "job": "unpriced", "at": deliveryAt})
 			if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
 				t.Fatal(err)
@@ -610,9 +615,9 @@ func TestValueBoundsNegativeReturnsAndThrottlesExploration(t *testing.T) {
 			at := float64(valueT0.Unix())
 			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
 				map[string]any{"event": "started", "job": "young", "agent": "young", "stimulus": "prompt", "at": at, "transcript": filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "used0.jsonl")},
-				map[string]any{"event": "finished", "job": "young", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+				map[string]any{"event": "finished", "job": "young", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 				map[string]any{"event": "delivered", "job": "young", "at": at + 30},
-				map[string]any{"event": "utility_attempt_finished", "job": "young", "phase": "judge", "priced_calls": []map[string]any{{"usd": 100}}})
+				map[string]any{"event": "utility_attempt_finished", "job": "young", "phase": "judge", "priced_calls": []map[string]any{{"usd": 100, "rate": valueBook.Rates[0]}}})
 			report, err := a.learn(valueT0.Add(time.Hour), true)
 			if err != nil || report.NoteValue.Lo == nil {
 				t.Fatalf("learn = %+v, %v", report, err)
@@ -648,10 +653,10 @@ func TestValuePricesEachRulesJudgingSeparately(t *testing.T) {
 		job := fmt.Sprint("expensive", i)
 		checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
 			map[string]any{"event": "started", "job": job, "agent": "expensive", "stimulus": "prompt", "at": at, "transcript": filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "used0.jsonl")},
-			map[string]any{"event": "finished", "job": job, "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+			map[string]any{"event": "finished", "job": job, "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 			map[string]any{"event": "delivered", "job": job, "at": at + 30},
 			map[string]any{"event": "reviewed", "job": job, "verdict": "used"},
-			map[string]any{"event": "utility_attempt_finished", "job": job, "phase": "judge", "attempt_id": "judge", "priced_calls": []map[string]any{{"usd": 100}}})
+			map[string]any{"event": "utility_attempt_finished", "job": job, "phase": "judge", "attempt_id": "judge", "priced_calls": []map[string]any{{"usd": 100, "rate": valueBook.Rates[0]}}})
 	}
 	if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
 		t.Fatal(err)
@@ -691,20 +696,20 @@ func TestValueJudgingChargesAllAttemptsPerNote(t *testing.T) {
 	at := float64(valueT0.Unix())
 	checkinRows(t, ledger,
 		map[string]any{"event": "utility_attempt_started", "job": "good0", "phase": "judge", "attempt_id": "retry"},
-		map[string]any{"event": "utility_attempt_finished", "job": "good0", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .02}}},
-		map[string]any{"event": "utility_attempt_finished", "job": "good0", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .02}}},
+		map[string]any{"event": "utility_attempt_finished", "job": "good0", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .02, "rate": valueBook.Rates[0]}}},
+		map[string]any{"event": "utility_attempt_finished", "job": "good0", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .02, "rate": valueBook.Rates[0]}}},
 		map[string]any{"event": "utility_attempt_started", "job": "good0", "phase": "judge", "attempt_id": "manual"},
-		map[string]any{"event": "utility_attempt_finished", "job": "good0", "phase": "judge", "attempt_id": "manual", "priced_calls": []map[string]any{{"usd": .03}}},
+		map[string]any{"event": "utility_attempt_finished", "job": "good0", "phase": "judge", "attempt_id": "manual", "priced_calls": []map[string]any{{"usd": .03, "rate": valueBook.Rates[0]}}},
 		map[string]any{"event": "started", "job": "held", "agent": "good", "stimulus": "prompt", "at": at},
-		map[string]any{"event": "finished", "job": "held", "note": "withheld note", "priced_calls": []map[string]any{{"usd": .001}}},
+		map[string]any{"event": "finished", "job": "held", "note": "withheld note", "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 		map[string]any{"event": "withheld", "job": "held", "at": at + 30, "withhold_p": .5},
 		map[string]any{"event": "utility_attempt_started", "job": "held", "phase": "judge", "attempt_id": "retry"},
-		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .04}}},
-		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .04}}},
+		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .04, "rate": valueBook.Rates[0]}}},
+		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": .04, "rate": valueBook.Rates[0]}}},
 		map[string]any{"event": "utility_attempt_started", "job": "held", "phase": "judge", "attempt_id": "manual"},
-		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "manual", "priced_calls": []map[string]any{{"usd": .01}}},
+		map[string]any{"event": "utility_attempt_finished", "job": "held", "phase": "judge", "attempt_id": "manual", "priced_calls": []map[string]any{{"usd": .01, "rate": valueBook.Rates[0]}}},
 		map[string]any{"event": "started", "job": "unjudged", "agent": "good", "stimulus": "prompt", "at": at},
-		map[string]any{"event": "finished", "job": "unjudged", "priced_calls": []map[string]any{{"usd": .001}}},
+		map[string]any{"event": "finished", "job": "unjudged", "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 		map[string]any{"event": "withheld", "job": "unjudged", "at": at + 30, "withhold_p": .5})
 	if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
 		t.Fatal(err)
@@ -733,10 +738,12 @@ func TestValueJudgingKeepsIncompleteAttemptCostsUnknown(t *testing.T) {
 		name, job, event string
 		calls            []map[string]any
 	}{
-		{"unpriced retry", "good0", "utility_attempt_finished", []map[string]any{{"usd": .02}, {"usd": nil}}},
+		{"unpriced retry", "good0", "utility_attempt_finished", []map[string]any{{"usd": .02, "rate": valueBook.Rates[0]}, {"usd": nil, "rate": valueBook.Rates[0]}}},
+		{"quota judging", "good0", "utility_attempt_finished", []map[string]any{{"usd": 100, "rate": priceRate{Basis: "quota_estimate"}}}},
+		{"missing frozen judging rate", "good0", "utility_attempt_finished", []map[string]any{{"usd": 100}}},
 		{"missing retry bill", "good0", "utility_attempt_finished", nil},
 		{"unfinished retry", "good0", "utility_attempt_started", nil},
-		{"unpriced withheld job", "held", "utility_attempt_finished", []map[string]any{{"usd": nil}}},
+		{"unpriced withheld job", "held", "utility_attempt_finished", []map[string]any{{"usd": nil, "rate": valueBook.Rates[0]}}},
 		{"unfinished withheld job", "held", "utility_attempt_started", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -744,7 +751,7 @@ func TestValueJudgingKeepsIncompleteAttemptCostsUnknown(t *testing.T) {
 			at := float64(valueT0.Unix())
 			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
 				map[string]any{"event": "started", "job": "held", "agent": "good", "stimulus": "prompt", "at": at},
-				map[string]any{"event": "finished", "job": "held", "priced_calls": []map[string]any{{"usd": .001}}},
+				map[string]any{"event": "finished", "job": "held", "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 				map[string]any{"event": "withheld", "job": "held", "at": at + 30, "withhold_p": .5},
 				map[string]any{"event": tc.event, "job": tc.job, "phase": "judge", "attempt_id": "unknown", "priced_calls": tc.calls})
 			if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
@@ -757,8 +764,11 @@ func TestValueJudgingKeepsIncompleteAttemptCostsUnknown(t *testing.T) {
 			if !slices_contains(report.Unknown, "judging cost") {
 				t.Fatalf("unknown = %v", report.Unknown)
 			}
+			if report.NoteValue.Mean == nil || *report.NoteValue.Mean != 2 {
+				t.Fatalf("API-priced note value = %+v, want $2", report.NoteValue)
+			}
 			for _, r := range report.Rules {
-				if r.Agent == "good" && (r.Judging != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || a.policy()["good/prompt"].Wake != 1) {
+				if r.Agent == "good" && (r.Judging != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["good/prompt"].Wake != 1) {
 					t.Fatalf("incomplete judging cost was valued: %+v", r)
 				}
 				if r.Agent == "bad" && (r.Judging == nil || math.Abs(*r.Judging-.001) > 1e-12 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
@@ -788,17 +798,17 @@ func TestValueChargesBindingToItsOwnerAcrossNoteStates(t *testing.T) {
 			at := float64(valueT0.Unix())
 			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
 				map[string]any{"event": "started", "job": "owner", "agent": "good", "stimulus": "prompt", "at": at, "group": "batch", "transcript": filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "used0.jsonl")},
-				map[string]any{"event": "finished", "job": "owner", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+				map[string]any{"event": "finished", "job": "owner", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 				map[string]any{"event": "started", "job": "sibling", "agent": "bad", "stimulus": "prompt", "at": at, "group": "batch"},
-				map[string]any{"event": "finished", "job": "sibling", "note": "sibling note", "priced_calls": []map[string]any{{"usd": 1}}},
+				map[string]any{"event": "finished", "job": "sibling", "note": "sibling note", "priced_calls": []map[string]any{{"usd": 1, "rate": valueBook.Rates[0]}}},
 				map[string]any{"event": "utility_attempt_started", "job": "owner", "phase": "binding", "attempt_id": "failed"},
-				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "failed", "exit": 7, "priced_calls": []map[string]any{{"usd": 40}}},
-				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "failed", "exit": 7, "priced_calls": []map[string]any{{"usd": 40}}},
+				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "failed", "exit": 7, "priced_calls": []map[string]any{{"usd": 40, "rate": valueBook.Rates[0]}}},
+				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "failed", "exit": 7, "priced_calls": []map[string]any{{"usd": 40, "rate": valueBook.Rates[0]}}},
 				map[string]any{"event": "bind-failed", "group": "batch"},
 				map[string]any{"event": "utility_attempt_started", "job": "owner", "phase": "binding", "attempt_id": "retry"},
-				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": 60}}},
+				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": 60, "rate": valueBook.Rates[0]}}},
 				map[string]any{"event": "utility_attempt_started", "job": "owner", "phase": "binding", "attempt_id": "retry"},
-				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": 60}}},
+				map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "retry", "priced_calls": []map[string]any{{"usd": 60, "rate": valueBook.Rates[0]}}},
 				map[string]any{"event": state, "job": "owner", "at": at + 30, "withhold_p": .5, "into": "sibling"})
 			if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
 				t.Fatal(err)
@@ -834,7 +844,9 @@ func TestValueKeepsIncompleteBindingCostsUnknownForOnlyTheirOwner(t *testing.T) 
 			name, event string
 			calls       []map[string]any
 		}{
-			{"partially priced retry", "utility_attempt_finished", []map[string]any{{"usd": .02}, {"usd": nil}}},
+			{"partially priced retry", "utility_attempt_finished", []map[string]any{{"usd": .02, "rate": valueBook.Rates[0]}, {"usd": nil, "rate": valueBook.Rates[0]}}},
+			{"quota binding", "utility_attempt_finished", []map[string]any{{"usd": 100, "rate": priceRate{Basis: "quota_estimate"}}}},
+			{"missing frozen binding rate", "utility_attempt_finished", []map[string]any{{"usd": 100}}},
 			{"missing retry bill", "utility_attempt_finished", nil},
 			{"unfinished retry", "utility_attempt_started", nil},
 		} {
@@ -843,10 +855,10 @@ func TestValueKeepsIncompleteBindingCostsUnknownForOnlyTheirOwner(t *testing.T) 
 				at := float64(valueT0.Unix())
 				checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
 					map[string]any{"event": "started", "job": "owner", "agent": "good", "stimulus": "prompt", "at": at, "group": "batch", "transcript": filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "used0.jsonl")},
-					map[string]any{"event": "finished", "job": "owner", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+					map[string]any{"event": "finished", "job": "owner", "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
 					map[string]any{"event": "started", "job": "sibling", "agent": "bad", "stimulus": "prompt", "at": at, "group": "batch"},
-					map[string]any{"event": "finished", "job": "sibling", "priced_calls": []map[string]any{{"usd": 1}}},
-					map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "priced", "priced_calls": []map[string]any{{"usd": .01}}},
+					map[string]any{"event": "finished", "job": "sibling", "priced_calls": []map[string]any{{"usd": 1, "rate": valueBook.Rates[0]}}},
+					map[string]any{"event": "utility_attempt_finished", "job": "owner", "phase": "binding", "attempt_id": "priced", "priced_calls": []map[string]any{{"usd": .01, "rate": valueBook.Rates[0]}}},
 					map[string]any{"event": "utility_attempt_started", "job": "owner", "phase": "binding", "attempt_id": "unknown"},
 					map[string]any{"event": tc.event, "job": "owner", "phase": "binding", "attempt_id": "unknown", "priced_calls": tc.calls},
 					map[string]any{"event": state, "job": "owner", "at": at + 30, "withhold_p": .5, "into": "sibling"})
@@ -860,8 +872,15 @@ func TestValueKeepsIncompleteBindingCostsUnknownForOnlyTheirOwner(t *testing.T) 
 				if len(report.Rules) != 2 || !slices_contains(report.Unknown, "research cost") {
 					t.Fatalf("binding report = %+v", report)
 				}
+				wantGain := 2.0
+				if state == "expired" {
+					wantGain = 4.0 / 3
+				}
+				if report.NoteValue.Mean == nil || math.Abs(*report.NoteValue.Mean-wantGain) > 1e-12 {
+					t.Fatalf("API-priced note value = %+v, want $%v", report.NoteValue, wantGain)
+				}
 				for _, r := range report.Rules {
-					if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || a.policy()["good/prompt"].Wake != 1) {
+					if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["good/prompt"].Wake != 1) {
 						t.Fatalf("incomplete binding cost was valued: %+v", r)
 					}
 					if r.Agent == "bad" && (r.Research == nil || *r.Research != 1 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
@@ -878,6 +897,7 @@ func slices_contains(list []string, part string) bool {
 }
 
 func init() {
+	os.Setenv("SUBCONSCIOUS_WITHHOLD", "0")
 	os.Setenv("SUBCONSCIOUS_VARY", "0")
 	if _, set := os.LookupEnv("SUBCONSCIOUS_PRICE_CARD"); !set {
 		os.Setenv("SUBCONSCIOUS_PRICE_CARD", "") // never the developer's own card
@@ -1104,6 +1124,7 @@ func TestLearnHonorsActiveClaimAndReleasesItOnFailure(t *testing.T) {
 }
 
 func TestWithholdingUsesSeparateTriggerWordRules(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
 	h := newHookHarness(t)
 	a := h.a
 	if err := writeJSON(filepath.Join(a.state, "rules.json"), map[string]rulePolicy{
@@ -1150,17 +1171,30 @@ func TestWithholdingUsesSeparateTriggerWordRules(t *testing.T) {
 func TestHookWithholdingUsesPolicyAndStableJobHash(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
+		env       string
 		need      float64
 		known     bool
 		p         float64
 		held      bool
 		heldWorld bool
 	}{
-		{"unmeasured", 0, false, .5, true, true},
-		{"learning", .4, true, .2, true, false},
-		{"decided", 0, true, 0, false, false},
+		{"unmeasured", "1", 0, false, .5, true, true},
+		{"learning", "1", .4, true, .2, true, false},
+		{"decided", "1", 0, true, 0, false, false},
+		{"zero", "0", 1, true, 0, false, false},
+		{"unset", "", .4, true, .2, true, false},
+		{"empty", "", .4, true, .2, true, false},
+		{"numeric nonzero", "0.1", .4, true, .2, true, false},
+		{"zero-like", "0.0", .4, true, .2, true, false},
+		{"malformed", "no", .4, true, .2, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", tc.env)
+			if tc.name == "unset" {
+				if err := os.Unsetenv("SUBCONSCIOUS_WITHHOLD"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for range 3 {
 				for _, job := range []string{"hello", "world"} {
 					h := newHookHarness(t)
@@ -1184,6 +1218,9 @@ func TestHookWithholdingUsesPolicyAndStableJobHash(t *testing.T) {
 					if rows := hookEvents(t, h.a.state, event); len(rows) != 1 || rows[0]["withhold_p"] != tc.p || strings.Contains(output, hookNote) == held {
 						t.Fatalf("job %q: output %q, %s rows %v", job, output, event, rows)
 					}
+					if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 1 {
+						t.Fatalf("job %q followups = %v, %v", job, pending, err)
+					}
 					if _, err := os.Stat(filepath.Join(h.a.state, "withheld.json")); !os.IsNotExist(err) {
 						t.Fatalf("withholding created counter state: %v", err)
 					}
@@ -1194,6 +1231,7 @@ func TestHookWithholdingUsesPolicyAndStableJobHash(t *testing.T) {
 }
 
 func TestWithholdingRestoresNoteAfterTerminalPublicationFailure(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
 	h := newHookHarness(t)
 	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{"research/": {Need: 1, Wake: 1}}); err != nil {
 		t.Fatal(err)
@@ -1233,6 +1271,7 @@ func TestWithholdingRestoresNoteAfterTerminalPublicationFailure(t *testing.T) {
 }
 
 func TestHookWithholdsByNeedAndStillChecksIn(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
 	h := newHookHarness(t)
 	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{"research/": {Need: 1, Wake: 1}}); err != nil {
 		t.Fatal(err)

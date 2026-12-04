@@ -366,7 +366,7 @@ type valueReport struct {
 func known(calls []pricedCall) (float64, bool) {
 	total := 0.0
 	for _, c := range calls {
-		if c.USD == nil {
+		if c.USD == nil || c.Rate == nil || c.Rate.Basis != "api" {
 			return 0, false
 		}
 		total += *c.USD
@@ -727,6 +727,9 @@ func (a app) valueCLI(args []string, out io.Writer) error {
 const withholdMax = 0.5
 
 func (a app) withholdRate(note noteRecord) float64 {
+	if os.Getenv("SUBCONSCIOUS_WITHHOLD") == "0" {
+		return 0
+	}
 	limit := withholdMax
 	rule := agentName(note.Agent) + "/" + ruleStimulus(note.Stimulus, note.Word)
 	if p, known := a.policy()[rule]; known { // no report yet, or a new rule: the need is greatest

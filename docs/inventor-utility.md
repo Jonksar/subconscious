@@ -171,7 +171,9 @@ independent of what the task is: the next human message rejects the turn (`corre
 write exactly reverses an earlier write to the same target (`undone`). Each main-agent message is
 priced once from its own usage with the card in `SUBCONSCIOUS_PRICE_CARD`. A message with an unknown
 model or a non-standard tier, region or speed has no price, and anything it touches is reported as
-unknown, never zero.
+unknown, never zero. Research, binding and judging calls must also carry a frozen `api` rate to
+combine with these API-priced gains; quota estimates and calls without that rate stay unknown
+for their rule.
 
 Binding cost stays with the job recorded by the binder, including failed and retried attempts,
 whether its note is delivered, withheld, expired or merged. Each attempt is charged once; batch
@@ -217,6 +219,9 @@ asking whether the agent did on its own what the note said, and records a `check
 counts toward a sub-mind's used rate or retirement. Once 20 withheld and 20 delivered
 notes sit in priced sessions, `G` becomes discarded work after withheld notes minus after delivered
 ones, per delivered note, weighted by the logged probabilities.
+
+Set `SUBCONSCIOUS_WITHHOLD=0` to disable withholding. Unset or any other value keeps the fixed
+policy below; the variable does not set a probability.
 
 Withholding costs the value of the note, so it follows the need for learning. The share for a rule
 is the fixed ceiling of 0.5 times that rule's need: 1 while zero sits
