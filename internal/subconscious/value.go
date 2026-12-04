@@ -1,0 +1,524 @@
+package subconscious
+
+// Value of a rule, estimated from logs alone. A rule is one sub-mind under one
+// stimulus. Its utility per wake follows ACT-R's production utility U = P·G − C:
+//
+//	U = pNote · (pUsed·G − attention − judging) − research
+//
+// pNote, pUsed and every cost are measured per rule. G, the worth of one used
+// note, is one population-wide number: discarded main-agent work that follows a
+// missed note minus the same after a used note. Nothing is re-run and no model
+// is called. Unknown prices stay unknown. The scan reads the host's transcripts
+// by shape (messages, tool calls, results), so no task domain is assumed.
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"gonum.org/v1/gonum/stat"
+	"gonum.org/v1/gonum/stat/distuv"
+)
+
+const (
+	creditWindow  = 30 * time.Minute // a discard is credited to notes that arrived this long before it
+	minExperience = 20               // wakes before a rule may be retired (XCS theta_del)
+	priorStrength = 4.0              // pseudo-observations shrinking a rule's rates to the population's
+	interval90    = 0.05             // tail mass on each side of every reported interval
+)
+
+var correctionText = regexp.MustCompile(`(?i)(^\s*(no|nope)\b[ ,.!]|that'?s (wrong|not (it|right|what))|not what i (asked|meant|wanted)|you (broke|missed|forgot)|\b(revert|undo) (that|this|it)\b|wrong (approach|assumption|direction|one)|still (broken|failing|wrong)|(doesn'?t|does not|didn'?t) work)`)
+
+// A step is one main-agent message; a discard is a run of steps whose result
+// was thrown away: corrected by the user, or undone by the agent itself.
+type step struct {
+	at          time.Time
+	cost        *float64
+	read, write float64 // main-model USD per token, for attention cost
+	writes      []change
+}
+
+type change struct{ target, old, new string }
+
+type discard struct {
+	Class    string  `json:"class"`
+	Steps    int     `json:"steps"`
+	USD      float64 `json:"usd"`
+	from, to int
+}
+
+type session struct {
+	steps    []step
+	discards []discard
+}
+
+type transcriptLine struct {
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	IsMeta    bool      `json:"isMeta"`
+	Message   struct {
+		ID      string          `json:"id"`
+		Model   string          `json:"model"`
+		Content json.RawMessage `json:"content"`
+		Usage   json.RawMessage `json:"usage"`
+	} `json:"message"`
+}
+
+type contentBlock struct {
+	Type  string          `json:"type"`
+	Input json.RawMessage `json:"input"`
+	Text  string          `json:"text"`
+}
+
+// priceStep prices one message from its own usage, or returns nil when any
+// part of the price cannot be established.
+func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) (*float64, priceRate) {
+	var u struct {
+		Input   int64 `json:"input_tokens"`
+		Read    int64 `json:"cache_read_input_tokens"`
+		Created int64 `json:"cache_creation_input_tokens"`
+		Split   *struct {
+			W5  int64 `json:"ephemeral_5m_input_tokens"`
+			W60 int64 `json:"ephemeral_1h_input_tokens"`
+		} `json:"cache_creation"`
+		Output int64  `json:"output_tokens"`
+		Tier   string `json:"service_tier"`
+		Geo    string `json:"inference_geo"`
+		Speed  string `json:"speed"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil {
+		return nil, priceRate{}
+	}
+	if u.Input+u.Read+u.Created+u.Output == 0 {
+		return new(float64), priceRate{} // synthetic local messages bill nothing
+	}
+	standard := func(v string, ok ...string) bool { return v == "" || slices.Contains(ok, v) }
+	var w5, w60 int64
+	if u.Split != nil {
+		w5, w60 = u.Split.W5, u.Split.W60
+	}
+	if !standard(u.Tier, "standard") || !standard(u.Geo, "global", "not_available") || !standard(u.Speed, "standard") || w5+w60 != u.Created {
+		return nil, priceRate{}
+	}
+	usd, rate, err := priceAPICall(replayCall{Model: model, At: at, Input: &u.Input, Read: &u.Read, Write5: &w5, Write60: &w60, Output: &u.Output}, book)
+	if err != nil {
+		return nil, priceRate{}
+	}
+	return &usd, rate
+}
+
+func scanSession(r io.Reader, book priceBook) (session, error) {
+	var s session
+	reader := bufio.NewReaderSize(r, 1<<20)
+	stepOf := map[string]int{}
+	turn := 0 // first step of the current human turn
+	add := func(class string, from, to int) {
+		s.discards = append(s.discards, discard{Class: class, Steps: to - from + 1, from: from, to: to})
+	}
+
+	for {
+		line, err := reader.ReadBytes('\n')
+		var l transcriptLine
+		if len(line) > 0 && json.Unmarshal(line, &l) == nil {
+			var blocks []contentBlock
+			text := ""
+			if json.Unmarshal(l.Message.Content, &blocks) != nil {
+				_ = json.Unmarshal(l.Message.Content, &text)
+			}
+			switch {
+			case l.Type == "assistant" && l.Message.ID != "":
+				i, seen := stepOf[l.Message.ID]
+				if !seen { // the host writes one line per content block
+					i = len(s.steps)
+					stepOf[l.Message.ID] = i
+					cost, rate := priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
+					s.steps = append(s.steps, step{at: l.Timestamp, cost: cost, read: rate.CacheRead / 1e6, write: rate.CacheWrite / 1e6})
+				}
+				for _, b := range blocks {
+					var in struct {
+						Target  string  `json:"file_path"`
+						Old     string  `json:"old_string"`
+						New     *string `json:"new_string"`
+						Content *string `json:"content"`
+					}
+					if b.Type != "tool_use" || json.Unmarshal(b.Input, &in) != nil {
+						continue
+					}
+					if in.Target == "" || (in.New == nil && in.Content == nil) {
+						continue // not a write
+					}
+					c := change{target: in.Target, old: in.Old}
+					if in.New != nil {
+						c.new = *in.New
+					}
+					for j := i; j >= 0 && c.old != ""; j-- { // exactly reverses an earlier write
+						if slices.ContainsFunc(s.steps[j].writes, func(p change) bool {
+							return p.target == c.target && p.new == c.old && p.old == c.new
+						}) {
+							add("undone", j, i)
+							break
+						}
+					}
+					s.steps[i].writes = append(s.steps[i].writes, c)
+				}
+			case l.Type == "user":
+				human := !l.IsMeta && text != ""
+				for _, b := range blocks {
+					if b.Type == "tool_result" {
+						human = false
+					} else if b.Type == "text" && !l.IsMeta && text == "" {
+						text, human = b.Text, true
+					}
+				}
+				if human && !strings.HasPrefix(strings.TrimSpace(text), "<") {
+					if len(s.steps) > turn && correctionText.MatchString(text) {
+						add("corrected", turn, len(s.steps)-1)
+					}
+					turn = len(s.steps)
+				}
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return s, err
+		}
+	}
+	for i, d := range s.discards {
+		s.discards[i].USD, _ = s.cost(d.from, d.to+1, nil)
+	}
+	return s, nil
+}
+
+// cost sums steps [from, to), counting each step once across calls that share
+// seen. An unpriced step makes the sum unknown (NaN, false).
+func (s session) cost(from, to int, seen map[int]bool) (float64, bool) {
+	total := 0.0
+	for i := from; i < to; i++ {
+		if s.steps[i].cost == nil {
+			return math.NaN(), false
+		}
+		if seen == nil || !seen[i] {
+			total += *s.steps[i].cost
+		}
+		if seen != nil {
+			seen[i] = true
+		}
+	}
+	return total, true
+}
+
+// after reports what followed a note delivered at t: the dollars of discarded
+// work whose end falls inside the credit window, and the attention the note's
+// tokens cost (one cache write, then a cache read on every later step).
+func (s session) after(t time.Time, tokens float64) (discarded, attention float64, ok bool) {
+	i, _ := slices.BinarySearchFunc(s.steps, t, func(st step, t time.Time) int { return st.at.Compare(t) })
+	if i == len(s.steps) {
+		return 0, 0, false
+	}
+	attention = tokens * s.steps[i].write
+	for _, st := range s.steps[i+1:] {
+		attention += tokens * st.read
+	}
+	seen := map[int]bool{}
+	for _, d := range s.discards {
+		if end := s.steps[d.to].at; d.to >= i && !end.After(t.Add(creditWindow)) {
+			usd, known := s.cost(max(d.from, i), d.to+1, seen)
+			if !known {
+				return 0, 0, false
+			}
+			discarded += usd
+		}
+	}
+	return discarded, attention, true
+}
+
+type estimate struct {
+	N    int      `json:"n"`
+	Mean *float64 `json:"mean"`
+	Lo   *float64 `json:"lo"`
+	Hi   *float64 `json:"hi"`
+}
+
+// meanOf is a mean with a seeded percentile-bootstrap interval.
+func meanOf(x []float64) estimate {
+	e := estimate{N: len(x)}
+	if len(x) == 0 {
+		return e
+	}
+	m := stat.Mean(x, nil)
+	e.Mean = &m
+	if len(x) > 1 {
+		rng, means := rand.New(rand.NewSource(1)), make([]float64, 2000)
+		for b := range means {
+			for range x {
+				means[b] += x[rng.Intn(len(x))] / float64(len(x))
+			}
+		}
+		slices.Sort(means)
+		e.Lo, e.Hi = &means[int(interval90*2000)], &means[int((1-interval90)*2000)-1]
+	}
+	return e
+}
+
+// betaRate is a Beta posterior for k successes in n trials, shrunk toward prior.
+func betaRate(k, n int, prior float64) [3]float64 {
+	prior = min(max(prior, .01), .99)
+	b := distuv.Beta{Alpha: float64(k) + priorStrength*prior, Beta: float64(n-k) + priorStrength*(1-prior)}
+	return [3]float64{b.Quantile(interval90), b.Mean(), b.Quantile(1 - interval90)}
+}
+
+type ruleValue struct {
+	Agent     string      `json:"sub_mind"`
+	Stimulus  string      `json:"stimulus"`
+	Wakes     int         `json:"wakes"`
+	Notes     int         `json:"notes"`
+	Judged    int         `json:"judged"`
+	Used      int         `json:"used"`
+	PNote     [3]float64  `json:"p_note"`
+	PUsed     [3]float64  `json:"p_used_given_note"`
+	Research  *float64    `json:"research_usd_per_wake"`
+	Attention *float64    `json:"attention_usd_per_note"`
+	BreakEven *float64    `json:"break_even_usd_per_used_note"`
+	Utility   *[3]float64 `json:"utility_usd_per_wake"`
+	Call      string      `json:"call"` // keep, retire, explore
+	research  []float64
+	attention []float64
+}
+
+type valueReport struct {
+	Generated      time.Time            `json:"generated"`
+	Days           int                  `json:"window_days"`
+	CreditMinutes  float64              `json:"credit_window_minutes"`
+	Sessions       int                  `json:"sessions_scanned"`
+	PricedSessions int                  `json:"sessions_fully_priced"`
+	SessionUSD     estimate             `json:"session_usd"`
+	Discards       map[string]*estimate `json:"discarded_work_usd"`
+	DiscardedShare *float64             `json:"discarded_share_of_spend"`
+	AfterMissed    estimate             `json:"discarded_usd_after_missed_note"`
+	AfterUsed      estimate             `json:"discarded_usd_after_used_note"`
+	NoteValue      estimate             `json:"used_note_value_usd"`
+	Judging        *float64             `json:"judging_usd_per_note"`
+	Rules          []*ruleValue         `json:"rules"`
+	Unknown        []string             `json:"unknown,omitempty"`
+}
+
+func known(calls []pricedCall) (float64, bool) {
+	total := 0.0
+	for _, c := range calls {
+		if c.USD == nil {
+			return 0, false
+		}
+		total += *c.USD
+	}
+	return total, len(calls) > 0
+}
+
+func transcriptRoot() string {
+	if root := os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"); root != "" {
+		return root
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".claude", "projects")
+}
+
+func (a app) measureValue(days int, now time.Time) (valueReport, error) {
+	report := valueReport{Generated: now.UTC(), Days: days, CreditMinutes: creditWindow.Minutes(), Discards: map[string]*estimate{}}
+	book, err := readPrices()
+	if err != nil {
+		return report, err
+	}
+	rows, err := a.readLedger()
+	if err != nil {
+		return report, err
+	}
+	// 1. Discarded work in every recent session.
+	paths, _ := filepath.Glob(filepath.Join(transcriptRoot(), "*", "*.jsonl"))
+	sessions, byClass := map[string]session{}, map[string][]float64{}
+	var sessionUSD []float64
+	spend, discarded := 0.0, 0.0
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil || now.Sub(info.ModTime()) > time.Duration(days)*24*time.Hour {
+			continue
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		s, err := scanSession(file, book)
+		file.Close()
+		if err != nil || len(s.steps) == 0 {
+			continue
+		}
+		sessions[path] = s
+		for _, d := range s.discards {
+			if !math.IsNaN(d.USD) {
+				byClass[d.Class] = append(byClass[d.Class], d.USD)
+			}
+		}
+		if total, ok := s.cost(0, len(s.steps), nil); ok {
+			sessionUSD = append(sessionUSD, total)
+			spend += total
+			seen := map[int]bool{}
+			for _, d := range s.discards {
+				usd, _ := s.cost(d.from, d.to+1, seen)
+				discarded += usd
+			}
+		}
+	}
+	report.Sessions, report.PricedSessions, report.SessionUSD = len(sessions), len(sessionUSD), meanOf(sessionUSD)
+	for class, usd := range byClass {
+		e := meanOf(usd)
+		report.Discards[class] = &e
+	}
+	if spend > 0 {
+		share := discarded / spend
+		report.DiscardedShare = &share
+	}
+	// 2. Join the ledger's notes to what followed them.
+	type job struct {
+		rule       *ruleValue
+		transcript string
+		tokens     float64
+		at         float64 // delivery, or expiry for a note that never arrived
+		delivered  bool
+		fate       string // used, missed, ignored
+	}
+	jobs, rules := map[string]*job{}, map[string]*ruleValue{}
+	var judging []float64
+	since := float64(now.Add(-time.Duration(days) * 24 * time.Hour).Unix())
+	for _, row := range rows {
+		j := jobs[row.Job]
+		switch {
+		case row.Event == "started" && row.At >= since:
+			key := row.Agent + "\x00" + row.Stimulus
+			if rules[key] == nil {
+				rules[key] = &ruleValue{Agent: row.Agent, Stimulus: row.Stimulus}
+			}
+			rules[key].Wakes++
+			jobs[row.Job] = &job{rule: rules[key], transcript: row.Transcript}
+		case j == nil:
+		case row.Event == "finished":
+			j.tokens = float64(len(row.Note)) / 4
+			if usd, ok := known(row.Calls); ok {
+				j.rule.research = append(j.rule.research, usd)
+			}
+		case row.Event == "delivered":
+			j.rule.Notes++
+			j.at, j.delivered = row.At, true
+		case row.Event == "expired":
+			j.at, j.fate = row.At, "missed"
+		case row.Event == "utility_attempt_finished" && row.Phase == "judge":
+			if usd, ok := known(row.Calls); ok {
+				judging = append(judging, usd)
+			}
+		case row.Event == "reviewed" && row.Verdict != "unclear":
+			j.rule.Judged++
+			j.fate = "ignored"
+			if row.Verdict == "used" {
+				j.rule.Used++
+				j.fate = "used"
+			} else if row.Cause == "unseen" || row.Cause == "late" {
+				j.fate = "missed"
+			}
+		}
+	}
+	var missed, used, attentions []float64
+	for _, j := range jobs {
+		s, ok := sessions[j.transcript]
+		if !ok || j.at == 0 {
+			continue
+		}
+		usd, attention, ok := s.after(time.Unix(0, int64(j.at*1e9)), j.tokens)
+		if !ok {
+			continue
+		}
+		if j.delivered {
+			j.rule.attention, attentions = append(j.rule.attention, attention), append(attentions, attention)
+		}
+		switch j.fate {
+		case "missed":
+			missed = append(missed, usd)
+		case "used":
+			used = append(used, usd)
+		}
+	}
+	// 3. G: what a used note is worth, from the natural contrast missed − used.
+	report.AfterMissed, report.AfterUsed = meanOf(missed), meanOf(used)
+	g := estimate{N: min(len(missed), len(used))}
+	if report.AfterMissed.Lo != nil && report.AfterUsed.Lo != nil {
+		m, lo, hi := *report.AfterMissed.Mean-*report.AfterUsed.Mean, *report.AfterMissed.Lo-*report.AfterUsed.Hi, *report.AfterMissed.Hi-*report.AfterUsed.Lo
+		g.Mean, g.Lo, g.Hi = &m, &lo, &hi
+	} else {
+		report.Unknown = append(report.Unknown, "used-note value: needs at least two missed and two used notes in priced sessions")
+	}
+	report.NoteValue = g
+	if len(judging) > 0 {
+		report.Judging = meanOf(judging).Mean
+	} else {
+		report.Unknown = append(report.Unknown, "judging cost: no priced judge call")
+	}
+	// 4. Per-rule utility and the call.
+	wakes, notes, judged, usedN := 0, 0, 0, 0
+	for _, r := range rules {
+		wakes, notes, judged, usedN = wakes+r.Wakes, notes+r.Notes, judged+r.Judged, usedN+r.Used
+	}
+	for _, r := range rules {
+		r.PNote = betaRate(r.Notes, r.Wakes, float64(notes)/float64(max(wakes, 1)))
+		r.PUsed = betaRate(r.Used, r.Judged, float64(usedN)/float64(max(judged, 1)))
+		r.Research, r.Attention = meanOf(r.research).Mean, meanOf(r.attention).Mean
+		if r.Attention == nil { // no note of this rule in a scanned session: use the population's
+			r.Attention = meanOf(attentions).Mean
+		}
+		r.Call = "explore"
+		if r.Research != nil && r.Attention != nil && report.Judging != nil {
+			perNote := *r.Attention + *report.Judging
+			breakEven := (*r.Research/r.PNote[1] + perNote) / r.PUsed[1]
+			r.BreakEven = &breakEven
+			if g.Lo != nil {
+				u := func(i int, worth float64) float64 { return r.PNote[i]*(r.PUsed[i]*worth-perNote) - *r.Research }
+				r.Utility = &[3]float64{u(0, *g.Lo), u(1, *g.Mean), u(2, *g.Hi)}
+				if r.Wakes >= minExperience && r.Utility[2] < 0 {
+					r.Call = "retire"
+				} else if r.Utility[0] > 0 {
+					r.Call = "keep"
+				}
+			}
+		}
+		report.Rules = append(report.Rules, r)
+	}
+	slices.SortFunc(report.Rules, func(x, y *ruleValue) int { return strings.Compare(x.Agent+x.Stimulus, y.Agent+y.Stimulus) })
+	if slices.ContainsFunc(report.Rules, func(r *ruleValue) bool { return r.Research == nil }) {
+		report.Unknown = append(report.Unknown, "research cost: rules without a priced research run have no utility")
+	}
+	return report, nil
+}
+
+func (a app) valueCLI(args []string, out io.Writer) error {
+	days := 30
+	if len(args) > 1 {
+		return fmt.Errorf("usage: subconscious value [DAYS]")
+	}
+	if len(args) == 1 {
+		if _, err := fmt.Sscan(args[0], &days); err != nil || days < 1 || days > 365 {
+			return fmt.Errorf("DAYS must be a whole number from 1 to 365")
+		}
+	}
+	report, err := a.measureValue(days, time.Now())
+	if err != nil {
+		return err
+	}
+	return printJSON(out, report, "  ")
+}

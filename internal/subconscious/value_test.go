@@ -1,0 +1,203 @@
+package subconscious
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+var (
+	valueBook = priceBook{Schema: 1, Rates: []priceRate{{Model: "m", Version: "v1", Effective: "2026-01-01", Basis: "api", Input: 1, CacheRead: .1, CacheWrite: 1.25, CacheWrite1h: usdPtr(2), Output: 5}}}
+	valueT0   = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+)
+
+// transcript builds a host transcript in which every main-agent step costs
+// exactly $1 at valueBook and steps are one minute apart.
+type transcript struct {
+	lines []string
+	n     int
+}
+
+func (t *transcript) step(model string, tools ...map[string]any) *transcript {
+	content := []map[string]any{{"type": "text", "text": "working"}}
+	for _, input := range tools {
+		content = append(content, map[string]any{"type": "tool_use", "id": fmt.Sprint("tool-", t.n, len(content)), "input": input})
+	}
+	line, _ := json.Marshal(map[string]any{
+		"type": "assistant", "timestamp": valueT0.Add(time.Duration(t.n) * time.Minute),
+		"message": map[string]any{"id": fmt.Sprint("msg-", t.n), "model": model, "content": content,
+			"usage": map[string]any{"input_tokens": 1_000_000, "output_tokens": 0, "service_tier": "standard"}},
+	})
+	t.n++
+	t.lines = append(t.lines, string(line))
+	return t
+}
+
+func (t *transcript) human(text string) *transcript {
+	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+	t.lines = append(t.lines, string(line))
+	return t
+}
+
+func (t *transcript) text() string { return strings.Join(t.lines, "\n") + "\n" }
+
+func write(target, old, new string) map[string]any {
+	return map[string]any{"file_path": target, "old_string": old, "new_string": new}
+}
+
+func TestScanSessionPricesDiscardedWork(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		build func(*transcript)
+		class string
+		usd   float64
+	}{
+		{"a write exactly reversed later", func(t *transcript) {
+			t.human("draft the clause").step("m", write("contract", "x", "y")).step("m").step("m", write("contract", "y", "x"))
+		}, "undone", 3},
+		{"the user rejects the turn", func(t *transcript) {
+			t.human("summarise it").step("m").step("m").human("no, that's the wrong one").step("m")
+		}, "corrected", 2},
+		{"ordinary work", func(t *transcript) {
+			t.human("draft").step("m", write("memo", "x", "y")).step("m", write("memo", "y", "z")).human("good, now the next part").step("m", map[string]any{"command": "anything"})
+		}, "", 0},
+		{"one message written as two lines is one step", func(t *transcript) {
+			t.human("go").step("m", write("memo", "x", "y"))
+			t.lines = append(t.lines, t.lines[1])
+			t.step("m", write("memo", "y", "x"))
+		}, "undone", 2},
+		{"an unpriced step leaves the cost unknown", func(t *transcript) {
+			t.human("go").step("m", write("memo", "x", "y")).step("unknown-model", write("memo", "y", "x"))
+		}, "undone", math.NaN()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tr transcript
+			tc.build(&tr)
+			s, err := scanSession(strings.NewReader(tr.text()), valueBook)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.class == "" {
+				if len(s.discards) != 0 {
+					t.Fatalf("ordinary work flagged: %+v", s.discards)
+				}
+				return
+			}
+			if len(s.discards) != 1 || s.discards[0].Class != tc.class || (s.discards[0].USD != tc.usd && !(math.IsNaN(tc.usd) && math.IsNaN(s.discards[0].USD))) {
+				t.Fatalf("discards = %+v, want one %s of $%v", s.discards, tc.class, tc.usd)
+			}
+		})
+	}
+}
+
+// valueFixture is a ledger with two rules. "good" delivers a note on half its
+// wakes and every note is used. "bad" rarely delivers, its notes are ignored,
+// and two of its notes expired just before the user rejected the work.
+func valueFixture(t *testing.T, research any) app {
+	t.Helper()
+	root, a := t.TempDir(), app{state: t.TempDir()}
+	if err := os.Mkdir(filepath.Join(root, "p"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	card := filepath.Join(t.TempDir(), "rates.json")
+	if err := writeJSON(card, valueBook); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", root)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	session := func(name string, rejected bool) string {
+		var tr transcript
+		tr.human("do the task").step("m").step("m").step("m")
+		if rejected {
+			tr.human("no, that's wrong")
+		}
+		tr.step("m")
+		path := filepath.Join(root, "p", name+".jsonl")
+		if err := os.WriteFile(path, []byte(tr.text()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	ledger, at := filepath.Join(a.state, "ledger.jsonl"), float64(valueT0.Unix())
+	calls := func(usd any) []map[string]any { return []map[string]any{{"usd": usd, "rate": nil}} }
+	wake := func(agent string, i int, usd any, transcript string, more ...map[string]any) {
+		job := fmt.Sprint(agent, i)
+		rows := []map[string]any{
+			{"event": "started", "job": job, "agent": agent, "stimulus": "prompt", "at": at, "transcript": transcript},
+			{"event": "finished", "job": job, "note": strings.Repeat("n", 40), "priced_calls": calls(usd)}}
+		for _, row := range more {
+			row["job"], row["at"] = job, at+30 // the note lands between the first and second step
+			rows = append(rows, row)
+		}
+		checkinRows(t, ledger, rows...)
+	}
+	for i := range 20 {
+		var path string
+		if i < 2 {
+			path = session(fmt.Sprint("used", i), false)
+		}
+		if i < 10 {
+			wake("good", i, .001, path, map[string]any{"event": "delivered"}, map[string]any{"event": "reviewed", "verdict": "used"},
+				map[string]any{"event": "utility_attempt_finished", "phase": "judge", "priced_calls": calls(.001)})
+		} else {
+			wake("good", i, .001, "")
+		}
+		switch {
+		case i < 2:
+			wake("bad", i, research, session(fmt.Sprint("missed", i), true), map[string]any{"event": "expired"})
+		case i < 4:
+			wake("bad", i, research, "", map[string]any{"event": "delivered"}, map[string]any{"event": "reviewed", "verdict": "ignored", "cause": "off-topic"})
+		default:
+			wake("bad", i, research, "")
+		}
+	}
+	return a
+}
+
+func TestValueKeepsAndRetiresRulesFromLogsAlone(t *testing.T) {
+	report, err := valueFixture(t, 1.0).measureValue(7, valueT0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A missed note is followed by two rejected steps ($2); a used note by none.
+	if g := report.NoteValue; g.Mean == nil || *g.Mean != 2 || *g.Lo != 2 || *g.Hi != 2 || len(report.Unknown) != 0 {
+		t.Fatalf("used-note value = %+v, unknown = %v", g, report.Unknown)
+	}
+	if c := report.Discards["corrected"]; c == nil || c.N != 2 || *c.Mean != 3 || report.PricedSessions != 4 {
+		t.Fatalf("discarded work = %+v over %d priced sessions", c, report.PricedSessions)
+	}
+	calls := map[string]string{}
+	for _, r := range report.Rules {
+		calls[r.Agent] = r.Call
+		if r.Utility == nil || r.BreakEven == nil || !(r.Utility[0] <= r.Utility[1] && r.Utility[1] <= r.Utility[2]) {
+			t.Fatalf("rule %s has no ordered utility interval: %+v", r.Agent, r)
+		}
+	}
+	if calls["good"] != "keep" || calls["bad"] != "retire" {
+		t.Fatalf("calls = %v", calls)
+	}
+}
+
+func TestValueLeavesUnpricedRulesUndecided(t *testing.T) {
+	report, err := valueFixture(t, nil).measureValue(7, valueT0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range report.Rules {
+		if r.Agent == "bad" && (r.Utility != nil || r.Research != nil || r.Call != "explore") {
+			t.Fatalf("an unpriced rule was valued: %+v", r)
+		}
+	}
+	if !slices_contains(report.Unknown, "research cost") {
+		t.Fatalf("unknown = %v", report.Unknown)
+	}
+}
+
+func slices_contains(list []string, part string) bool {
+	return strings.Contains(strings.Join(list, "\n"), part)
+}
