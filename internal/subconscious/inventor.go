@@ -453,13 +453,21 @@ func (a app) runInventor(out io.Writer, background bool) error {
 		if h.Reserved+c.CallCap > c.Budget {
 			return authorResult{}, fmt.Errorf("exploration budget exhausted")
 		}
+		command := a.inventorCommand
+		if command == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			token, err := bareClaudeToken(ctx)
+			cancel()
+			if err != nil {
+				return authorResult{}, err
+			}
+			command = func(model, prompt string, cap float64) (authorResult, error) {
+				return runClosedClaude(model, prompt, cap, true, maxInventorAnswer, token)
+			}
+		}
 		attempt := trial.Run + "/" + phase
 		if err := a.inventorLedger(map[string]any{"event": "inventor_call_started", "job": trial.Run, "attempt_id": attempt, "cohort": c.Cohort, "phase": phase, "reserved_usd": c.CallCap, "billing_basis": rate.Basis}); err != nil {
 			return authorResult{}, err
-		}
-		command := a.inventorCommand
-		if command == nil {
-			command = runInventorClaude
 		}
 		result, runErr := command(c.Model, prompt, c.CallCap)
 		calls := result.price(book, at, c.Model)
@@ -695,11 +703,7 @@ func (r authorResult) price(book priceBook, now time.Time, requested string) []p
 	return bills
 }
 
-func runInventorClaude(model, prompt string, cap float64) (authorResult, error) {
-	return runClosedClaude(model, prompt, cap, true, maxInventorAnswer)
-}
-
-func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswerBytes int) (authorResult, error) {
+func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswerBytes int, token string) (authorResult, error) {
 	var result authorResult
 	if !writerModel.MatchString(model) {
 		return result, fmt.Errorf("writer model is not approved")
@@ -727,6 +731,9 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswer
 	cmd.Env = append(os.Environ(), "SUBCONSCIOUS=off", childEnv+"=1")
 	if isolated {
 		cmd.Env = append(cmd.Env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS=2048")
+		if token != "" {
+			cmd.Env = append(cmd.Env, "ANTHROPIC_AUTH_TOKEN="+token)
+		}
 	}
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.WaitDelay = time.Second

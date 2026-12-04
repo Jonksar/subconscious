@@ -338,6 +338,7 @@ func TestTuneCommandIsIsolated(t *testing.T) {
 	bin := filepath.Join(dir, "claude")
 	t.Setenv("PATH", dir)
 	t.Setenv("SUBCONSCIOUS", "on")
+	t.Setenv(tokenCommandEnv, "invalid-relative-token-command")
 	script := `#!/bin/sh
 [ "$SUBCONSCIOUS" = off ] && [ "$SUBCONSCIOUS_CHILD" = 1 ] || exit 1
 [ "$1" = -p ] && [ "$2" = --model ] && [ "$3" = claude-fable-5-2 ] || exit 2
@@ -350,7 +351,7 @@ printf '%s' '{"type":"result","subtype":"success","result":"evidence","modelUsag
 	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	got, err := runClosedClaude("claude-fable-5-2", "evidence\n", 0, false, maxInventorAnswer)
+	got, err := runClosedClaude("claude-fable-5-2", "evidence\n", 0, false, maxInventorAnswer, "")
 	if err != nil || got.Text != "evidence" || got.Models[got.Model] == nil {
 		t.Fatalf("command result %+v, err %v", got, err)
 	}

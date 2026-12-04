@@ -28,6 +28,7 @@ func fixtureInventor(t *testing.T) (app, inventorConfig) {
 	t.Setenv("SUBCONSCIOUS_AGENTS", filepath.Join(root, "user-agents"))
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", filepath.Join(root, "pricing.json"))
 	t.Setenv("SUBCONSCIOUS_INVENTOR_CONFIG", filepath.Join(root, "inventor.json"))
+	t.Setenv(tokenCommandEnv, "") // a developer's own token helper must not reach fixture runs
 	book := priceBook{Schema: 1, Rates: []priceRate{{Model: "claude-fable-5-2", Version: "fixture-v1", Effective: "2025-01-01", Basis: "api", Input: 500, CacheRead: 100, CacheWrite: 400, Output: 500}}}
 	if err := writeJSON(os.Getenv("SUBCONSCIOUS_PRICE_CARD"), book); err != nil {
 		t.Fatal(err)
