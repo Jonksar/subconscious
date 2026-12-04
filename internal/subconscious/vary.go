@@ -58,6 +58,8 @@ func (a app) loadVariants(minds []agent, retired map[string]bool, includeRetired
 			if !retired[v.Parent] {
 				if i := slices.IndexFunc(minds, func(p agent) bool { return p.Name == v.Parent }); i >= 0 && minds[i].Rival == "" {
 					minds[i].Rival, m.Rival = name, v.Parent
+					minds = slices.Insert(minds, i+1, m)
+					continue
 				}
 			}
 		}

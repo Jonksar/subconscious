@@ -29,6 +29,80 @@ func hookRivals(t *testing.T, h *hookHarness, parentWords, variantWords string) 
 	}
 }
 
+func TestHookSharedRivalKeepsItsParentsSchedulingPosition(t *testing.T) {
+	for _, tc := range []struct {
+		via, stimulus string
+	}{
+		{"prompt", "prompt"},
+		{"tool", "turns"},
+		{"prompt", "word"},
+		{"tool", "word"},
+	} {
+		t.Run(tc.via+"/"+tc.stimulus, func(t *testing.T) {
+			h := newHookHarness(t)
+			t.Setenv("SUBCONSCIOUS_EVERY", "25")
+			t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
+			hookRivals(t, h, "deadlock", "deadlock")
+			competitors := []string{"later-a", "later-b", "later-c", "later-d"}
+			for _, name := range competitors {
+				writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), name+".md", "---\nwords: deadlock\nwhen: Look into prior failures.\n---\nCheck earlier incidents.")
+			}
+			owners := map[string]bool{}
+			for i := range 32 {
+				session := fmt.Sprintf("s%d", i)
+				turns := map[string]int{"cache": 24, "cache-v1": 2}
+				for _, name := range competitors {
+					turns[name] = 24
+				}
+				if tc.stimulus == "word" {
+					clear(turns)
+				}
+				if err := h.a.writeSession(session, sessionState{Turns: turns}); err != nil {
+					t.Fatal(err)
+				}
+				event := hookTestEvent(session)
+				if tc.stimulus == "word" {
+					event["prompt"], event["tool_response"] = "deadlock", "deadlock"
+				}
+				before := len(hookEvents(t, h.a.state, "started"))
+				hookRun(t, h.a, []string{"hook", tc.via}, event)
+				rows := hookEvents(t, h.a.state, "started")[before:]
+				if len(rows) != 4 {
+					t.Fatalf("shared opportunity starts=%v, want four", rows)
+				}
+				owner := "cache"
+				turn := sha256.Sum256([]byte("turn cache cache-v1 " + rows[0]["group"].(string)))
+				if turn[0]&1 != 0 {
+					owner = "cache-v1"
+				}
+				owners[owner] = true
+				for j, row := range rows {
+					want := owner
+					if j > 0 {
+						want = competitors[j-1]
+					}
+					if row["agent"] != want || row["stimulus"] != tc.stimulus {
+						t.Fatalf("owner=%s starts=%v, want %s at position %d", owner, rows, want, j)
+					}
+				}
+				state, err := h.a.readSession(session)
+				if err != nil || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
+					t.Fatalf("shared opportunity counters=%v, error=%v", state.Turns, err)
+				}
+				if tc.stimulus == "word" && (!state.Words["cache/deadlock"] || !state.Words["cache-v1/deadlock"]) {
+					t.Fatalf("shared word not consumed for both rivals: %v", state.Words)
+				}
+				if err := os.RemoveAll(filepath.Join(h.a.state, "running")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(owners) != 2 {
+				t.Fatalf("did not exercise both shared owners: %v", owners)
+			}
+		})
+	}
+}
+
 func TestHookPeriodicRivalsShareOneInterval(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

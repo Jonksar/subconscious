@@ -534,6 +534,115 @@ func TestValueKeepsMixedResearchCostsUnknownForOnlyTheirRule(t *testing.T) {
 	}
 }
 
+func TestValueUsesObservedCacheDurationForAttention(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		usage     string
+		later     bool
+		missing1h bool
+		known     bool
+		spend     float64
+		attention float64
+	}{
+		{"five minute", `{"input_tokens":1000000,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":1000000}}`, false, false, true, 4.25, 10 * (1.25 + .1) / 1e6},
+		{"one hour", `{"input_tokens":1000000,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_1h_input_tokens":1000000}}`, false, false, true, 5, 10 * (2 + .1) / 1e6},
+		{"mixed duration", `{"input_tokens":1000000,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":500000,"ephemeral_1h_input_tokens":500000}}`, false, false, false, 4.625, 0},
+		{"missing one hour rate", `{"input_tokens":1000000,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_1h_input_tokens":1000000}}`, false, true, false, 0, 0},
+		{"no cache writes", `{"input_tokens":1000000}`, false, false, true, 3, 10 * (1.25 + .1) / 1e6},
+		{"explicit zero cache writes", `{"input_tokens":1000000,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}`, false, false, true, 3, 10 * (1.25 + .1) / 1e6},
+		{"synthetic zero usage", `{}`, false, false, true, 2, 10 * .1 / 1e6},
+		{"later mixed duration only reads note", `{"input_tokens":1000000,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":500000,"ephemeral_1h_input_tokens":500000}}`, true, false, true, 4.625, 10 * (1.25 + .1) / 1e6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := valueFixture(t, 1.0)
+			rate := valueBook.Rates[0]
+			rate.Model = "cache"
+			if tc.missing1h {
+				rate.CacheWrite1h = nil
+			}
+			book := priceBook{Schema: 1, Rates: append(append([]priceRate{}, valueBook.Rates...), rate)}
+			if err := writeJSON(os.Getenv("SUBCONSCIOUS_PRICE_CARD"), book); err != nil {
+				t.Fatal(err)
+			}
+			var tr transcript
+			tr.step("m").step("m").step("m")
+			i := 1
+			if tc.later {
+				i = 2
+			}
+			var line map[string]any
+			if err := json.Unmarshal([]byte(tr.lines[i]), &line); err != nil {
+				t.Fatal(err)
+			}
+			message := line["message"].(map[string]any)
+			message["model"], message["usage"] = "cache", json.RawMessage(tc.usage)
+			encoded, err := json.Marshal(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr.lines[i] = string(encoded)
+			path := filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "cache.jsonl")
+			if err := os.WriteFile(path, []byte(tr.text()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 20 {
+				for _, event := range []string{"delivered", "withheld"} {
+					job := fmt.Sprint(event, i)
+					rows := []map[string]any{
+						{"event": "started", "job": job, "agent": "cache", "stimulus": "prompt", "at": valueT0.Unix(), "transcript": path},
+						{"event": "finished", "job": job, "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
+						{"event": event, "job": job, "at": valueT0.Unix() + 30, "withhold_p": .5},
+						{"event": "utility_attempt_finished", "job": job, "phase": "judge", "priced_calls": []map[string]any{{"usd": .001, "rate": valueBook.Rates[0]}}},
+					}
+					if event == "delivered" {
+						rows = append(rows, map[string]any{"event": "reviewed", "job": job, "verdict": "used"})
+					}
+					checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), rows...)
+				}
+			}
+			if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
+				t.Fatal(err)
+			}
+			var report valueReport
+			if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			priced, spend := 5, (16+tc.spend)/5
+			if tc.missing1h {
+				priced, spend = 4, 4
+			}
+			if report.Sessions != 5 || report.PricedSessions != priced || report.SessionUSD.Mean == nil || math.Abs(*report.SessionUSD.Mean-spend) > 1e-12 {
+				t.Fatalf("duration changed main spend coverage: %+v", report)
+			}
+			if len(report.Rules) != 3 {
+				t.Fatalf("rules = %+v", report.Rules)
+			}
+			for _, r := range report.Rules {
+				if r.Agent != "cache" {
+					continue
+				}
+				if tc.known {
+					if r.Attention == nil || math.Abs(*r.Attention-tc.attention) > 1e-12 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || r.Need != 0 || a.policy()["cache/prompt"].Wake != wakeFloor {
+						t.Fatalf("observed duration attention = %+v, want %v", r, tc.attention)
+					}
+				} else if r.Attention != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["cache/prompt"].Wake != 1 {
+					t.Fatalf("unknown duration selected a rule: %+v", r)
+				}
+			}
+			if slices_contains(report.Unknown, "attention cost") == tc.known {
+				t.Fatalf("attention coverage = %v", report.Unknown)
+			}
+			if tc.known {
+				if report.Basis != "randomised: withheld minus delivered, per delivered note" || report.AfterMissed.N != 20 || report.AfterUsed.N != 20 {
+					t.Fatalf("priced duration lost delivered/withheld observations: %+v", report)
+				}
+			} else if report.Basis != "observational: missed minus used, per used note" || report.AfterMissed.N != 2 || report.AfterUsed.N != 10 {
+				t.Fatalf("unknown duration supplied delivered/withheld observations: %+v", report)
+			}
+		})
+	}
+}
+
 func TestValueLeavesUnknownAttentionUnpriced(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

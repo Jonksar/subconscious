@@ -87,7 +87,7 @@ type contentBlock struct {
 
 // priceStep prices one message from its own usage, or returns nil when any
 // part of the price cannot be established.
-func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) (*float64, priceRate) {
+func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) (*float64, float64, float64) {
 	var u struct {
 		Input   int64 `json:"input_tokens"`
 		Read    int64 `json:"cache_read_input_tokens"`
@@ -102,10 +102,10 @@ func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) 
 		Speed  string `json:"speed"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil {
-		return nil, priceRate{}
+		return nil, math.NaN(), math.NaN()
 	}
 	if u.Input+u.Read+u.Created+u.Output == 0 {
-		return new(float64), priceRate{} // synthetic local messages bill nothing
+		return new(float64), 0, 0 // synthetic local messages bill nothing
 	}
 	standard := func(v string, ok ...string) bool { return v == "" || slices.Contains(ok, v) }
 	var w5, w60 int64
@@ -113,13 +113,20 @@ func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) 
 		w5, w60 = u.Split.W5, u.Split.W60
 	}
 	if !standard(u.Tier, "standard") || !standard(u.Geo, "global", "not_available") || !standard(u.Speed, "standard") || w5+w60 != u.Created {
-		return nil, priceRate{}
+		return nil, math.NaN(), math.NaN()
 	}
 	usd, rate, err := priceAPICall(replayCall{Model: model, At: at, Input: &u.Input, Read: &u.Read, Write5: &w5, Write60: &w60, Output: &u.Output}, book)
 	if err != nil {
-		return nil, priceRate{}
+		return nil, math.NaN(), math.NaN()
 	}
-	return &usd, rate
+	write := rate.CacheWrite
+	if w60 > 0 {
+		write = *rate.CacheWrite1h
+		if w5 > 0 {
+			write = math.NaN()
+		}
+	}
+	return &usd, rate.CacheRead, write
 }
 
 func scanSession(r io.Reader, book priceBook) (session, error) {
@@ -151,11 +158,8 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 				if !seen { // the host writes one line per content block
 					i = len(s.steps)
 					stepOf[l.Message.ID] = i
-					cost, rate := priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
-					if cost == nil {
-						rate.CacheRead, rate.CacheWrite = math.NaN(), math.NaN()
-					}
-					s.steps = append(s.steps, step{at: l.Timestamp, cost: cost, read: rate.CacheRead / 1e6, write: rate.CacheWrite / 1e6})
+					cost, read, write := priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
+					s.steps = append(s.steps, step{at: l.Timestamp, cost: cost, read: read / 1e6, write: write / 1e6})
 				}
 				for _, b := range blocks {
 					if b.Type != "tool_use" || b.Name != "Edit" || b.ID == "" {
