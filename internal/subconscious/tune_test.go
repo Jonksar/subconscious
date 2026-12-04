@@ -138,7 +138,7 @@ func TestTuneIncludesCurrentStatusAndInterval(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_EVERY", "50")
 	valueCalls(t, a, map[string]string{"cache": "keep"})
 	a.tuneCommand = func(_, prompt string) ([]byte, error) {
-		if !strings.Contains(prompt, "cache, keep (1 rules valued)\ninterval 50 steps") {
+		if !strings.Contains(prompt, "cache, keep (4 rules valued)\ninterval 50 steps") {
 			t.Errorf("analysis lacks value status or configured interval")
 		}
 		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil

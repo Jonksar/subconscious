@@ -106,7 +106,8 @@ sub-mind.
 ### Persistence
 
 A rule is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`).
-Every six hours the follow-up worker measures each rule from the ledger and the agents' own transcripts
+After research or follow-up completes, the detached worker measures each observed rule from the ledger
+and the agents' own transcripts when the last report is at least six hours old
 (`subconscious value`, [model](inventor-utility.md#rule-value)) and makes one of three calls:
 
 - **keep**: utility per wake is above zero even at the pessimistic end of its interval.
@@ -115,15 +116,18 @@ Every six hours the follow-up worker measures each rule from the ledger and the 
 
 Each rule then wakes on a share of its stimuli: all of them when kept or not yet valued, the share of its
 utility interval above zero while exploring, and 5% when retired, so a retired rule can still recover.
-A sub-mind whose every valued rule is retired is retired as a whole: the report writes a `retired` ledger
-row with `selected_by: value`. A sub-mind stays retired until a later `revived` row; evidence from the
-seven days before a revival does not retire it again. Retirement stops prompt, word and turns wakes and
+A sub-mind retires as a whole only when every currently configured rule is retired: `prompt`, `turns`,
+and each trigger word separately. A configured rule missing from the report is undecided and prevents
+retirement; a removed word no longer counts. This applies to variants too. The report writes a `retired`
+ledger row with `selected_by: value`. A sub-mind stays retired until a later `revived` row, then gets
+seven days before a new report can retire it again. Retirement stops prompt, word and turns wakes and
 keeps the sub-mind's file, notes and record. Pending follow-ups can still settle.
 
-When a report cannot keep a sub-mind that has at least 20 wakes and 10 judged notes, a writer model
-(Claude Fable 5.2, falling back to Opus 5.5) rewrites it from its record, as `subconscious tune` does.
+When a report cannot keep a configured sub-mind that has at least 20 wakes and 10 judged notes, even
+if it has retired, a writer model (Claude Fable 5.2, falling back to Opus 5.5) rewrites it from its
+record, as `subconscious tune` does.
 The variant is stored in `variants/NAME-vN.json` in the state directory and competes with its parent:
-each stimulus goes to one of the two at random, so both are measured on the same situations, and the
+while both are active, each stimulus goes to one of the two at random, so both are measured on the same situations, and the
 value report keeps or retires each like any other sub-mind. At most one sub-mind is varied per report,
 each at most once per week. Set `SUBCONSCIOUS_VARY=0` to turn variation off.
 

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
 type followupWork struct {
@@ -78,6 +77,7 @@ func (a app) startFollowup(session string, pending followup, live func() map[str
 }
 
 func (a app) runFollowup(runDir string) error {
+	defer a.refreshLearning()
 	// Wait for the hook to remove this entry from the queue and publish the PID.
 	lock, err := a.lockState()
 	if err != nil {
@@ -139,12 +139,7 @@ func (a app) runFollowup(runDir string) error {
 	if answer.Verdict == "unclear" && work.Tries == 0 {
 		return a.retryFollowup(work)
 	}
-	err = a.saveVerdict(start, work.Agent, "followup", answer)
-	// This worker is detached, so it may measure, and after a fresh report vary.
-	if report, err := a.learn(time.Now(), false); err == nil && !report.Generated.IsZero() && os.Getenv("SUBCONSCIOUS_VARY") != "0" {
-		_ = a.vary(report, time.Now())
-	}
-	return err
+	return a.saveVerdict(start, work.Agent, "followup", answer)
 }
 
 func (a app) retryFollowup(work followupWork) error {

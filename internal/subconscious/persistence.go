@@ -37,9 +37,6 @@ func (s mindStatus) String() string {
 	}
 }
 
-// mindStatuses joins the ledger's retire/revive events with the latest value
-// report. A sub-mind is "keep" if any rule is kept, "retire" if every valued
-// rule is retired, and "explore" otherwise.
 func (a app) mindStatuses(rows []ledgerRow) map[string]mindStatus {
 	statuses := map[string]mindStatus{}
 	for _, row := range rows {
@@ -56,26 +53,47 @@ func (a app) mindStatuses(rows []ledgerRow) map[string]mindStatus {
 	if readJSON(filepath.Join(a.state, "value.json"), &report) != nil {
 		return statuses
 	}
-	retireAll := map[string]bool{}
+	minds, err := a.loadMinds(retiredAgents(statuses), true)
+	if err != nil {
+		return statuses
+	}
+	configured := map[string][]string{}
+	for _, mind := range minds {
+		configured[mind.Name] = []string{"prompt", "turns"}
+		for _, word := range mind.Words {
+			configured[mind.Name] = append(configured[mind.Name], ruleStimulus("word", word))
+		}
+	}
+	retiring := map[string]map[string]bool{}
 	for _, r := range report.Rules {
 		s := statuses[r.Agent]
 		s.rules++
-		if _, seen := retireAll[r.Agent]; !seen {
-			retireAll[r.Agent] = true
+		if !slices.Contains(configured[r.Agent], r.Stimulus) {
+			statuses[r.Agent] = s
+			continue
 		}
-		retireAll[r.Agent] = retireAll[r.Agent] && r.Call == "retire"
+		if retiring[r.Agent] == nil {
+			retiring[r.Agent] = map[string]bool{}
+		}
+		previous, seen := retiring[r.Agent][r.Stimulus]
+		retiring[r.Agent][r.Stimulus] = (!seen || previous) && r.Call == "retire"
 		if r.Call == "keep" {
 			s.call = "keep"
 		} else if s.call != "keep" {
 			s.call = "explore"
 		}
-		// Evidence from before a revival does not count against the sub-mind.
-		if retireAll[r.Agent] && float64(report.Generated.Unix())-s.revivedAt >= learnDays*86400 {
-			s.call = "retire"
-		} else if s.call == "retire" {
-			s.call = "explore"
-		}
 		statuses[r.Agent] = s
+	}
+	for name, stimuli := range configured {
+		all := true
+		for _, stimulus := range stimuli {
+			all = all && retiring[name][stimulus]
+		}
+		s := statuses[name]
+		if all && float64(report.Generated.Unix())-s.revivedAt >= learnDays*86400 {
+			s.call = "retire"
+			statuses[name] = s
+		}
 	}
 	return statuses
 }
@@ -161,7 +179,7 @@ func (a app) syncRetirements(rows []ledgerRow) (map[string]bool, error) {
 			return nil, err
 		}
 		if err := a.ledger(map[string]any{"event": "retired", "agent": name, "selected_by": "value",
-			"reason": "every valued rule has negative utility at its optimistic bound"}); err != nil {
+			"reason": "every configured rule has negative utility at its optimistic bound"}); err != nil {
 			return nil, err
 		}
 		retired[name] = true

@@ -108,6 +108,7 @@ func TestValueReportRetiresSubMindOnlyWhenEveryRuleRetires(t *testing.T) {
 	a, _ := tuneFixture(t, 0)
 	report := valueReport{Generated: time.Now().UTC(), Rules: []*ruleValue{
 		{Agent: "cache", Stimulus: "prompt", Call: "retire"}, {Agent: "cache", Stimulus: "word:cache", Call: "explore"},
+		{Agent: "cache", Stimulus: "turns", Call: "retire"}, {Agent: "cache", Stimulus: "word:retry", Call: "retire"},
 	}}
 	if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), report); err != nil {
 		t.Fatal(err)
@@ -128,6 +129,148 @@ func TestValueReportRetiresSubMindOnlyWhenEveryRuleRetires(t *testing.T) {
 	rows = append(rows, ledgerRow{Event: "revived", Agent: "cache", At: nowSeconds()})
 	if retired, err := a.syncRetirements(rows); err != nil || retired["cache"] {
 		t.Fatalf("retired again right after revival: %v %v", retired, err)
+	}
+}
+
+func TestVaryRewritesRetiredParentsWithoutRevivingThem(t *testing.T) {
+	a, path := tuneFixture(t, 20)
+	a.tuneCommand = func(string, string) ([]byte, error) {
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+	}
+	valueCalls(t, a, map[string]string{"cache": "retire"})
+	hookRun(t, a, []string{"review"}, nil)
+	var report valueReport
+	if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := a.vary(report, now); err != nil {
+		t.Fatal(err)
+	}
+	var v variant
+	if err := readJSON(filepath.Join(a.state, variantsDir, "cache-v1.json"), &v); err != nil || v.Parent != "cache" || v.Markdown != tuneRevised {
+		t.Fatalf("retired parent's variant = %+v, %v", v, err)
+	}
+	var retired map[string]bool
+	if err := readJSON(filepath.Join(a.state, retiredFile), &retired); err != nil || !retired["cache"] || retired["cache-v1"] {
+		t.Fatalf("retirement cache = %v, %v", retired, err)
+	}
+	if got := workerRead(t, path); got != tuneOriginal || len(hookEvents(t, a.state, "revived")) != 0 {
+		t.Fatalf("variation revived or rewrote the parent: %q", got)
+	}
+	if out := hookRun(t, a, []string{"agents"}, nil); !strings.Contains(out, path+"\tretired\n") || !strings.Contains(out, "cache-v1\tvariant of cache\tnot yet valued\n") {
+		t.Fatalf("population = %q", out)
+	}
+	if err := a.vary(report, now.Add((learnDays*24+1)*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if events := hookEvents(t, a.state, "varied"); len(events) != 1 {
+		t.Fatalf("live variant of retired parent was duplicated: %v", events)
+	}
+}
+
+func TestVaryHasNoLifetimeAttemptLimit(t *testing.T) {
+	for _, storedVariants := range []bool{false, true} {
+		t.Run(strconv.FormatBool(storedVariants), func(t *testing.T) {
+			a, _ := tuneFixture(t, 20)
+			now := time.Now()
+			beforeWindow := now.Add(-(learnDays*24 + 1) * time.Hour).Unix()
+			for i := 1; i <= 9; i++ {
+				name := "cache-v" + strconv.Itoa(i)
+				row := map[string]any{"at": beforeWindow, "event": "varied", "parent": "cache", "reason": "writer kept the file"}
+				if storedVariants {
+					path := filepath.Join(a.state, variantsDir, name+".json")
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := writeJSON(path, variant{Parent: "cache", Markdown: tuneOriginal}); err != nil {
+						t.Fatal(err)
+					}
+					row["agent"] = name
+					delete(row, "reason")
+					checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{"at": beforeWindow, "event": "retired", "agent": name})
+				}
+				checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), row)
+			}
+			a.tuneCommand = func(string, string) ([]byte, error) {
+				return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+			}
+			valueCalls(t, a, map[string]string{"cache": "explore"})
+			var report valueReport
+			if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.vary(report, now); err != nil {
+				t.Fatal(err)
+			}
+			var v variant
+			if err := readJSON(filepath.Join(a.state, variantsDir, "cache-v10.json"), &v); err != nil || v.Markdown != tuneRevised {
+				t.Fatalf("tenth attempt = %+v, %v", v, err)
+			}
+			if events := hookEvents(t, a.state, "varied"); len(events) != 10 || events[9]["agent"] != "cache-v10" {
+				t.Fatalf("variation history = %v", events)
+			}
+		})
+	}
+}
+
+func TestVaryThrottlesUnchangedWritersForOneReportWindow(t *testing.T) {
+	a, _ := tuneFixture(t, 20)
+	valueCalls(t, a, map[string]string{"cache": "explore"})
+	var report valueReport
+	if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+		t.Fatal(err)
+	}
+	answer := tuneOriginal
+	a.tuneCommand = func(string, string) ([]byte, error) {
+		return []byte("<<<FILE\n" + answer + "FILE>>>\nChanges:\n"), nil
+	}
+	now := time.Now()
+	for _, at := range []time.Time{now, now.Add(time.Hour)} {
+		if err := a.vary(report, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if events := hookEvents(t, a.state, "varied"); len(events) != 1 || events[0]["reason"] != "writer kept the file" {
+		t.Fatalf("unchanged writer history = %v", events)
+	}
+	answer = tuneRevised
+	if err := a.vary(report, now.Add((learnDays*24+1)*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var v variant
+	if err := readJSON(filepath.Join(a.state, variantsDir, "cache-v2.json"), &v); err != nil || v.Markdown != tuneRevised {
+		t.Fatalf("next-window variant = %+v, %v", v, err)
+	}
+}
+
+func TestVaryRanksOnlyParentsWithEnoughVerdicts(t *testing.T) {
+	a, path := tuneFixture(t, 10)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "noisy.md"), []byte(tuneOriginal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 9 {
+		id := "noisy-" + strconv.Itoa(i)
+		checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+			map[string]any{"event": "started", "job": id, "agent": "noisy"},
+			map[string]any{"event": "reviewed", "job": id, "verdict": "ignored"},
+		)
+	}
+	report := valueReport{Generated: time.Now().UTC(), Rules: []*ruleValue{
+		{Agent: "cache", Stimulus: "prompt", Wakes: minExperience, Call: "explore"},
+		{Agent: "noisy", Stimulus: "prompt", Wakes: minExperience * 10, Call: "explore"},
+	}}
+	if err := writeJSON(filepath.Join(a.state, "value.json"), report); err != nil {
+		t.Fatal(err)
+	}
+	a.tuneCommand = func(string, string) ([]byte, error) {
+		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+	}
+	if err := a.vary(report, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if events := hookEvents(t, a.state, "varied"); len(events) != 1 || events[0]["parent"] != "cache" {
+		t.Fatalf("eligible lower-wake parent was blocked: %v", events)
 	}
 }
 

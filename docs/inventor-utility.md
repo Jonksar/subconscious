@@ -179,8 +179,8 @@ else. These calls are the only selection rule: the learning loop below acts on t
 
 Without a window, `subconscious value` measures the last 7 days and then does three things. It
 writes `rules.json`, the policy the hook follows. It saves the report as `value.json`. It appends
-the report to `value-history.jsonl`. The detached follow-up worker does the same after a check-in
-whenever the last report is more than six hours old, so the loop runs without anyone invoking it.
+the report to `value-history.jsonl`. Detached research and follow-up workers do the same after their
+work completes whenever the last report is at least six hours old. Hooks do not run this measurement.
 
 The policy holds two numbers per rule. `wake_share` is the share of a rule's stimuli that wake it:
 1 for a `keep` rule or one that cannot be valued yet, the fraction of its utility interval above
@@ -188,9 +188,12 @@ zero for an `explore` rule, and 0.05 for a `retire` rule, so a retired rule stil
 evidence that could bring it back. `need_for_learning` scales withholding (below). The hook draws
 both from a hash of the wake or job ID and reads only this file, never the ledger.
 
-A sub-mind whose every valued rule is `retire` is retired. A sub-mind the report cannot keep gets,
-at most once a week and one sub-mind per report, a variant written by Claude Fable 5.2 (or Opus 5.5)
-from its record; the two then split the parent's stimuli at random and are valued separately, so
+A sub-mind retires only when `prompt`, `turns`, and each currently configured trigger word all have a
+`retire` call. Missing rules prevent retirement; removed words do not count. Variants follow the same
+rule, and a revived sub-mind gets seven days before a new report can retire it again.
+A configured sub-mind the report cannot keep, including a retired one, gets at most once a week and
+one sub-mind per report a variant written by Claude Fable 5.2 (or Opus 5.5)
+from its record; while both are active, the two split the parent's stimuli at random and are valued separately, so
 selection between them needs no other rule ([Persistence](how-it-works.md#persistence)).
 
 The dashboard's "Rule utility over time" section plots wake-weighted utility per 1,000 wakes across

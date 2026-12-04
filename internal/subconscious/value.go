@@ -685,6 +685,13 @@ func (a app) wakes(agent, stimulus, id string) bool {
 	return !known || float64(binary.BigEndian.Uint32(sum[:4]))/(1<<32) < rule.Wake
 }
 
+func (a app) refreshLearning() {
+	now := time.Now()
+	if report, err := a.learn(now, false); err == nil && !report.Generated.IsZero() && os.Getenv("SUBCONSCIOUS_VARY") != "0" {
+		_ = a.vary(report, now)
+	}
+}
+
 // learn closes the loop: it measures every rule, publishes the policy the hook
 // follows, and appends the report to a history so change over time is visible.
 // Unless forced it does nothing while the last report is fresh.

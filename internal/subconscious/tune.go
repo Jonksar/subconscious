@@ -86,14 +86,8 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 // of a sub-mind's file, grounded in its record and judged notes.
 func (a app) revise(name string, rows []ledgerRow, original []byte, status mindStatus) (revised, changes, model string, err error) {
 	jobs := agentRecordJobs(rows, name)
-	judged := 0
-	for _, j := range jobs {
-		if j.judged() {
-			judged++
-		}
-	}
-	if judged < 10 {
-		return "", "", "", fmt.Errorf("sub-mind %q needs at least 10 verdicts to tune (has %d)", name, judged)
+	if err := tuneEvidenceError(name, jobs); err != nil {
+		return "", "", "", err
 	}
 	var prompt bytes.Buffer
 	prompt.WriteString(tuneInstructions)
@@ -138,6 +132,19 @@ func (a app) revise(name string, rows []ledgerRow, original []byte, status mindS
 		return "", "", "", fmt.Errorf("invalid tuned file: %w", err)
 	}
 	return revised, changes, model, nil
+}
+
+func tuneEvidenceError(name string, jobs []recordJob) error {
+	judged := 0
+	for _, j := range jobs {
+		if j.judged() {
+			judged++
+		}
+	}
+	if judged < 10 {
+		return fmt.Errorf("sub-mind %q needs at least 10 verdicts to tune (has %d)", name, judged)
+	}
+	return nil
 }
 
 func (a app) applyTune(name, path, dir, target string, original []byte, revised, model string) error {

@@ -20,10 +20,7 @@ import (
 // Selection needs no extra machinery: a variant that does worse is retired, a
 // parent beaten by its variant is retired the same way.
 
-const (
-	variantsDir    = "variants"
-	maxGenerations = 9 // variants per sub-mind, ever
-)
+const variantsDir = "variants"
 
 type variant struct {
 	Parent   string `json:"parent"`
@@ -92,13 +89,19 @@ func (a app) vary(report valueReport, now time.Time) error {
 	}
 	statuses := a.mindStatuses(rows)
 	retired := retiredAgents(statuses)
-	minds, err := a.loadMinds(retired, false)
+	minds, err := a.loadMinds(retired, true)
 	if err != nil {
 		return err
 	}
 	wakes := map[string]int{}
 	for _, r := range report.Rules {
 		wakes[r.Agent] += r.Wakes
+	}
+	liveVariants := map[string]bool{}
+	for _, m := range minds {
+		if parent, ok := strings.CutPrefix(m.Source, "variant of "); ok && !retired[m.Name] {
+			liveVariants[parent] = true
+		}
 	}
 	generations, recent := map[string]int{}, map[string]bool{}
 	for _, row := range rows {
@@ -109,8 +112,9 @@ func (a app) vary(report valueReport, now time.Time) error {
 	}
 	candidates := slices.DeleteFunc(slices.Clone(minds), func(m agent) bool {
 		s := statuses[m.Name]
-		return m.Rival != "" || strings.HasPrefix(m.Source, "variant of ") || m.Lineage.Child != "" ||
-			s.call == "" || s.call == "keep" || wakes[m.Name] < minExperience || recent[m.Name] || generations[m.Name] >= maxGenerations
+		return liveVariants[m.Name] || strings.HasPrefix(m.Source, "variant of ") || m.Lineage.Child != "" ||
+			s.call == "" || s.call == "keep" || wakes[m.Name] < minExperience || recent[m.Name] ||
+			tuneEvidenceError(m.Name, agentRecordJobs(rows, m.Name)) != nil
 	})
 	if len(candidates) == 0 {
 		return nil

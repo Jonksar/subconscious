@@ -267,6 +267,7 @@ func TestInventorQueuesOnlyNewScopedDecisions(t *testing.T) {
 
 func TestInventorProtectionHasNoAgentFilenameExemption(t *testing.T) {
 	a, _ := fixtureInventor(t)
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "inventor.md", tuneOriginal)
 	valueCalls(t, a, map[string]string{"inventor": "retire"})
 	if err := a.saveVerdict(ledgerRow{Agent: "inventor"}, "inventor", "fixture", verdict{Verdict: "ignored", Cause: "off-topic"}); err != nil {
 		t.Fatal(err)

@@ -547,6 +547,7 @@ func (a app) runWorker(runDir string) error {
 	if bind != nil {
 		bindErr = errors.Join(bindErr, a.runBinding(j, runDir, bind))
 	}
+	a.refreshLearning()
 	return errors.Join(err, bindErr)
 }
 

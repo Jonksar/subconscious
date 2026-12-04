@@ -343,6 +343,137 @@ func TestLearnPublishesPolicyAndHistory(t *testing.T) {
 	}
 }
 
+func staleLearningReport(t *testing.T, a app) time.Time {
+	t.Helper()
+	t.Setenv("SUBCONSCIOUS_VARY", "0")
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	old := time.Now().Add(-learnEvery - time.Hour)
+	path := filepath.Join(a.state, "value.json")
+	if err := writeJSON(path, valueReport{Generated: old}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	return old
+}
+
+func assertLearningReport(t *testing.T, a app, old time.Time, wakes int) time.Time {
+	t.Helper()
+	var report valueReport
+	if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil || !report.Generated.After(old) ||
+		len(report.Rules) != 1 || report.Rules[0].Wakes != wakes {
+		t.Fatalf("value report = %+v, error %v", report, err)
+	}
+	var rules map[string]rulePolicy
+	if err := readJSON(filepath.Join(a.state, "rules.json"), &rules); err != nil || len(rules) != 1 {
+		t.Fatalf("published rules = %+v, error %v", rules, err)
+	}
+	history := workerRead(t, filepath.Join(a.state, "value-history.jsonl"))
+	var point valueReport
+	if err := json.Unmarshal([]byte(history), &point); err != nil || strings.Count(history, "\n") != 1 || !point.Generated.Equal(report.Generated) {
+		t.Fatalf("value history = %q", history)
+	}
+	return report.Generated
+}
+
+func TestWorkerRefreshesValueWithoutFollowups(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		useful       bool
+		exit         any
+	}{
+		{"silent research", `while [ "$1" != "-o" ]; do shift; done
+printf '%s' '{"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}' > "$2"`, false, float64(0)},
+		{"failed research", "exit 7", false, float64(7)},
+		{"followups disabled", `while [ "$1" != "-o" ]; do shift; done
+printf '%s' '{"repeats":false,"useful":true,"kind":"premise","claim":"A current fact.","action":"check it","sources":[]}' > "$2"`, true, float64(0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHookHarness(t)
+			workerEnv(t)
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "0")
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, tc.script))
+			old := staleLearningReport(t, h.a)
+			var generated time.Time
+			for i := range 3 {
+				if i == 2 {
+					t.Setenv("SUBCONSCIOUS_PRICE_CARD", filepath.Join(t.TempDir(), "missing-prices.json"))
+					if err := os.Chtimes(filepath.Join(h.a.state, "value.json"), old, old); err != nil {
+						t.Fatal(err)
+					}
+				}
+				id := fmt.Sprint("job", i)
+				runDir := filepath.Join(h.a.state, "runs", id)
+				if err := os.MkdirAll(runDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeJSON(filepath.Join(runDir, "job.json"), job{ID: id, Session: "session", Agent: "research", Stimulus: "prompt", Prompt: "Check the premise."}); err != nil {
+					t.Fatal(err)
+				}
+				checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"), map[string]any{
+					"at": nowSeconds(), "event": "started", "job": id, "session": "session", "agent": "research", "stimulus": "prompt",
+				})
+				slot := hookWriteLock(t, h.a.state, "session", os.Getpid(), 0)
+				hookRun(t, h.a, []string{"worker", runDir}, nil)
+				rows := hookEvents(t, h.a.state, "finished")
+				if len(rows) != i+1 || rows[i]["exit"] != tc.exit || rows[i]["useful"] != tc.useful {
+					t.Fatalf("research outcome = %v", rows)
+				}
+				if _, err := os.Stat(slot); !os.IsNotExist(err) {
+					t.Fatalf("research slot retained: %v", err)
+				}
+				at := assertLearningReport(t, h.a, old, 1)
+				if i > 0 && !at.Equal(generated) {
+					t.Fatal("fresh or failed measurement replaced the report")
+				}
+				generated = at
+			}
+		})
+	}
+}
+
+func TestFollowupEarlyExitsRefreshValueAndKeepRetry(t *testing.T) {
+	for _, age := range []time.Duration{time.Minute, 3 * time.Hour} {
+		t.Run(age.String(), func(t *testing.T) {
+			h := newHookHarness(t)
+			workerEnv(t)
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "exit 7"))
+			old := staleLearningReport(t, h.a)
+			at := time.Now().Add(-age).Truncate(time.Second)
+			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+			checkinTranscript(t, transcript, at.Add(time.Second), "one", "Continued work.")
+			checkinDelivered(t, h.a, "job", at, transcript)
+			runDir := filepath.Join(h.a.state, "runs", "job")
+			if err := os.MkdirAll(runDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			var generated time.Time
+			for tries := range 2 {
+				work := followupWork{followup{Job: "job", Agent: "research", Delivered: float64(at.Unix()), Tries: tries}, "session"}
+				if err := writeJSON(filepath.Join(runDir, "followup.json"), work); err != nil {
+					t.Fatal(err)
+				}
+				hookRun(t, h.a, []string{"followup", runDir}, nil)
+				var pending []followup
+				err := readJSONOptional(filepath.Join(h.a.state, "followups", "session.json"), &pending)
+				if err != nil || (tries == 0 && (len(pending) != 1 || pending[0].Tries != 1)) || (tries == 1 && len(pending) != 0) {
+					t.Fatalf("retry queue = %+v, error %v", pending, err)
+				}
+				refreshed := assertLearningReport(t, h.a, old, 1)
+				if tries > 0 && !refreshed.Equal(generated) {
+					t.Fatal("retry regenerated a fresh report")
+				}
+				generated = refreshed
+			}
+			if rows := hookEvents(t, h.a.state, "reviewed"); len(rows) != 0 {
+				t.Fatalf("failed checkin saved a verdict: %v", rows)
+			}
+		})
+	}
+}
+
 func TestLearnHonorsActiveClaimAndReleasesItOnFailure(t *testing.T) {
 	a := valueFixture(t, 1.0)
 	measure := func() valueReport {
@@ -489,12 +620,26 @@ func TestHookWithholdsByNeedAndStillChecksIn(t *testing.T) {
 	}
 }
 
-// valueCalls publishes a value report whose only rules carry the given calls.
 func valueCalls(t *testing.T, a app, calls map[string]string) {
 	t.Helper()
+	minds, err := a.loadMinds(nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	report := valueReport{Generated: time.Now().UTC()}
 	for name, call := range calls {
-		report.Rules = append(report.Rules, &ruleValue{Agent: name, Stimulus: "prompt", Wakes: minExperience, Call: call})
+		stimuli := []string{"prompt"}
+		for _, mind := range minds {
+			if mind.Name == name {
+				stimuli = append(stimuli, "turns")
+				for _, word := range mind.Words {
+					stimuli = append(stimuli, ruleStimulus("word", word))
+				}
+			}
+		}
+		for _, stimulus := range stimuli {
+			report.Rules = append(report.Rules, &ruleValue{Agent: name, Stimulus: stimulus, Wakes: minExperience, Call: call})
+		}
 	}
 	if err := os.MkdirAll(a.state, 0o700); err != nil {
 		t.Fatal(err)
