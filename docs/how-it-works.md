@@ -73,44 +73,47 @@ sub-mind.
 
 ### Persistence
 
-Each sub-mind starts on probation. Its status comes from the last 30 settled verdicts since its latest
-revival. `used` and `ignored` verdicts count as settled, except notes ignored as `late`. `unclear`
-verdicts do not count. Automatic follow-ups and manual review both count.
+Each sub-mind starts on probation. Utility can override the used rate once its versions have 10 scored
+decisions, paired or complete estimates, on one price basis. Selection checks `api` before
+`quota_estimate` without mixing the bases. Their nets include the sub-mind's background spend:
+
+- If the known subtotal is below zero, it retires. Unpriced research can only lower the net further,
+  so the known subtotal is enough.
+- If every decision is scored, every cost is priced and the net is above zero, it persists, even below
+  a 20% used rate. A `utility_kept` row records this.
+- Otherwise the used-rate rule applies.
+
+Utility selection writes `retired` or `utility_kept` rows with `selected_by: utility`, `price_basis`,
+`scored` and `net_usd`. Status reads `retired on utility -$0.4100 over 10 decisions` or
+`persists on utility +$0.3900 over 10 decisions`.
+After revival, utility waits for 10 new decisions before it judges the sub-mind again, retaining earlier
+utility evidence in its totals. Selection runs after each verdict and after each `utility record`.
+
+When utility does not decide, status comes from the last 30 settled verdicts since the latest revival.
+`used` and `ignored` verdicts count as settled, except notes ignored as `late`. `unclear` verdicts do not
+count. Automatic follow-ups and manual review both count.
 
 - With fewer than 20 settled verdicts, the sub-mind stays on probation.
 - With at least 20 settled verdicts and at least 20% `used`, it persists.
 - With at least 20 settled verdicts and less than 20% `used`, it retires.
-- Revival resets the window and starts probation again.
+- Revival resets the verdict window and starts probation again.
 
-Utility overrides the used rate once a sub-mind's versions have 10 scored decisions (paired or
-complete estimates) on one price basis, API first. Their nets are summed with the sub-mind's
-background spend:
-
-- If the known subtotal is below zero, it retires. Unpriced research can only lower the net further,
-  so the known subtotal is enough.
-- If every cost is priced and the net is above zero, it persists, even below a 20% used rate. A
-  `utility_kept` row records this.
-- Otherwise the used-rate rule applies.
-
-Utility rows carry `selected_by: utility`, the price basis, the decision count and `net_usd`. Status
-reads `retired on utility -$0.4100 over 10 decisions` or `persists on utility +$0.3900 over 10 decisions`.
-After revival, utility waits for 10 new decisions before it judges the sub-mind again. Selection runs
-after each verdict and after each `utility record`.
-
-After each new verdict, subconscious checks the window under the state lock. It takes the verdicts in
-ledger row order. When a sub-mind retires, subconscious writes a `retired` ledger row with the name and
-the used and settled counts. It stays retired until a later `revived` row. Retirement stops prompt, word
-and turns wakes. It keeps the sub-mind's file, notes, record and interval. Pending follow-ups can still
-settle and update the window.
-New verdict rows carry `retirement_check` to mark the window. `subconscious review` retries an
-unfinished retirement using the counts at the first qualifying marked verdict, even if later
-verdicts improve the window. A pending retirement already blocks research and tuning and appears
-retired in status output. Older verdict rows alone do not trigger retirement.
+The used-rate window follows ledger row order. A used-rate retirement writes a `retired` ledger row
+with the name and the used and settled counts. A sub-mind stays retired until a later `revived` row.
+Retirement stops prompt, word and turns wakes. It keeps the sub-mind's file, notes, record and interval.
+Pending follow-ups can still settle and update the window.
+New verdict rows carry `retirement_check` to mark the window. Outside utility protection, a marked
+verdict can trigger used-rate retirement. `subconscious review` retries that unfinished retirement using
+the counts at the first qualifying marked verdict, even if later verdicts improve the window. If utility
+protection lapses, the used-rate fallback uses the current window. A pending retirement already blocks
+research and tuning and appears retired in status output. Older verdict rows alone do not trigger
+retirement.
 
 The ledger is the source of retirement state. The state directory caches retired names in `retired.json`,
-such as `{"NAME": true}`. Every new verdict and revival marks `.retired-cache-ready` false before appending
-its ledger event. Reconciliation appends all pending retirement events before publishing the complete
-cache and marking it true under the state lock. Hooks read only the cache and its readiness marker.
+such as `{"NAME": true}`. Every new verdict, utility decision, utility selection and revival marks
+`.retired-cache-ready` false before appending its ledger event. Reconciliation appends all pending
+retirement events before publishing the complete cache and marking it true under the state lock.
+Hooks read only the cache and its readiness marker.
 An incomplete publication, a missing marked cache or corrupt cache stops new wakes and reports an
 error on stderr. Run `subconscious review` to rebuild it from the ledger. An older state directory
 with neither the marker nor the cache keeps every sub-mind eligible until its first review or transition.
@@ -176,7 +179,7 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
 - `subconscious eval FILE` runs the decision bar in a closed run with search, memory, shell and hooks
   disabled. It uses no sub-mind files or record.
 
-### Shadow utility and invention
+### Utility and invention
 
 `subconscious utility show` reports recorded spend and comparable decision evidence.
 The optional inventor worker tests candidate triggers before publication. Review and admit a candidate

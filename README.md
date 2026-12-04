@@ -10,15 +10,6 @@
 
 ---
 
-## Only sub-minds that prove useful keep running
-
-subconscious runs read-only research sub-minds beside Claude Code. Each starts on probation. Money decides
-first: once a sub-mind has 10 scored utility decisions, it retires if their known net is below zero and
-persists if their fully priced net is above zero, whatever its used rate. Until then, a sub-mind with at
-least 20 settled verdicts retires if fewer than 20% of its last 30 settled verdicts since its latest
-revival are used. Settled verdicts are `used`, or `ignored` with a cause other than `late`. `unclear` does
-not count.
-
 ## The problem
 
 A coding agent rarely stops to look things up. It does not check the team's memory, earlier sessions or
@@ -70,12 +61,10 @@ Check the API version in the project and read the current official documentation
 ```
 
 Each sub-mind starts on probation. After sending a note, it watches the agent's next ten tool calls and
-records whether the note changed what the agent did. Once at least 20 verdicts have settled since its last
-revival, a sub-mind with fewer than 20% used in its last 30 settled verdicts retires itself and stops waking.
-Used notes and ignored notes count, except notes ignored because they arrived late. Unclear verdicts do
-not count.
-`subconscious revive NAME` brings it back on probation. Write as many as you like: the ones that stay are
-the ones that change the work.
+records whether the note changed what the agent did. With enough scored utility evidence, its net savings
+can decide whether it keeps running. Otherwise, its used rate decides. See
+[Persistence](docs/how-it-works.md#persistence) for the thresholds and evidence rules.
+`subconscious revive NAME` brings a retired sub-mind back on probation.
 
 Four sub-minds are built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Once you add a
 file of your own, only files run; `subconscious agents init` writes the four built-ins as files so you keep

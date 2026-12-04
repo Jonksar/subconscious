@@ -72,8 +72,8 @@ flowchart TB
 - **Importance depends on the situation.** The record is shown overall and for the current working
   directory, so a kind of note that helps in one repository and not another is treated differently in each.
 - **Ignored content fades.** A sub-mind whose notes go unused sees that in its record and is told to lean
-  away from that kind of note. Whole sub-minds fade too. A sub-mind that stays below the usage threshold
-  retires until revived.
+  away from that kind of note. Whole sub-minds fade too. A sub-mind that fails its
+  [persistence check](how-it-works.md#persistence) retires until revived.
 
 ## Where it cannot
 
