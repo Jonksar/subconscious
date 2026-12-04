@@ -21,7 +21,7 @@ const childEnv = "SUBCONSCIOUS_CHILD"
 const noteChars = 1500
 const defaultModel = "gpt-6-luna"
 
-const answerProperties = `"repeats":{"type":"boolean"},"useful":{"type":"boolean"},"kind":{"type":"string","enum":["","premise","existing-work","known-failure","external-fact","rule"]},"claim":{"type":"string","maxLength":600},"action":{"type":"string","maxLength":200},"sources":{"type":"array","items":{"type":"string"}}`
+const answerProperties = `"repeats":{"type":"boolean"},"useful":{"type":"boolean"},"kind":{"type":"string","enum":["","premise","existing-work","known-failure","external-fact"]},"claim":{"type":"string","maxLength":600},"action":{"type":"string","maxLength":200},"sources":{"type":"array","items":{"type":"string"}}`
 const answerSchema = `{"type":"object","additionalProperties":false,"required":["repeats","useful","kind","claim","action","sources"],"properties":{` + answerProperties + `}}`
 
 type job struct {
@@ -291,7 +291,7 @@ func decodeAnswer(text string) parsedAnswer {
 	empty.valid = true
 	kind := strings.TrimSpace(*answer.Kind)
 	switch kind {
-	case "premise", "existing-work", "known-failure", "external-fact", "rule":
+	case "premise", "existing-work", "known-failure", "external-fact":
 	default:
 		return empty
 	}
@@ -347,7 +347,7 @@ func (a app) research(j job, runDir string) outcome {
 		cwd = *j.Cwd
 	}
 	j.record = researchRecord(rows, agentName(j.Agent), cwd)
-	j.awareness = sharedAwareness(rows, j.Session, cwd, nowSeconds())
+	j.awareness = sharedAwareness(rows, j.Session, cwd, j.ID, nowSeconds())
 	return research(j, runDir)
 }
 
@@ -566,7 +566,6 @@ const taskBar = "## What is worth sending\n" +
 	"- existing work the request would duplicate or must build on: a pull request, a tool or an earlier implementation, named precisely\n" +
 	"- a failure, limit or incident that the approach in the request has already hit, with what happened\n" +
 	"- a current external fact the request depends on and the main agent is unlikely to know: a changed or removed API, a product's actual behaviour, a published limit\n" +
-	"- a law, standard or authority rule that the requested work contradicts, with its source\n" +
 	"\n" +
 	"Then apply this test: complete the sentence \"Because of this, the main agent should ...\" in the `action` field with a concrete next action. If you cannot, send nothing.\n" +
 	"\n" +
@@ -578,7 +577,7 @@ const taskAnswer = "## Answer\n" +
 	"Spend about two minutes. Answer with JSON in the given schema:\n" +
 	"- `repeats`: decide this first. Compare your finding with every note under \"Already in the main agent's awareness\". True when one of them already states its fact, in any words, and you add no new fact. A finding that repeats is not useful.\n" +
 	"- `useful`: true only if the finding passes the bar above and `repeats` is false.\n" +
-	"- `kind`: premise, existing-work, known-failure, external-fact or rule; empty when `useful` is false.\n" +
+	"- `kind`: premise, existing-work, known-failure or external-fact; empty when `useful` is false.\n" +
 	"- `claim`: at most 600 characters; one sourced fact, with its project file path, tool evidence, Hindsight date or URL. Empty when `useful` is false.\n" +
 	"- `action`: at most 200 characters; the sentence completion giving the concrete next action after \"Because of this, the main agent should ...\". Omit that prefix from the field. Empty when `useful` is false.\n" +
 	"- `sources`: the project file paths, tool evidence, URLs and Hindsight dates the claim relies on; empty when `useful` is false.\n"

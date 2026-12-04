@@ -147,6 +147,123 @@ func TestReadIntervalsWithoutRecoveryDoesNotReadLedger(t *testing.T) {
 	}
 }
 
+func TestHookDefersPendingCadenceRecoveryWithoutResettingCounters(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		t.Run(fmt.Sprint(committed), func(t *testing.T) {
+			h := newHookHarness(t)
+			dir := os.Getenv("SUBCONSCIOUS_AGENTS")
+			writeAgentFile(t, dir, "history.md", "Read past decisions.")
+			writeAgentFile(t, dir, "other.md", "Read failures.")
+			if err := writeJSON(filepath.Join(h.a.state, intervalsFile), intervals{"history": 50, "other": 25}); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeJSON(filepath.Join(h.a.state, pendingIntervalsFile), intervalUpdate{Job: "prior", Agent: "history", Interval: 75}); err != nil {
+				t.Fatal(err)
+			}
+			if committed {
+				checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"), map[string]any{"event": "finished", "job": "prior", "agent": "history", "interval": 75})
+			}
+			state := sessionState{Turns: map[string]int{"history": 74, "other": 24}, Words: map[string]bool{}}
+			if err := h.a.writeSession("s", state); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+			state, err := h.a.readSession("s")
+			if err != nil || state.Turns["history"] != 75 || state.Turns["other"] != 0 {
+				t.Fatalf("pending update lost counters or delayed sibling: %#v, %v", state, err)
+			}
+			starts := hookEvents(t, h.a.state, "started")
+			if len(starts) != 1 || starts[0]["agent"] != "other" {
+				t.Fatalf("pending cadence starts = %v", starts)
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, "running", noteRecoveryLock)); err != nil {
+				t.Fatalf("cadence recovery was not scheduled: %v", err)
+			}
+			hookRun(t, h.a, []string{"recover-notes", h.a.state}, nil)
+			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+			starts = hookEvents(t, h.a.state, "started")
+			want := 50.0
+			if committed {
+				want = 75
+			}
+			if len(starts) != 2 || starts[1]["agent"] != "history" || starts[1]["steps"] != want {
+				t.Fatalf("reconciled cadence starts = %v, want history/%g", starts, want)
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, pendingIntervalsFile)); !os.IsNotExist(err) {
+				t.Fatalf("pending interval remains after recovery: %v", err)
+			}
+		})
+	}
+}
+
+func TestHooksDeferLedgerWorkWithBlockedLedger(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		t.Run(via, func(t *testing.T) {
+			h := newHookHarness(t)
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "history.md", "Read decisions.")
+			if err := writeJSON(filepath.Join(h.a.state, pendingIntervalsFile), intervalUpdate{Job: "prior", Agent: "history", Interval: 75}); err != nil {
+				t.Fatal(err)
+			}
+			path := hookPlant(t, h.a.state, "s", "stale", noteTTL+time.Minute)
+			oldPath := hookPlant(t, h.a.state, "old-session", "old", noteTTL+time.Minute)
+			old := time.Now().Add(-noteTTL - time.Minute)
+			for _, notePath := range []string{path, oldPath} {
+				var note noteRecord
+				if err := readJSON(notePath, &note); err != nil {
+					t.Fatal(err)
+				}
+				note.Agent, note.Stimulus = "history", "turns"
+				if err := writeJSON(notePath, note); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chtimes(oldPath, old, old); err != nil {
+				t.Fatal(err)
+			}
+			ledger := filepath.Join(h.a.state, "ledger.jsonl")
+			mkfifo(t, ledger)
+			pipe, err := os.OpenFile(ledger, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pipe.Close()
+			done := make(chan string, 1)
+			go func() {
+				var out, stderr bytes.Buffer
+				h.a.runHook(via, strings.NewReader(`{"session_id":"s","prompt":"OK"}`), &out, &stderr)
+				done <- out.String() + stderr.String()
+			}()
+			select {
+			case output := <-done:
+				if output != "" {
+					t.Fatalf("deferred hook output = %q", output)
+				}
+			case <-time.After(time.Second):
+				if err := os.Rename(ledger, ledger+".blocked"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(ledger, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				pipe.Close()
+				<-done
+				t.Fatal("hook read the blocked ledger")
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, "running", noteRecoveryLock)); err != nil {
+				t.Fatalf("ledger work was not scheduled: %v", err)
+			}
+			for _, notePath := range []string{path, oldPath} {
+				if _, err := os.Stat(notePath); err != nil {
+					t.Fatalf("hook removed note before deferred expiration: %v", err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, pendingIntervalsFile)); err != nil {
+				t.Fatalf("hook discarded pending interval: %v", err)
+			}
+		})
+	}
+}
+
 func TestExpiredTurnsNoteWidensInterval(t *testing.T) {
 	for _, prune := range []bool{false, true} {
 		t.Run(fmt.Sprint(prune), func(t *testing.T) {
@@ -171,6 +288,14 @@ func TestExpiredTurnsNoteWidensInterval(t *testing.T) {
 				}
 			}
 			hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s"))
+			if events := hookEvents(t, h.a.state, "expired"); len(events) != 0 {
+				t.Fatalf("hook expired note synchronously: %v", events)
+			}
+			hookRun(t, h.a, []string{"recover-notes", h.a.state}, nil)
+			hookRun(t, h.a, []string{"recover-notes", h.a.state}, nil)
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("expired note remains after recovery: %v", err)
+			}
 			assertLearnedInterval(t, h.a, "expired", "history", 75)
 		})
 	}

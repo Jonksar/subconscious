@@ -72,7 +72,7 @@ func TestParseAnswerOmittedRepeatsDefaultsFalse(t *testing.T) {
 }
 
 func TestParseAnswerRendersAcceptedKinds(t *testing.T) {
-	for _, kind := range []string{"premise", "existing-work", "known-failure", "external-fact", "rule"} {
+	for _, kind := range []string{"premise", "existing-work", "known-failure", "external-fact"} {
 		for _, action := range []string{"check the source", "check the source."} {
 			data, err := json.Marshal(map[string]any{
 				"repeats": false, "useful": true, "kind": kind, "claim": "Fact (source).", "action": action,
@@ -263,7 +263,7 @@ printf 'stderr log\n' >&2`))
 	wantProperties := map[string]any{
 		"useful":  map[string]any{"type": "boolean"},
 		"repeats": map[string]any{"type": "boolean"},
-		"kind":    map[string]any{"type": "string", "enum": []any{"", "premise", "existing-work", "known-failure", "external-fact", "rule"}},
+		"kind":    map[string]any{"type": "string", "enum": []any{"", "premise", "existing-work", "known-failure", "external-fact"}},
 		"claim":   map[string]any{"type": "string", "maxLength": float64(600)},
 		"action":  map[string]any{"type": "string", "maxLength": float64(200)},
 		"sources": map[string]any{

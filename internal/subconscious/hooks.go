@@ -228,8 +228,12 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	}
 	every := defaultInterval()
 	var learned intervals
+	var pendingInterval *intervalUpdate
 	if tool && enabled {
-		learned, err = a.readIntervals(a.readLedger)
+		learned, pendingInterval, err = a.readIntervalFiles()
+		if pendingInterval != nil {
+			a.scheduleNoteRecovery()
+		}
 	}
 	if event.Cwd != nil && *event.Cwd != "" {
 		if cwd, err := filepath.Abs(*event.Cwd); err == nil {
@@ -245,7 +249,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if tool {
 			turns := min(state.Turns[mind.Name], math.MaxInt-1) + 1
 			state.Turns[mind.Name] = turns
-			if enabled && err == nil {
+			if enabled && err == nil && (pendingInterval == nil || pendingInterval.Agent != mind.Name) {
 				interval := learned.current(mind.Name, every)
 				if turns >= interval {
 					wake, steps = "turns", interval
@@ -472,18 +476,18 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 			_ = os.Remove(claimed)
 			continue
 		}
-		var err error
 		delivered := nowSeconds()
 		age := delivered - note.Created
 		if age > noteTTL.Seconds() {
-			err = a.expireNote(note)
-		} else {
-			err = a.ledger(map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(age), "at": delivered})
-			if err == nil {
-				texts = append(texts, formatNote(note, age))
-				if turns := followupTurns(); turns > 0 && pending != nil {
-					*pending = append(*pending, followup{Job: note.Job, Agent: agentName(note.Agent), Delivered: delivered, TurnsLeft: turns})
-				}
+			_ = os.Rename(claimed, path)
+			a.scheduleNoteRecovery()
+			continue
+		}
+		err := a.ledger(map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(age), "at": delivered})
+		if err == nil {
+			texts = append(texts, formatNote(note, age))
+			if turns := followupTurns(); turns > 0 && pending != nil {
+				*pending = append(*pending, followup{Job: note.Job, Agent: agentName(note.Agent), Delivered: delivered, TurnsLeft: turns})
 			}
 		}
 		if err != nil {
@@ -508,7 +512,7 @@ const noteRecoveryLock = ".note-recovery"
 
 func (a app) scheduleNoteRecovery() {
 	path := filepath.Join(a.state, "running", noteRecoveryLock)
-	if pid, err := lockPID(path); err == nil && pid > 0 && syscall.Kill(pid, 0) != syscall.ESRCH {
+	if pid, err := lockPID(path); err == nil && pid > 0 && !processGone(pid) {
 		return
 	}
 	_ = os.Remove(path)
@@ -524,6 +528,9 @@ func (a app) recoverNotes() error {
 	defer a.releaseSlot(noteRecoveryLock)
 	rows, err := a.readLedger()
 	if err != nil {
+		return err
+	}
+	if _, err := a.readIntervals(func() ([]ledgerRow, error) { return rows, nil }); err != nil {
 		return err
 	}
 	terminal := map[string]bool{}
@@ -614,21 +621,35 @@ func (a app) pruneNotes(terminal map[string]bool) {
 		if len(entries) == 0 {
 			newest = info.ModTime()
 		}
-		if time.Since(newest) <= noteTTL {
+		staleDirectory := time.Since(newest) > noteTTL
+		if !staleDirectory && terminal == nil {
 			continue
 		}
 		for _, entry := range entries {
-			if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
-				notePath := filepath.Join(path, entry.Name())
-				var note noteRecord
-				if readJSON(notePath, &note) == nil && !a.noteTerminal(note.Job) && !terminal[note.Job] && a.expireNote(note) != nil {
+			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			notePath := filepath.Join(path, entry.Name())
+			var note noteRecord
+			err := readJSON(notePath, &note)
+			if !staleDirectory && (err != nil || nowSeconds()-note.Created <= noteTTL.Seconds()) {
+				continue
+			}
+			if err == nil && !a.noteTerminal(note.Job) && !terminal[note.Job] {
+				if terminal == nil {
+					protected, needsRecovery = true, true
+					continue
+				}
+				if a.expireNote(note) != nil {
 					protected = true
-				} else if os.Remove(notePath) != nil {
-					protected = true
+					continue
 				}
 			}
+			if os.Remove(notePath) != nil {
+				protected = true
+			}
 		}
-		if !protected {
+		if staleDirectory && !protected {
 			_ = os.RemoveAll(path)
 		}
 	}
