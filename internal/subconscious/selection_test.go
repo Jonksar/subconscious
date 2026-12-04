@@ -3,6 +3,7 @@ package subconscious
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -128,6 +129,21 @@ func recordSelectionCLI(t *testing.T, a app, e decisionEvidence) {
 		t.Fatal(err)
 	}
 	hookRun(t, a, []string{"utility", "record", path}, nil)
+}
+
+func TestUtilitySelectionCLIRefusesEvidenceWhenRetirementInvalidationFails(t *testing.T) {
+	a, v := selectionCLI(t)
+	if err := os.Mkdir(filepath.Join(a.state, retiredReadyFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "decision.json")
+	if err := writeJSON(path, fixtureEvidence(v.ID, "blocked")); err != nil {
+		t.Fatal(err)
+	}
+	expectRefusal(t, a, retiredReadyFile, "utility", "record", path)
+	if rows := hookEvents(t, a.state, "utility_decision"); len(rows) != 0 {
+		t.Fatalf("failed invalidation appended utility evidence: %v", rows)
+	}
 }
 
 func TestUtilitySelectionCLIUtilityOnly(t *testing.T) {

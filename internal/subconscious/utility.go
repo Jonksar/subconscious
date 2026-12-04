@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -266,6 +267,9 @@ func (a app) recordDecision(out io.Writer, e decisionEvidence) error {
 	slices.Sort(e.Jobs)
 	slices.Sort(e.IncludedJobs)
 	if err := x.accept(e); err != nil {
+		return err
+	}
+	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
 		return err
 	}
 	if err := a.ledger(map[string]any{"event": "utility_decision", "decision": e, "agent_version": x.versions[e.Version]}); err != nil {
