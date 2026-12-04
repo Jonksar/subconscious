@@ -53,9 +53,9 @@ flowchart TB
 | Words | A signal strong enough to capture attention unasked | Literal terms that wake one sub-mind, matched without a model call |
 | Trigger | A sub-mind takes only what is relevant to its job | One sentence saying when this research is worth doing; the sub-mind reads it first and declines if it does not fit |
 | Note | Content projected into consciousness | The finding a sub-mind sends |
-| Tuned in | Only sub-minds receiving what is in consciousness can learn from it | Each research task receives a snapshot of [shared context](how-it-works.md#notes-and-awareness) |
-| Binding moment | What reaches consciousness is already combined from many sub-minds | Notes woken together arrive in one message, with duplicates folded and contradictions shown side by side |
-| Lingua franca | Sub-minds exchange information in a form they all understand | A [structured note](how-it-works.md#notes-and-awareness) |
+| Tuned in | Only sub-minds receiving what is in consciousness can learn from it | Each research task receives a snapshot of [shared context](how-it-works.md#notes-awareness-and-binding) |
+| Binding moment | What reaches consciousness is already combined from many sub-minds | Ready notes from the same wake can be [bound before delivery](how-it-works.md#notes-awareness-and-binding) |
+| Lingua franca | Sub-minds exchange information in a form they all understand | A [structured note](how-it-works.md#notes-awareness-and-binding) |
 | Peripheral awareness | Content is present, not yet acted on | A delivered note |
 | Attention | The system takes the content up | A note judged `used` |
 | Blocked | The system looks and lets it pass | A note judged `ignored`, with a cause |
