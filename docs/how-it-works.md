@@ -128,8 +128,9 @@ When a report cannot keep a configured sub-mind that has at least 20 wakes and 1
 if it has retired, a writer model (Claude Fable 5.2, falling back to Opus 5.5) rewrites it from its
 record, as `subconscious tune` does.
 The variant is stored in `variants/NAME-vN.json` in the state directory and competes with its parent:
-while both are active, each stimulus goes to one of the two at random, so both are measured on the same situations, and the
-value report keeps or retires each like any other sub-mind. If several stored variants are active, only
+while both are active, each shared stimulus goes to one of the two by a hash of the wake.
+Trigger words configured on only one remain with that sub-mind. The value report keeps or retires
+each like any other sub-mind. If several stored variants are active, only
 the first by name participates, including after parent retirement; all remain available for inspection
 and revival. At most one sub-mind is varied per report,
 each at most once per week. Set `SUBCONSCIOUS_VARY=0` to turn variation off.
