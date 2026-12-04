@@ -207,7 +207,46 @@ func slices_contains(list []string, part string) bool {
 	return strings.Contains(strings.Join(list, "\n"), part)
 }
 
-func init() { os.Setenv("SUBCONSCIOUS_WITHHOLD", "0") } // tests deliver every note unless they say otherwise
+// Tests deliver every note unless they say otherwise, and never scan the real transcripts.
+func init() {
+	os.Setenv("SUBCONSCIOUS_WITHHOLD", "0")
+	os.Setenv("SUBCONSCIOUS_TRANSCRIPTS", filepath.Join(os.TempDir(), "subconscious-no-transcripts"))
+}
+
+func TestLearnPublishesPolicyAndHistory(t *testing.T) {
+	a := valueFixture(t, 1.0)
+	report, err := a.learn(valueT0.Add(time.Hour), false)
+	if err != nil || report.UtilityPerWake == nil {
+		t.Fatalf("learn = %+v, %v", report, err)
+	}
+	rules := a.policy()
+	if good, bad := rules["good/prompt"], rules["bad/prompt"]; good.Wake != 1 || bad.Wake != wakeFloor || good.Need != 0 {
+		t.Fatalf("policy = %+v", rules)
+	}
+	woke := 0
+	for i := range 1000 {
+		if !a.wakes("good", "prompt", fmt.Sprint(i)) {
+			t.Fatal("a kept rule was not woken")
+		}
+		if a.wakes("bad", "prompt", fmt.Sprint(i)) {
+			woke++
+		}
+	}
+	if woke < 20 || woke > 90 || !a.wakes("new", "prompt", "x") {
+		t.Fatalf("a retired rule woke %d of 1000 times, want about %v", woke, wakeFloor*1000)
+	}
+	// A fresh report is not measured again; a forced one appends to the history.
+	if again, err := a.learn(time.Now(), false); err != nil || again.Rules != nil {
+		t.Fatalf("a fresh report was measured again: %v", err)
+	}
+	if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	history, err := os.ReadFile(filepath.Join(a.state, "value-history.jsonl"))
+	if err != nil || strings.Count(string(history), "\n") != 2 {
+		t.Fatalf("history = %q, %v", history, err)
+	}
+}
 
 func TestHookWithholdsByNeedAndStillChecksIn(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "0.5") // the job ID "j1" draws below 0.1
@@ -239,7 +278,7 @@ func TestHookWithholdsByNeedAndStillChecksIn(t *testing.T) {
 	for key := range counts {
 		rule = key
 	}
-	if err := writeJSON(filepath.Join(h.a.state, "withhold-need.json"), map[string]float64{rule: 0}); err != nil {
+	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{rule: {Need: 0, Wake: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	agent, stimulus, _ := strings.Cut(rule, "/")

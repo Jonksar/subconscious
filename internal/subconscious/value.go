@@ -307,6 +307,7 @@ type ruleValue struct {
 	Utility   *[3]float64 `json:"utility_usd_per_wake"`
 	Call      string      `json:"call"`              // keep, retire, explore
 	Need      float64     `json:"need_for_learning"` // scales how many of this rule's notes are withheld
+	Wake      float64     `json:"wake_share"`        // share of this rule's stimuli that wake it
 	research  []float64
 	attention []float64
 }
@@ -327,6 +328,7 @@ type valueReport struct {
 	FollowedWithheld  estimate             `json:"agent_did_it_anyway_when_withheld"`
 	FollowedDelivered estimate             `json:"agent_did_it_when_delivered"`
 	Judging           *float64             `json:"judging_usd_per_note"`
+	UtilityPerWake    *float64             `json:"utility_usd_per_wake"` // wake-weighted mean over valued rules
 	Rules             []*ruleValue         `json:"rules"`
 	Unknown           []string             `json:"unknown,omitempty"`
 }
@@ -583,16 +585,15 @@ func (a app) valueCLI(args []string, out io.Writer) error {
 			return fmt.Errorf("DAYS must be a whole number from 1 to 365")
 		}
 	}
-	report, err := a.measureValue(days, time.Now())
+	if len(args) == 0 { // the standing report: measure, publish the policy, record history
+		report, err := a.learn(time.Now(), true)
+		if err != nil {
+			return err
+		}
+		return printJSON(out, report, "  ")
+	}
+	report, err := a.measureValue(days, time.Now()) // any other window is read-only
 	if err != nil {
-		return err
-	}
-	// The hook reads these shares; it never reads the ledger itself.
-	need := map[string]float64{}
-	for _, r := range report.Rules {
-		need[r.Agent+"/"+r.Stimulus] = r.Need
-	}
-	if err := writeJSONAtomic(filepath.Join(a.state, "withhold-need.json"), need); err != nil {
 		return err
 	}
 	return printJSON(out, report, "  ")
@@ -612,12 +613,10 @@ func (a app) withholdRate(note noteRecord) (float64, map[string]float64) {
 	if v, err := strconv.ParseFloat(os.Getenv("SUBCONSCIOUS_WITHHOLD"), 64); err == nil && v >= 0 && v <= 0.5 {
 		limit = v
 	}
-	rule, counts, need := agentName(note.Agent)+"/"+note.Stimulus, map[string]float64{}, map[string]float64{}
+	rule, counts := agentName(note.Agent)+"/"+note.Stimulus, map[string]float64{}
 	_ = readJSON(filepath.Join(a.state, "withheld.json"), &counts)
-	if readJSON(filepath.Join(a.state, "withhold-need.json"), &need) == nil {
-		if share, known := need[rule]; known { // no report yet, or a new rule: the need is greatest
-			limit *= share
-		}
+	if p, known := a.policy()[rule]; known { // no report yet, or a new rule: the need is greatest
+		limit *= p.Need
 	}
 	return min(limit, withholdHalf/(counts[rule]+withholdHalf)), counts
 }
@@ -632,4 +631,119 @@ func (a app) withhold(note noteRecord) (float64, bool) {
 	counts[agentName(note.Agent)+"/"+note.Stimulus]++
 	_ = writeJSONAtomic(filepath.Join(a.state, "withheld.json"), counts)
 	return p, true
+}
+
+const (
+	learnEvery = 6 * time.Hour // how often the detached worker refreshes the value report
+	learnDays  = 7             // window of each refresh, short enough to show change
+	wakeFloor  = 0.05          // a rule is never starved of the evidence it needs to recover
+)
+
+// rulePolicy is what the hook may read about a rule: how much of its work to
+// spend on learning and how often to wake it at all.
+type rulePolicy struct {
+	Need float64 `json:"need_for_learning"`
+	Wake float64 `json:"wake_share"`
+}
+
+func (a app) policy() map[string]rulePolicy {
+	rules := map[string]rulePolicy{}
+	_ = readJSON(filepath.Join(a.state, "rules.json"), &rules)
+	return rules
+}
+
+// wakes draws, from the wake's own ID, whether a rule runs this time. A rule
+// with no policy yet always runs.
+func (a app) wakes(agent, stimulus, id string) bool {
+	rule, known := a.policy()[agent+"/"+stimulus]
+	sum := sha256.Sum256([]byte("wake " + agent + id))
+	return !known || float64(binary.BigEndian.Uint32(sum[:4]))/(1<<32) < rule.Wake
+}
+
+// learn closes the loop: it measures every rule, publishes the policy the hook
+// follows, and appends the report to a history so change over time is visible.
+// Unless forced it does nothing while the last report is fresh.
+func (a app) learn(now time.Time, force bool) (valueReport, error) {
+	latest, running := filepath.Join(a.state, "value.json"), filepath.Join(a.state, "value.running")
+	if info, err := os.Stat(latest); !force && err == nil && now.Sub(info.ModTime()) < learnEvery {
+		return valueReport{}, nil
+	}
+	if info, err := os.Stat(running); err == nil && now.Sub(info.ModTime()) < time.Hour {
+		return valueReport{}, nil // another worker is measuring
+	}
+	_ = os.WriteFile(running, nil, 0o600)
+	defer os.Remove(running)
+	report, err := a.measureValue(learnDays, now)
+	if err != nil {
+		return report, err
+	}
+	rules, total, wakes := map[string]rulePolicy{}, 0.0, 0
+	for _, r := range report.Rules {
+		p := rulePolicy{Need: r.Need, Wake: 1}
+		if u := r.Utility; u != nil {
+			// Wake in proportion to how much of the utility interval lies above zero.
+			if r.Call != "keep" && u[2] > u[0] {
+				p.Wake = min(1, max(wakeFloor, u[2]/(u[2]-u[0])))
+			}
+			if r.Call == "retire" {
+				p.Wake = wakeFloor
+			}
+			total, wakes = total+u[1]*float64(r.Wakes), wakes+r.Wakes
+		}
+		r.Wake = p.Wake
+		rules[r.Agent+"/"+r.Stimulus] = p
+	}
+	if wakes > 0 {
+		mean := total / float64(wakes)
+		report.UtilityPerWake = &mean
+	}
+	lock, err := a.lockState()
+	if err != nil {
+		return report, err
+	}
+	defer lock.Close()
+	line, _ := json.Marshal(report)
+	history, err := os.OpenFile(filepath.Join(a.state, "value-history.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, err = history.Write(append(line, '\n'))
+		err = errors.Join(err, history.Close())
+	}
+	return report, errors.Join(err, writeJSONAtomic(filepath.Join(a.state, "rules.json"), rules), writeJSONAtomic(latest, report))
+}
+
+// dashboardValue is what the dashboard shows of the learning loop: the latest
+// report and how the headline numbers moved across earlier reports.
+type dashboardValue struct {
+	Latest  *valueReport `json:"latest"`
+	History []valuePoint `json:"history"`
+}
+
+type valuePoint struct {
+	At        time.Time `json:"at"`
+	Utility   *float64  `json:"utility_usd_per_wake"`
+	NoteValue estimate  `json:"note_value_usd"`
+	Basis     string    `json:"note_value_basis"`
+}
+
+func (a app) dashboardValue() dashboardValue {
+	var view dashboardValue
+	var latest valueReport
+	if readJSON(filepath.Join(a.state, "value.json"), &latest) == nil {
+		view.Latest = &latest
+	}
+	file, err := os.Open(filepath.Join(a.state, "value-history.jsonl"))
+	if err != nil {
+		return view
+	}
+	defer file.Close()
+	lines := bufio.NewScanner(file)
+	lines.Buffer(nil, 4<<20)
+	for lines.Scan() {
+		var r valueReport
+		if json.Unmarshal(lines.Bytes(), &r) == nil {
+			view.History = append(view.History, valuePoint{r.Generated, r.UtilityPerWake, r.NoteValue, r.Basis})
+		}
+	}
+	view.History = view.History[max(0, len(view.History)-200):]
+	return view
 }

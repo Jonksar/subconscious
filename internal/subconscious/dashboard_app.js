@@ -127,6 +127,61 @@
     }
     for (const row of existing.values()) row.remove();
   }
+  // The learning loop: utility per wake across value reports, then each rule's standing.
+  function renderValue() {
+    const value = data.value || {},
+      latest = value.latest,
+      history = (value.history || []).filter((p) => p.utility_usd_per_wake != null),
+      chart = $("value-trend"),
+      rows = $("value-rows");
+    chart.replaceChildren();
+    rows.replaceChildren();
+    if (!latest) return write("value-summary", "No value report yet. It appears after the first check-in, or run: subconscious value");
+    const g = latest.note_value_usd,
+      per1000 = (v) => signedMoney(v * 1000),
+      now = latest.utility_usd_per_wake,
+      first = history.length ? history[0].utility_usd_per_wake : null;
+    write(
+      "value-summary",
+      (now == null
+        ? "Utility is unknown: " + (latest.unknown || []).join("; ")
+        : "Utility " + per1000(now) + " per 1,000 wakes" +
+          (history.length > 1 ? ", " + (now >= first ? "up" : "down") + " from " + per1000(first) + " at the first of " + history.length + " reports" : "")) +
+        ". A note is worth " + (g.mean == null ? "unknown" : signedMoney(g.mean) + " (" + signedMoney(g.lo) + " to " + signedMoney(g.hi) + ")") +
+        ", " + (latest.note_value_basis || "").split(":")[0] + ".",
+    );
+    if (history.length > 1) {
+      const values = history.map((p) => p.utility_usd_per_wake),
+        low = Math.min(0, ...values),
+        high = Math.max(0, ...values),
+        x = (i) => 8 + (i * 704) / (history.length - 1),
+        y = (v) => 118 - ((v - low) / (high - low || 1)) * 104;
+      chart.append(
+        svgNode("line", { x1: 8, x2: 712, y1: y(0), y2: y(0), stroke: "var(--grid)" }),
+        svgNode("polyline", { points: values.map((v, i) => x(i) + "," + y(v)).join(" "), fill: "none", stroke: now >= 0 ? "var(--gain)" : "var(--loss)", "stroke-width": 2 }),
+      );
+      values.forEach((v, i) => {
+        const dot = svgNode("circle", { cx: x(i), cy: y(v), r: 3, fill: v >= 0 ? "var(--gain)" : "var(--loss)" });
+        dot.append(svgNode("title", {}, new Date(history[i].at).toLocaleString() + ": " + per1000(v) + " per 1,000 wakes"));
+        chart.append(dot);
+      });
+    }
+    for (const r of latest.rules || []) {
+      const row = node("tr"),
+        u = r.utility_usd_per_wake;
+      [
+        r.sub_mind + " · " + (r.stimulus || "legacy"),
+        number(r.wakes),
+        number(r.notes),
+        r.break_even_usd_per_used_note == null ? "Unpriced" : money(r.break_even_usd_per_used_note),
+        u == null ? "Unknown" : per1000(u[1]) + " (" + per1000(u[0]) + " to " + per1000(u[2]) + ")",
+        r.call,
+        percent(r.wake_share * 100),
+        percent(r.need_for_learning * 100),
+      ].forEach((text) => row.append(node("td", text)));
+      rows.append(row);
+    }
+  }
   function renderMinds() {
     if (!data) return;
     write("mind-scope", "Active, retired, then ledger only" + (inDollars() ? "" : " · Metered runs only"));
@@ -284,6 +339,7 @@
     $("price-warning").hidden = !warnings.length;
     write("price-warning", warnings.join(" "));
     renderAnalytics();
+    renderValue();
     renderMinds();
     renderSparks();
     updateOptions("mind", data.mind_options || []);

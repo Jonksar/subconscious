@@ -28,6 +28,7 @@ type dashboardPayload struct {
 	Minds            []dashboardMind  `json:"minds"`
 	Causes           []dashboardCause `json:"causes"`
 	Utility          dashboardUtility `json:"utility"`
+	Value            dashboardValue   `json:"value"`
 	Shadow           dashboardShadow  `json:"shadow"`
 	LedgerRows       int              `json:"ledger_rows"`
 	UnreadableLines  int              `json:"unreadable_lines"`
@@ -369,6 +370,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	data.Utility = dashboardEvidence(rows, filter, dayIndex, jobIndex)
 	analytics.finish(&data)
 	data.Shadow = a.dashboardShadow()
+	data.Value = a.dashboardValue()
 	return data, nil
 }
 

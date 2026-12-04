@@ -70,6 +70,31 @@
           <p class="detail" id="per-used-detail">In the activity range</p>
         </section>
       </div>
+      <section class="section" aria-labelledby="value-heading">
+        <div class="section-heading">
+          <h2 id="value-heading">Rule utility over time</h2>
+          <span class="scope">Learned from logs, last 7 days per report</span>
+        </div>
+        <p id="value-summary" class="detail">No value report yet</p>
+        <svg id="value-trend" viewBox="0 0 720 130" role="img" aria-label="Utility per wake across reports"></svg>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Rule</th>
+                <th>Wakes</th>
+                <th>Notes</th>
+                <th>Break-even per used note</th>
+                <th>Utility per 1,000 wakes</th>
+                <th>Call</th>
+                <th>Wake share</th>
+                <th>Learning need</th>
+              </tr>
+            </thead>
+            <tbody id="value-rows"></tbody>
+          </table>
+        </div>
+      </section>
       <div id="analytics" class="chart-grid"></div>
       <section class="section" aria-labelledby="utility-heading">
         <div class="section-heading">

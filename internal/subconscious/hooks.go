@@ -300,6 +300,9 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			a.recordPolicyObservation(session, state, observation, "busy")
 			continue
 		}
+		if !a.wakes(mind.Name, wake, group) { // the learned wake share of this rule
+			continue
+		}
 		request := prompt
 		if tool {
 			request = recent()

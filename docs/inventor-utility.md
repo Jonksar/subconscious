@@ -146,8 +146,8 @@ There is no second contribution from the rollup.
 
 `subconscious value [DAYS]` (default 30) estimates what each rule is worth from logs alone. A rule
 is one sub-mind under one stimulus (`prompt`, `word` or `turns`). It runs only when invoked, calls
-no model and re-runs nothing. Its only write is `withhold-need.json`, the share of each rule's notes
-to withhold (below). The method does not assume a task domain: it reads
+no model and re-runs nothing. With a window it is read-only. The method does not assume a task
+domain: it reads
 the host's transcripts by shape (messages, tool calls, human turns).
 
 ```text
@@ -172,6 +172,23 @@ unknown, never zero.
 Each rule gets a call. `retire`: at least 20 wakes and utility is below zero even at the optimistic
 end of every interval. `keep`: utility is above zero at the pessimistic end. `explore`: everything
 else. The report is advisory; it does not change selection or wake intervals.
+
+### The learning loop
+
+Without a window, `subconscious value` measures the last 7 days and then does three things. It
+writes `rules.json`, the policy the hook follows. It saves the report as `value.json`. It appends
+the report to `value-history.jsonl`. The detached follow-up worker does the same after a check-in
+whenever the last report is more than six hours old, so the loop runs without anyone invoking it.
+
+The policy holds two numbers per rule. `wake_share` is the share of a rule's stimuli that wake it:
+1 for a `keep` rule or one that cannot be valued yet, the fraction of its utility interval above
+zero for an `explore` rule, and 0.05 for a `retire` rule, so a retired rule still gathers the
+evidence that could bring it back. `need_for_learning` scales withholding (below). The hook draws
+both from a hash of the wake or job ID and reads only this file, never the ledger.
+
+The dashboard's "Rule utility over time" section plots wake-weighted utility per 1,000 wakes across
+the reports in the history, and lists each rule with its break-even, utility interval, call, wake
+share and learning need.
 
 ### Withheld notes
 

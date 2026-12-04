@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 type followupWork struct {
@@ -138,7 +139,9 @@ func (a app) runFollowup(runDir string) error {
 	if answer.Verdict == "unclear" && work.Tries == 0 {
 		return a.retryFollowup(work)
 	}
-	return a.saveVerdict(start, work.Agent, "followup", answer)
+	err = a.saveVerdict(start, work.Agent, "followup", answer)
+	_, _ = a.learn(time.Now(), false) // this worker is detached, so it may measure
+	return err
 }
 
 func (a app) retryFollowup(work followupWork) error {
