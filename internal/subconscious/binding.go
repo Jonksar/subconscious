@@ -315,7 +315,13 @@ func (a app) runBinding(j job, runDir string, notes []noteRecord) error {
 		_ = encodeJSON(&task, map[string]string{"id": note.Job, "sub-mind": agentName(note.Agent), "kind": kind, "claim": claim, "action": note.Action})
 	}
 	task.WriteString(bindingAnswer)
-	answer, runErr := runCodex(filepath.Join(runDir, "binding"), task.String(), bindingSchema, false, "", codexOptions{timeout: 90 * time.Second, noTools: true})
+	attempt := a.beginMetered("binding", j.Agent, j.ID, j.Version)
+	at, model := time.Now(), researchModel()
+	book, _ := readPrices()
+	bindingDir := filepath.Join(runDir, "binding")
+	answer, runErr := runCodex(bindingDir, task.String(), bindingSchema, false, "", codexOptions{timeout: 90 * time.Second, noTools: true})
+	path := filepath.Join(bindingDir, "codex.log")
+	a.endMetered(attempt, []pricedCall{codexBill(path, model, lastUsage(path), book, at)})
 	result, decodeErr := decodeBinding(answer, notes)
 	lock, err := a.lockState()
 	if err != nil {
@@ -461,4 +467,40 @@ func (a app) pruneBindings() {
 		}
 		_ = os.Remove(path)
 	}
+}
+
+func (a app) recoverBindings() error {
+	root := filepath.Join(a.state, "groups")
+	sessions, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, session := range sessions {
+		if !session.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(root, session.Name()))
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			group := strings.TrimSuffix(entry.Name(), ".json")
+			state, err := a.readBinding(session.Name(), group)
+			if err != nil {
+				return err
+			}
+			if state.Done {
+				if err := a.finishBinding(session.Name(), group, &state); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }

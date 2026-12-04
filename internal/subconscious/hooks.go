@@ -557,15 +557,21 @@ func (a app) recoverNotes() error {
 	if err != nil {
 		return err
 	}
-	if _, err := a.readIntervals(func() ([]ledgerRow, error) { return rows, nil }); err != nil {
-		return err
-	}
 	terminal := map[string]bool{}
 	for _, row := range rows {
 		switch row.Event {
 		case "delivered", "expired", "merged":
 			terminal[row.Job] = true
+			a.saveReceipt(row.Job, ".note-terminal")
+		case "bound", "bind-failed":
+			a.saveReceipt(row.Group, ".bound-terminal")
 		}
+	}
+	if err := a.recoverBindings(); err != nil {
+		return err
+	}
+	if _, err := a.readIntervals(func() ([]ledgerRow, error) { return rows, nil }); err != nil {
+		return err
 	}
 	a.pruneNotes(terminal)
 	return nil
