@@ -187,6 +187,7 @@ wakes. See the [accounting policy runbook](accounting-policy.md) for opt-in sett
 | `SUBCONSCIOUS` | | `off` disables research for that process |
 | `SUBCONSCIOUS_PRICE_CARD` | | JSON price schedule for model usage and inventor reservations |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
+| `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` | | Optional token executable for isolated inventor calls; see the [inventor runbook](inventor-utility.md#run-the-inventor). |
 | `SUBCONSCIOUS_ACCOUNTING_SHADOW` | | `1` enables accounting shadow observations on macOS and Linux; see the [runbook](accounting-policy.md#shadow-observations). Windows does not write this private log. |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, retirement cache, learned intervals, notes, run directories and tune backups |
 | `SUBCONSCIOUS_AUTO_UPDATE` | | `off` disables automatic updates |
