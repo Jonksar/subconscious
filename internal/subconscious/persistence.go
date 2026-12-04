@@ -30,7 +30,7 @@ func (s mindStatus) String() string {
 	switch {
 	case s.retired:
 		return "retired"
-	case s.call == "":
+	case s.rules == 0:
 		return "not yet valued"
 	default:
 		return fmt.Sprintf("%s (%d rules valued)", s.call, s.rules)
@@ -66,11 +66,12 @@ func (a app) mindStatuses(rows []ledgerRow) map[string]mindStatus {
 	}
 	retiring := map[string]map[string]bool{}
 	for _, r := range report.Rules {
-		s := statuses[r.Agent]
-		s.rules++
 		if !slices.Contains(configured[r.Agent], r.Stimulus) {
-			statuses[r.Agent] = s
 			continue
+		}
+		s := statuses[r.Agent]
+		if r.Utility != nil {
+			s.rules++
 		}
 		if retiring[r.Agent] == nil {
 			retiring[r.Agent] = map[string]bool{}

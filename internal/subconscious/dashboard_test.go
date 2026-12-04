@@ -228,7 +228,7 @@ func TestDashboardPayload(t *testing.T) {
 		t.Fatalf("mind ordering = %+v", data.Minds)
 	}
 	mind, inventor, retired, legacy := data.Minds[0], data.Minds[1], data.Minds[2], data.Minds[3]
-	if mind.Status != "explore (2 rules valued)" || mind.Group != 0 || mind.Prompt != 7 || mind.Notes != 7 || mind.Delivered != 7 || mind.Used != 1 || mind.Ignored != 5 || mind.Unclear != 1 ||
+	if mind.Status != "not yet valued" || mind.Group != 0 || mind.Prompt != 7 || mind.Notes != 7 || mind.Delivered != 7 || mind.Used != 1 || mind.Ignored != 5 || mind.Unclear != 1 ||
 		mind.UsedRate == nil || !near(*mind.UsedRate, 20) || mind.Spend.PricedUSD == nil || !near(*mind.Spend.PricedUSD, .75) ||
 		inventor.Status != "protected" || retired.Status != "retired" || retired.Group != 1 || retired.Declined != 1 || retired.Word != 0 || retired.Interval != 65 || retired.Spend.PricedUSD != nil || retired.Spend.UnpricedRuns != 1 ||
 		legacy.Group != 2 || legacy.Turns != 1 || legacy.Spend.UnpricedRuns != 2 || legacy.Spend.PricedUSD != nil {

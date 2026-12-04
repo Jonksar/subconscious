@@ -1561,7 +1561,14 @@ func valueCalls(t *testing.T, a app, calls map[string]string) {
 			}
 		}
 		for _, stimulus := range stimuli {
-			report.Rules = append(report.Rules, &ruleValue{Agent: name, Stimulus: stimulus, Wakes: minExperience, Call: call})
+			rule := &ruleValue{Agent: name, Stimulus: stimulus, Wakes: minExperience, Call: call}
+			switch call {
+			case "keep":
+				rule.Utility = &[3]float64{1, 2, 3}
+			case "retire":
+				rule.Utility = &[3]float64{-3, -2, -1}
+			}
+			report.Rules = append(report.Rules, rule)
 		}
 	}
 	if err := os.MkdirAll(a.state, 0o700); err != nil {

@@ -31,7 +31,7 @@ func (a app) showStats(out io.Writer) error {
 		switch {
 		case status.isRetired():
 			retired++
-		case status.call == "":
+		case status.rules == 0:
 			probation++
 		default:
 			active++

@@ -32,6 +32,77 @@ func expectRefusal(t *testing.T, a app, want string, args ...string) {
 	}
 }
 
+func TestStatusesCountOnlyValuedConfiguredRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		rules        []*ruleValue
+		valued       int
+	}{
+		{
+			name: "unvalued exploration", status: "not yet valued",
+			rules: []*ruleValue{
+				{Stimulus: "prompt", Call: "explore"},
+				{Stimulus: "turns", Call: "explore"},
+			},
+		},
+		{
+			name: "valued current rules", status: "keep (2 rules valued)", valued: 1,
+			rules: []*ruleValue{
+				{Stimulus: "prompt", Call: "keep", Utility: &[3]float64{1, 2, 3}},
+				{Stimulus: "word:cache", Call: "keep", Utility: &[3]float64{1, 2, 3}},
+			},
+		},
+		{
+			name: "valued uncertain rule", status: "explore (1 rules valued)", valued: 1,
+			rules: []*ruleValue{
+				{Stimulus: "turns", Call: "explore", Utility: &[3]float64{-1, 0, 1}},
+			},
+		},
+		{
+			name: "obsolete valued rule", status: "not yet valued",
+			rules: []*ruleValue{
+				{Stimulus: "word:removed", Call: "keep", Utility: &[3]float64{1, 2, 3}},
+			},
+		},
+		{
+			name: "mixed current and obsolete rules", status: "explore (1 rules valued)", valued: 1,
+			rules: []*ruleValue{
+				{Stimulus: "prompt", Call: "explore", Utility: &[3]float64{-1, 0, 1}},
+				{Stimulus: "turns", Call: "explore"},
+				{Stimulus: "word:removed", Call: "keep", Utility: &[3]float64{1, 2, 3}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := testAgentsDir(t)
+			writeAgentFile(t, dir, "cache.md", tuneOriginal)
+			a := app{state: t.TempDir()}
+			for _, rule := range tc.rules {
+				rule.Agent = "cache"
+			}
+			if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), valueReport{Generated: time.Now().UTC(), Rules: tc.rules}); err != nil {
+				t.Fatal(err)
+			}
+			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{
+				"at": time.Now().Unix(), "event": "started", "agent": "cache", "job": "observed", "stimulus": "prompt",
+			})
+			if got := hookRun(t, a, []string{"record", "cache"}, nil); !strings.HasPrefix(got, "cache, "+tc.status+"\n") {
+				t.Fatalf("record = %q, want status %q", got, tc.status)
+			}
+			if got := hookRun(t, a, []string{"agents"}, nil); got != fmt.Sprintf("cache\t%s\t%s\n", filepath.Join(dir, "cache.md"), tc.status) {
+				t.Fatalf("agents = %q, want status %q", got, tc.status)
+			}
+			if got := hookRun(t, a, []string{"stats"}, nil); !strings.Contains(got, fmt.Sprintf("Sub-minds: %d valued, %d not yet valued, 0 retired\n", tc.valued, 1-tc.valued)) {
+				t.Fatalf("stats = %q", got)
+			}
+			data := dashboardJSON(t, a, "")
+			if len(data.Minds) != 1 || data.Minds[0].Name != "cache" || data.Minds[0].Status != tc.status {
+				t.Fatalf("dashboard minds = %+v, want status %q", data.Minds, tc.status)
+			}
+		})
+	}
+}
+
 func TestRetirementAfterReview(t *testing.T) {
 	for _, tc := range []struct {
 		name, call, secondCall, status string
@@ -39,7 +110,7 @@ func TestRetirementAfterReview(t *testing.T) {
 		revivedAgo                     time.Duration
 	}{
 		{"unvalued", "", "", "not yet valued", false, false, 0},
-		{"explore", "explore", "", "explore (4 rules valued)", false, false, 0},
+		{"explore", "explore", "", "not yet valued", false, false, 0},
 		{"one explored rule prevents retirement", "retire", "explore", "explore (4 rules valued)", false, false, 0},
 		{"keep", "keep", "", "keep (4 rules valued)", false, false, 0},
 		{"retire after review", "retire", "", "retired", false, true, 0},
@@ -65,6 +136,9 @@ func TestRetirementAfterReview(t *testing.T) {
 				for _, rule := range report.Rules {
 					if rule.Stimulus == "word:cache" {
 						rule.Call = tc.secondCall
+						if tc.secondCall == "explore" {
+							rule.Utility = &[3]float64{-1, 0, 1}
+						}
 					}
 				}
 				if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), report); err != nil {
@@ -185,14 +259,18 @@ func TestRetirementRequiresEveryConfiguredRule(t *testing.T) {
 					break
 				}
 			}
+			valuedRules := len(report.Rules)
 			if tc.staleCall != "" {
-				report.Rules = append(report.Rules, &ruleValue{Agent: name, Stimulus: "word:removed", Call: tc.staleCall})
+				report.Rules = append(report.Rules, &ruleValue{Agent: name, Stimulus: "word:removed", Call: tc.staleCall, Utility: &[3]float64{1, 2, 3}})
 			}
 			if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), report); err != nil {
 				t.Fatal(err)
 			}
 			hookRun(t, a, []string{"review"}, nil)
-			status := fmt.Sprintf("explore (%d rules valued)", len(report.Rules))
+			status := fmt.Sprintf("explore (%d rules valued)", valuedRules)
+			if call == "explore" {
+				status = "not yet valued"
+			}
 			if tc.retired {
 				status = "retired"
 			}
@@ -792,7 +870,7 @@ func TestReviveAndStatusCommands(t *testing.T) {
 	if got := workerRead(t, cache); strings.TrimSpace(got) != `{"research":true}` {
 		t.Fatalf("revived cache = %q", got)
 	}
-	if got := hookRun(t, a, []string{"record", "aa"}, nil); !strings.HasPrefix(got, "aa, explore (4 rules valued)\n") {
+	if got := hookRun(t, a, []string{"record", "aa"}, nil); !strings.HasPrefix(got, "aa, not yet valued\n") {
 		t.Fatalf("revived record = %q", got)
 	}
 }
