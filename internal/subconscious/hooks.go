@@ -574,11 +574,11 @@ func (a app) recoverNotes() error {
 		return err
 	}
 	a.pruneNotes(terminal)
+	a.pruneBindings()
 	return nil
 }
 
 func (a app) pruneNotes(terminal map[string]bool) {
-	defer a.pruneBindings()
 	root := filepath.Join(a.state, "notes")
 	dirs, _ := os.ReadDir(root)
 	needsRecovery := false

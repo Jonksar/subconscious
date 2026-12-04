@@ -37,10 +37,14 @@ func TestBindingRecoveryAndMeteringCLI(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := t.TempDir()
+			t.Setenv(childEnv, "")
+			t.Setenv("SUBCONSCIOUS", "off")
+			t.Setenv("SUBCONSCIOUS_AUTO_UPDATE", "off")
 			t.Setenv("SUBCONSCIOUS_EVERY", "50")
+			old := time.Now().Add(-4 * 24 * time.Hour).Truncate(time.Second)
 			notes := []noteRecord{
-				{Job: "a", Agent: "kept", Group: "group", Stimulus: "turns", Created: float64(time.Now().Add(-3 * time.Hour).Unix())},
-				{Job: "b", Agent: "folded", Group: "group", Stimulus: "turns", Created: float64(time.Now().Add(-3 * time.Hour).Unix())},
+				{Job: "a", Agent: "kept", Group: "group", Stimulus: "turns", Created: float64(old.Unix())},
+				{Job: "b", Agent: "folded", Group: "group", Stimulus: "turns", Created: float64(old.Unix())},
 			}
 			for _, note := range notes {
 				path := filepath.Join(state, "notes", "old-session", note.Job+".json")
@@ -48,6 +52,9 @@ func TestBindingRecoveryAndMeteringCLI(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := writeJSON(path, note); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, old, old); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -66,6 +73,16 @@ func TestBindingRecoveryAndMeteringCLI(t *testing.T) {
 			if err := writeJSON(path, binding); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+			recorded := filepath.Join(filepath.Dir(path), "recorded.json")
+			if err := writeJSON(recorded, bindingState{Done: true, Recorded: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(recorded, old, old); err != nil {
+				t.Fatal(err)
+			}
 			if tc.published {
 				checkinRows(t, filepath.Join(state, "ledger.jsonl"),
 					map[string]any{"event": "merged", "job": "b", "into": "a", "agent": "folded"},
@@ -77,8 +94,27 @@ func TestBindingRecoveryAndMeteringCLI(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			lock := filepath.Join(state, "running", ".note-recovery")
+			if err := os.MkdirAll(filepath.Dir(lock), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeJSON(lock, runningLock{PID: os.Getpid()}); err != nil {
+				t.Fatal(err)
+			}
+			hook := exec.Command(exe, "hook", "prompt")
+			hook.Env = append(os.Environ(), "SUBCONSCIOUS_STATE="+state)
+			hook.Stdin = strings.NewReader(`{"session_id":"current"}`)
+			if out, err := hook.CombinedOutput(); err != nil || len(out) != 0 {
+				t.Fatalf("hook: %v: %s", err, out)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("hook removed unpublished binding: %v", err)
+			}
 			run(t, state, "recover-notes", state)
 			run(t, state, "recover-notes", state)
+			if _, err := os.Stat(recorded); !os.IsNotExist(err) {
+				t.Fatalf("recorded stale binding survived recovery cleanup: %v", err)
+			}
 			event := "bound"
 			if tc.failed {
 				event = "bind-failed"
