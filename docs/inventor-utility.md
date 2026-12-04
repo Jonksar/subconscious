@@ -142,6 +142,37 @@ For example, one child nets **+$0.70** and another **−$0.20**. The inventor sp
 Inventor fitness is **+$0.40**. These same entries already contribute **+$0.40** to population net.
 There is no second contribution from the rollup.
 
+## Wrong-path cost
+
+A note pays off mostly when it stops the main agent from going down a wrong path, not when it saves
+a lookup. `subconscious outcomes [DAYS]` (default 30) measures what a wrong path costs from Claude
+Code's own transcripts. It never calls a model, and it runs only when invoked, never from a hook.
+It reads `~/.claude/projects/*/*.jsonl` (override with `SUBCONSCIOUS_TRANSCRIPTS`), counts each
+assistant message once by its message ID, and prices it from its usage with the card in
+`SUBCONSCIOUS_PRICE_CARD`. A message with an unknown model, a missing cache-write split, or a
+non-standard tier, region or speed has no price. Any session or span containing one is left out
+and counted, never priced as zero.
+
+A span runs from the first step whose work was thrown away up to the step that threw it away:
+
+| Class | Marker |
+|---|---|
+| `undone_edit` | An Edit that exactly reverses an earlier Edit of the same file |
+| `fix_after_failed_check` | A failed test, build or typecheck command, followed by an edit of a file edited before it in the same turn |
+| `git_revert` | `git revert`, `reset --hard`, `checkout --` or `restore` naming a file edited in the current turn |
+| `user_correction` | The next human message reads as a correction ("no, …", "that's wrong", "still failing") |
+
+The report gives, per class, the span count, median, p90, mean and a bootstrap 90% interval of the
+mean. It also gives the wrong-path share (cost of the union of span steps ÷ cost of priced
+sessions) and the number of spans per priced session. Classes with fewer than 10 priced spans are
+labelled as thin evidence. No ratio between repair and research cost is assumed anywhere: it comes
+out of this report. `$SUBCONSCIOUS_STATE/outcomes.json` keeps the per-span rows: class, dollars,
+step count and a hashed session ID. It stores no prompts, file names or edit text.
+
+The detector is conservative. It finds explicit undos and corrections, not a wrong premise that the
+agent later works around quietly, so the share is a lower bound. Spans measure only the work
+discarded inside the session, not a later session that has to redo it.
+
 ## Dashboard
 
 Run `subconscious dashboard` and open the printed URL, normally `http://127.0.0.1:7843/`.

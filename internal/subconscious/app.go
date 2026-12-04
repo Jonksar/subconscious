@@ -22,7 +22,7 @@ type app struct {
 	tuneCommand     func(model, prompt string) ([]byte, error)
 }
 
-const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,inventor,policy,dashboard,off,on,update,version} ..."
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,outcomes,inventor,policy,dashboard,off,on,update,version} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
@@ -121,6 +121,8 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 		case "utility":
 			return reportError(stderr, a.utilityCLI(args[1:], out))
+		case "outcomes":
+			return reportError(stderr, a.outcomesCLI(args[1:], out))
 		case "policy":
 			if len(args) == 2 && args[1] == "benchmark" {
 				return reportError(stderr, printJSON(out, policyBenchmark(), "  "))
