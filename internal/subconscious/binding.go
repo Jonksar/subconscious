@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -117,7 +116,7 @@ func (a app) liveGroup(session, group string) bool {
 			continue
 		}
 		info, err := entry.Info()
-		if err == nil && time.Since(info.ModTime()) <= researchTimeout()+120*time.Second && (lock.PID <= 0 || syscall.Kill(lock.PID, 0) != syscall.ESRCH) {
+		if err == nil && time.Since(info.ModTime()) <= researchTimeout()+120*time.Second && (lock.PID <= 0 || !processGone(lock.PID)) {
 			return true
 		}
 	}
@@ -162,7 +161,7 @@ func (a app) deliveryBatches(session string, notes []noteRecord) [][]noteRecord 
 			}
 			now := nowSeconds()
 			if state.PID > 0 {
-				if now < cutoff && now-state.Started < 100 && syscall.Kill(state.PID, 0) != syscall.ESRCH {
+				if now < cutoff && now-state.Started < 100 && !processGone(state.PID) {
 					continue
 				}
 				state.PID = 0
