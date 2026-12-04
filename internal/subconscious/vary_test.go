@@ -520,3 +520,102 @@ func TestVaryReservesWriterBeforeConcurrentWork(t *testing.T) {
 		t.Fatalf("writers = %d, varied = %v", prompts.Load(), hookEvents(t, a.state, "varied"))
 	}
 }
+
+func TestVaryDiscardsWriterResultsAfterParentBecomesIneligible(t *testing.T) {
+	for _, answer := range []string{tuneOriginal, tuneRevised} {
+		for _, mutation := range []string{"kept", "undersampled", "tuned", "revived competitor"} {
+			t.Run(mutation+"/unchanged="+strconv.FormatBool(answer == tuneOriginal), func(t *testing.T) {
+				a, path := tuneFixture(t, 20)
+				if mutation == "revived competitor" {
+					if err := os.MkdirAll(filepath.Join(a.state, variantsDir), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := writeJSONAtomic(filepath.Join(a.state, variantsDir, "cache-v1.json"), variant{Parent: "cache", Markdown: tuneRevised}); err != nil {
+						t.Fatal(err)
+					}
+					if err := a.changeRetirement(map[string]any{"event": "retired", "agent": "cache-v1"}, map[string]bool{"cache-v1": true}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				valueCalls(t, a, map[string]string{"cache": "explore"})
+				var report valueReport
+				if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+					t.Fatal(err)
+				}
+				started, release := make(chan struct{}), make(chan struct{})
+				releaseWriter := sync.OnceFunc(func() { close(release) })
+				defer releaseWriter()
+				a.tuneCommand = func(string, string) ([]byte, error) {
+					close(started)
+					<-release
+					return []byte("<<<FILE\n" + answer + "FILE>>>\nChanges:\n"), nil
+				}
+				done := make(chan error, 1)
+				go func() { done <- a.vary(report, time.Now()) }()
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("writer did not start")
+				}
+				switch mutation {
+				case "kept", "undersampled":
+					lock, err := a.lockState()
+					if err != nil {
+						t.Fatal(err)
+					}
+					latest := valueReport{Generated: time.Now().UTC(), Rules: []*ruleValue{{Agent: "cache", Stimulus: "prompt", Wakes: minExperience, Call: "keep"}}}
+					if mutation == "undersampled" {
+						latest.Rules[0].Call, latest.Rules[0].Wakes = "explore", minExperience-1
+					}
+					err = writeJSONAtomic(filepath.Join(a.state, "value.json"), latest)
+					lock.Close()
+					if err != nil {
+						t.Fatal(err)
+					}
+				case "tuned":
+					tuner := a
+					tuner.tuneCommand = func(string, string) ([]byte, error) {
+						return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+					}
+					hookRun(t, tuner, []string{"tune", "cache", "--apply"}, nil)
+				case "revived competitor":
+					hookRun(t, a, []string{"revive", "cache-v1"}, nil)
+				}
+				releaseWriter()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("variation did not finish")
+				}
+				if events := hookEvents(t, a.state, "varied"); len(events) != 0 {
+					t.Fatalf("stale writer result was recorded: %v", events)
+				}
+				files, err := filepath.Glob(filepath.Join(a.state, variantsDir, "*.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantVariants := 0
+				if mutation == "revived competitor" {
+					wantVariants = 1
+					var v variant
+					if err := readJSON(filepath.Join(a.state, variantsDir, "cache-v1.json"), &v); err != nil || v.Markdown != tuneRevised {
+						t.Fatalf("revived competitor changed: %+v, %v", v, err)
+					}
+				}
+				if len(files) != wantVariants {
+					t.Fatalf("variants = %v, want %d", files, wantVariants)
+				}
+				wantParent := tuneOriginal
+				if mutation == "tuned" {
+					wantParent = tuneRevised
+				}
+				if got := workerRead(t, path); got != wantParent {
+					t.Fatalf("parent = %q, want %q", got, wantParent)
+				}
+			})
+		}
+	}
+}

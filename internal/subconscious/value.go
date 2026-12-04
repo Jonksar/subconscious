@@ -244,6 +244,11 @@ func (s session) cost(from, to int, seen map[int]bool) (float64, bool) {
 // work whose end falls inside the credit window, and the attention the note's
 // tokens cost (one cache write, then a cache read on every later step).
 func (s session) after(t time.Time, tokens float64) (discarded, attention float64, ok bool) {
+	for i, st := range s.steps {
+		if st.at.IsZero() || i > 0 && st.at.Before(s.steps[i-1].at) {
+			return 0, math.NaN(), false
+		}
+	}
 	i, _ := slices.BinarySearchFunc(s.steps, t, func(st step, t time.Time) int { return st.at.Compare(t) })
 	if t.IsZero() || i == len(s.steps) {
 		return 0, math.NaN(), false

@@ -108,10 +108,9 @@ func (a app) vary(report valueReport, now time.Time) error {
 			liveVariants[parent] = true
 		}
 	}
-	generations, recent := map[string]int{}, map[string]bool{}
+	recent := map[string]bool{}
 	for _, row := range rows {
 		if row.Event == "varied" {
-			generations[row.Parent]++
 			recent[row.Parent] = recent[row.Parent] || now.Sub(time.Unix(int64(row.At), 0)) < learnDays*24*time.Hour
 		}
 	}
@@ -135,19 +134,58 @@ func (a app) vary(report valueReport, now time.Time) error {
 		return err
 	}
 	defer lock.Close()
-	if strings.TrimSpace(revised) == strings.TrimSpace(agentMarkdown(parent)) {
-		return a.ledger(map[string]any{"event": "varied", "parent": parent.Name, "reason": "writer kept the file"})
-	}
-	minds, err = a.loadMinds(nil, true)
+	rows, err = a.readLedger()
 	if err != nil {
 		return err
+	}
+	statuses = a.mindStatuses(rows)
+	retired = retiredAgents(statuses)
+	minds, err = a.loadMinds(retired, true)
+	if err != nil {
+		return err
+	}
+	current := slices.IndexFunc(minds, func(m agent) bool { return m.Name == parent.Name })
+	if current < 0 || minds[current].Source != parent.Source || minds[current].Lineage != parent.Lineage ||
+		agentMarkdown(minds[current]) != agentMarkdown(parent) || statuses[parent.Name].call == "" ||
+		statuses[parent.Name].call == "keep" || tuneEvidenceError(parent.Name, agentRecordJobs(rows, parent.Name)) != nil {
+		return nil
+	}
+	var latest valueReport
+	if err := readJSON(filepath.Join(a.state, "value.json"), &latest); err != nil {
+		return err
+	}
+	currentWakes := 0
+	for _, r := range latest.Rules {
+		if r.Agent == parent.Name {
+			currentWakes += r.Wakes
+		}
+	}
+	if currentWakes < minExperience {
+		return nil
+	}
+	for _, m := range minds {
+		if m.Source == "variant of "+parent.Name && !retired[m.Name] {
+			return nil
+		}
+	}
+	generations := 0
+	for _, row := range rows {
+		if row.Event == "varied" && row.Parent == parent.Name {
+			generations++
+			if now.Sub(time.Unix(int64(row.At), 0)) < learnDays*24*time.Hour {
+				return nil
+			}
+		}
+	}
+	if strings.TrimSpace(revised) == strings.TrimSpace(agentMarkdown(parent)) {
+		return a.ledger(map[string]any{"event": "varied", "parent": parent.Name, "reason": "writer kept the file"})
 	}
 	dir, err := agentsPath()
 	if err != nil {
 		return err
 	}
 	var name string
-	for generation := generations[parent.Name] + 1; ; generation++ {
+	for generation := generations + 1; ; generation++ {
 		suffix := fmt.Sprintf("-v%d", generation)
 		name = cut(parent.Name, 32-len(suffix)) + suffix
 		if slices.ContainsFunc(minds, func(m agent) bool { return m.Name == name }) {

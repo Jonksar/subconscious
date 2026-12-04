@@ -320,6 +320,67 @@ func TestValueLeavesWindowCoverageUnknownForMissingTimestamps(t *testing.T) {
 	}
 }
 
+func TestValueLeavesNoteAttributionUnknownForInvalidTimestampCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, timestamp string
+	}{
+		{"missing", "unknown-model", ""},
+		{"null", "unknown-model", `"timestamp":null,`},
+		{"zero", "unknown-model", `"timestamp":"0001-01-01T00:00:00Z",`},
+		{"out of order", "m", `"timestamp":"2026-12-01T09:59:00Z",`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := valueFixture(t, 1.0)
+			var tr transcript
+			tr.step("m").step(tc.model).step("m").human("no, that's wrong")
+			tr.lines[1] = strings.Replace(tr.lines[1], `"timestamp":"2026-12-01T10:01:00Z",`, tc.timestamp, 1)
+			path := filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "invalid.jsonl")
+			if err := os.WriteFile(path, []byte(tr.text()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			at := float64(valueT0.Unix())
+			wake := func(job, event string) {
+				rows := []map[string]any{
+					{"event": "started", "job": job, "agent": "good", "stimulus": "prompt", "at": at, "transcript": path},
+					{"event": "finished", "job": job, "note": strings.Repeat("n", 40), "priced_calls": []map[string]any{{"usd": .001}}},
+					{"event": event, "job": job, "at": at + 30, "withhold_p": .5},
+					{"event": "utility_attempt_finished", "job": job, "phase": "judge", "priced_calls": []map[string]any{{"usd": .001}}},
+				}
+				if event == "delivered" {
+					rows = append(rows, map[string]any{"event": "reviewed", "job": job, "verdict": "used"})
+				}
+				checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), rows...)
+			}
+			for i := range 20 {
+				wake(fmt.Sprint("invalid-delivered-", i), "delivered")
+				wake(fmt.Sprint("invalid-withheld-", i), "withheld")
+			}
+			wake("invalid-expired", "expired")
+			if _, err := a.learn(valueT0.Add(time.Hour), true); err != nil {
+				t.Fatal(err)
+			}
+			var report valueReport
+			if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Basis != "observational: missed minus used, per used note" || report.AfterMissed.N != 2 || report.AfterUsed.N != 10 || report.NoteValue.Mean == nil || *report.NoteValue.Mean != 2 {
+				t.Fatalf("invalid coverage supplied benefit observations: %+v", report)
+			}
+			if len(report.Rules) != 2 || !slices_contains(report.Unknown, "attention cost") {
+				t.Fatalf("invalid coverage report = %+v", report)
+			}
+			for _, r := range report.Rules {
+				if r.Agent == "good" && (r.Attention != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["good/prompt"].Wake != 1) {
+					t.Fatalf("incomplete attribution selected a rule: %+v", r)
+				}
+				if r.Agent == "bad" && (r.Attention == nil || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
+					t.Fatalf("unrelated priced rule changed: %+v", r)
+				}
+			}
+		})
+	}
+}
+
 // valueFixture is a ledger with two rules. "good" delivers a note on half its
 // wakes and every note is used. "bad" rarely delivers, its notes are ignored,
 // and two of its notes expired just before the user rejected the work.
