@@ -39,7 +39,7 @@ func utilityCalls(rows []ledgerRow) map[string]utilityCall {
 	calls := map[string]utilityCall{}
 	for _, basis := range []string{"api", "quota_estimate"} {
 		totals := map[string]*utilityTotals{}
-		for _, v := range measureUtility(rows, basis).Versions {
+		for _, v := range measureUtilityScope(rows, basis, utilityScope{}).Versions {
 			name := v.Version.Agent
 			if totals[name] == nil {
 				totals[name] = &utilityTotals{}
@@ -73,10 +73,10 @@ func utilityCalls(rows []ledgerRow) map[string]utilityCall {
 
 // The caller holds the state lock.
 func (a app) syncUtilitySelection(rows []ledgerRow) ([]ledgerRow, error) {
-	statuses := mindStatuses(rows)
+	statuses := ledgerMindStatuses(rows)
 	for name, call := range utilityCalls(rows) {
-		status, known := statuses[name]
-		if !known || status.retired || (call.Keep && status.kept) {
+		status := statuses[name]
+		if status.retired || (call.Keep && status.kept) {
 			continue
 		}
 		event := "retired"

@@ -391,7 +391,12 @@ type utilityScope struct {
 }
 
 func measureUtility(rows []ledgerRow, basis string) utilityReport {
-	return measureUtilityScope(rows, basis, utilityScope{})
+	report := measureUtilityScope(rows, basis, utilityScope{})
+	statuses := mindStatuses(rows)
+	for _, v := range report.Versions {
+		v.Status = statuses[v.Version.Agent].String()
+	}
+	return report
 }
 
 func measureUtilityScope(rows []ledgerRow, basis string, scope utilityScope) utilityReport {
@@ -424,11 +429,10 @@ func measureUtilityScope(rows []ledgerRow, basis string, scope utilityScope) uti
 	}
 	result := utilityReport{Schema: 1, Basis: basis, Mode: "shadow", Versions: map[string]*utilityVersion{}, Cohorts: map[string]*utilityTotals{}, Checks: map[string]*inventorCandidate{}}
 	x := indexEvidence(rows)
-	statuses := mindStatuses(rows)
 	versions := result.Versions
 	ensureVersion := func(v agentVersion) *utilityVersion {
 		if versions[v.ID] == nil {
-			versions[v.ID] = &utilityVersion{Version: v, Status: statuses[v.Agent].String()}
+			versions[v.ID] = &utilityVersion{Version: v}
 		}
 		return versions[v.ID]
 	}

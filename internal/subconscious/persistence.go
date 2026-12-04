@@ -21,6 +21,7 @@ type mindStatus struct {
 	used, settled             int
 	retired                   bool
 	retireUsed, retireSettled int
+	retireChecked             bool
 	// Set by utility selection: kept protects from used-rate retirement.
 	kept, byUtility bool
 	scored          int
@@ -49,6 +50,29 @@ func settledVerdict(row ledgerRow) bool {
 }
 
 func mindStatuses(rows []ledgerRow) map[string]mindStatus {
+	statuses := ledgerMindStatuses(rows)
+	var calls map[string]utilityCall
+	for name, status := range statuses {
+		if !status.kept {
+			continue
+		}
+		if calls == nil {
+			calls = utilityCalls(rows)
+		}
+		if call, ok := calls[name]; ok && call.Keep {
+			status.scored, status.net = call.Scored, call.Net
+		} else {
+			status.kept, status.byUtility = false, false
+			if status.retireChecked && status.settled >= probationVerdicts && status.used*5 < status.settled {
+				status.retireUsed, status.retireSettled = status.used, status.settled
+			}
+		}
+		statuses[name] = status
+	}
+	return statuses
+}
+
+func ledgerMindStatuses(rows []ledgerRow) map[string]mindStatus {
 	statuses := map[string]mindStatus{}
 	windows := map[string][]bool{}
 	for _, row := range rows {
@@ -84,6 +108,7 @@ func mindStatuses(rows []ledgerRow) map[string]mindStatus {
 					status.used++
 				}
 			}
+			status.retireChecked = status.retireChecked || row.RetireCheck && status.settled >= probationVerdicts
 			if row.RetireCheck && !status.retired && !status.kept && status.retireSettled == 0 && status.settled >= probationVerdicts && status.used*5 < status.settled {
 				status.retireUsed, status.retireSettled = status.used, status.settled
 			}

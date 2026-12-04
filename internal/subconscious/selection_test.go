@@ -1,7 +1,10 @@
 package subconscious
 
 import (
+	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -100,4 +103,142 @@ func TestUtilitySelectionOverridesUsedRate(t *testing.T) {
 			t.Fatalf("revived sub-mind retired again: %+v", status)
 		}
 	})
+}
+
+func selectionCLI(t *testing.T) (app, agentVersion) {
+	t.Helper()
+	dir := testAgentsDir(t)
+	writeAgentFile(t, dir, "mind.md", tuneOriginal)
+	t.Setenv("SUBCONSCIOUS_INVENTOR_CONFIG", "")
+	a := app{state: t.TempDir()}
+	var report utilityReport
+	if err := json.Unmarshal([]byte(hookRun(t, a, []string{"utility", "show"}, nil)), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Active) != 1 || report.Active[0].Agent != "mind" {
+		t.Fatalf("active versions = %v", report.Active)
+	}
+	return a, report.Active[0]
+}
+
+func recordSelectionCLI(t *testing.T, a app, e decisionEvidence) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "decision.json")
+	if err := writeJSON(path, e); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, a, []string{"utility", "record", path}, nil)
+}
+
+func TestUtilitySelectionCLIUtilityOnly(t *testing.T) {
+	for _, revived := range []bool{false, true} {
+		for _, keep := range []bool{false, true} {
+			t.Run(fmt.Sprintf("revived=%t/keep=%t", revived, keep), func(t *testing.T) {
+				a, v := selectionCLI(t)
+				if revived {
+					for i := range 10 {
+						e := fixtureEvidence(v.ID, fmt.Sprintf("old-%d", i))
+						e.Paired = &pairedCosts{usdPtr(1), usdPtr(2)}
+						recordSelectionCLI(t, a, e)
+					}
+					hookRun(t, a, []string{"revive", "mind"}, nil)
+				}
+				for i := range 10 {
+					e := fixtureEvidence(v.ID, fmt.Sprintf("fresh-%d", i))
+					e.Paired = &pairedCosts{usdPtr(1), usdPtr(2)}
+					if keep {
+						e.Paired = &pairedCosts{usdPtr(4), usdPtr(1)}
+					}
+					recordSelectionCLI(t, a, e)
+					if i == 8 {
+						if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tprobation 0/20\n") {
+							t.Fatalf("before ten fresh decisions: %q", got)
+						}
+					}
+				}
+				wantEvent, wantStatus, wantNet, wantScored := "retired", "retired on utility", -10.0, 10.0
+				if keep {
+					wantEvent, wantStatus, wantNet = "utility_kept", "persists on utility", 30
+				}
+				if revived {
+					wantNet -= 10
+					wantScored = 20
+				}
+				if got := hookRun(t, a, []string{"agents"}, nil); !strings.Contains(got, "\t"+wantStatus+" ") {
+					t.Fatalf("after ten fresh decisions: %q", got)
+				}
+				events := hookEvents(t, a.state, wantEvent)
+				if len(events) == 0 {
+					t.Fatalf("no %s selection recorded", wantEvent)
+				}
+				last := events[len(events)-1]
+				if last["selected_by"] != "utility" || last["price_basis"] != "api" || last["scored"] != wantScored || last["net_usd"] != wantNet {
+					t.Fatalf("utility selection metadata = %v", last)
+				}
+				if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 0 {
+					t.Fatalf("utility-only decisions created verdicts: %v", rows)
+				}
+			})
+		}
+	}
+}
+
+func TestUtilitySelectionCLIExpiresKeep(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		incomplete bool
+		checked    bool
+		laterUsed  int
+		want       string
+		retired    bool
+	}{
+		{"zero net", false, true, 0, "retired 0/20 used", true},
+		{"unpriced research", true, true, 0, "retired 0/20 used", true},
+		{"legacy unmarked verdicts", false, false, 0, "persists 0/20 used", false},
+		{"current window recovered", false, true, 20, "persists 20/30 used", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, v := selectionCLI(t)
+			for i := range 10 {
+				e := fixtureEvidence(v.ID, fmt.Sprintf("saving-%d", i))
+				e.Paired = &pairedCosts{usdPtr(2), usdPtr(1)}
+				recordSelectionCLI(t, a, e)
+			}
+			ledger := filepath.Join(a.state, "ledger.jsonl")
+			for i := range 20 {
+				checkinRows(t, ledger, map[string]any{"event": "reviewed", "agent": "mind", "verdict": "ignored", "retirement_check": tc.checked && i == 19})
+			}
+			addVerdicts(t, a, "mind", tc.laterUsed, 0)
+			if got := hookRun(t, a, []string{"agents"}, nil); !strings.Contains(got, "persists on utility") {
+				t.Fatalf("valid keep lost protection: %q", got)
+			}
+			e := fixtureEvidence(v.ID, "inconclusive")
+			e.Paired = &pairedCosts{usdPtr(0), usdPtr(10)}
+			if tc.incomplete {
+				e.Paired = &pairedCosts{usdPtr(1), usdPtr(1)}
+				e.Jobs = []string{"unpriced"}
+				checkinRows(t, ledger,
+					map[string]any{"event": "started", "job": "unpriced", "session": e.Session, "agent_version": v},
+					map[string]any{"event": "finished", "job": "unpriced", "agent_version": v})
+			}
+			recordSelectionCLI(t, a, e)
+			if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\t"+tc.want+"\n") {
+				t.Fatalf("expired keep = %q, want %q", got, tc.want)
+			}
+			wantRetirements := 0
+			if tc.retired {
+				wantRetirements = 1
+			}
+			if rows := hookEvents(t, a.state, "retired"); len(rows) != wantRetirements {
+				t.Fatalf("retirements = %v, want retired=%t", rows, tc.retired)
+			}
+			var report utilityReport
+			if err := json.Unmarshal([]byte(hookRun(t, a, []string{"utility", "show"}, nil)), &report); err != nil {
+				t.Fatal(err)
+			}
+			if got := report.Versions[v.ID].Status; got != tc.want {
+				t.Fatalf("utility report status = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
