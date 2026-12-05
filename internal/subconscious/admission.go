@@ -59,6 +59,7 @@ func (a app) loadMinds(retired map[string]bool, includeRetired bool) ([]agent, e
 	if err != nil {
 		return nil, err
 	}
+	minds = a.loadVariants(minds, retired, includeRetired)
 	root, err := os.OpenRoot(a.state)
 	if errors.Is(err, os.ErrNotExist) {
 		return minds, nil
@@ -120,7 +121,7 @@ func (a app) loadMinds(retired map[string]bool, includeRetired bool) ([]agent, e
 }
 
 func (a app) currentIncumbent(rows []ledgerRow, version string) (agent, error) {
-	minds, err := loadAgents(retiredAgents(mindStatuses(rows)), false)
+	minds, err := loadAgents(retiredAgents(a.mindStatuses(rows)), false)
 	if err != nil {
 		return agent{}, err
 	}
@@ -247,7 +248,7 @@ func (a app) changeAdmission(out io.Writer, id string, admit bool) error {
 	if err != nil {
 		return err
 	}
-	retired := retiredAgents(mindStatuses(rows))
+	retired := retiredAgents(a.mindStatuses(rows))
 	if retired[m.Name] {
 		return retiredError(m.Name)
 	}

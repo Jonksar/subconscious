@@ -14,7 +14,6 @@ import (
 type dashboardAnalytics struct {
 	Funnel       []dashboardStage     `json:"funnel"`
 	UsedRate     []dashboardSeries    `json:"used_rate"`
-	Probation    []dashboardProbation `json:"probation"`
 	SpendPerUsed []dashboardMindSpend `json:"spend_per_used"`
 	Stimuli      []dashboardStimulus  `json:"stimuli"`
 	Words        []dashboardWord      `json:"words"`
@@ -45,15 +44,6 @@ type dashboardPoint struct {
 	Value   float64 `json:"value"`
 	Used    int     `json:"used,omitempty"`
 	Settled int     `json:"settled,omitempty"`
-}
-
-type dashboardProbation struct {
-	Name     string   `json:"name"`
-	Color    int      `json:"color"`
-	Status   string   `json:"status"`
-	Used     int      `json:"used"`
-	Settled  int      `json:"settled"`
-	UsedRate *float64 `json:"used_rate"`
 }
 
 type dashboardMindSpend struct {
@@ -466,26 +456,13 @@ func (s *dashboardSamples) finish(data *dashboardPayload) {
 func compareDashboardPoints(a, b dashboardPoint) int { return cmp.Compare(a.At, b.At) }
 
 func (s *dashboardSamples) finishMinds(minds []dashboardMind) {
-	probation := map[string]*dashboardProbation{}
 	spends := map[string]*dashboardMindSpend{}
 	for _, mind := range minds {
 		name := s.key(mind.Name)
-		if probation[name] == nil {
-			status := strings.Fields(mind.Status)[0]
-			if name != mind.Name {
-				status = "mixed"
-			} else if status == "ledger" {
-				status = "probation"
-				if mind.Settled >= probationVerdicts {
-					status = "persists"
-				}
-			}
-			probation[name] = &dashboardProbation{Name: name, Color: s.seriesColor(name), Status: status}
+		if spends[name] == nil {
 			spends[name] = &dashboardMindSpend{Name: name, Color: s.seriesColor(name)}
 		}
-		p, spend := probation[name], spends[name]
-		p.Used += mind.Used
-		p.Settled += mind.Settled
+		spend := spends[name]
 		spend.Used += mind.Used
 		if mind.Spend.PricedUSD != nil {
 			spend.Spend.add(*mind.Spend.PricedUSD, true, false)
@@ -493,11 +470,9 @@ func (s *dashboardSamples) finishMinds(minds []dashboardMind) {
 		spend.Spend.Tokens.add(mind.Spend.Tokens)
 		spend.Spend.UnpricedRuns += mind.Spend.UnpricedRuns
 	}
-	for _, name := range slices.Sorted(maps.Keys(probation)) {
-		p, spend := probation[name], spends[name]
-		p.UsedRate = dashboardRate(p.Used, p.Settled)
+	for _, name := range slices.Sorted(maps.Keys(spends)) {
+		spend := spends[name]
 		spend.Spend.perUsed(spend.Used)
-		s.Probation = append(s.Probation, *p)
 		s.SpendPerUsed = append(s.SpendPerUsed, *spend)
 	}
 }
@@ -588,17 +563,13 @@ func (s *dashboardSamples) addTakeaways(data *dashboardPayload) {
 	if data.Spend.PerUsedUSD != nil {
 		add("spend_per_used", data.Used, "Across this selection, priced spend was $%.4f per used note.", *data.Spend.PerUsedUSD)
 	}
-	var used, settled, passed int
-	for _, mind := range s.Probation {
+	var used, settled int
+	for _, mind := range data.Minds {
 		used += mind.Used
 		settled += mind.Settled
-		if mind.Settled >= probationVerdicts && mind.UsedRate != nil && *mind.UsedRate >= 20 {
-			passed++
-		}
 	}
 	if rate := dashboardRate(used, settled); rate != nil {
 		add("used_rate", settled, "%.1f%% of %d settled verdicts were used.", *rate, settled)
-		add("probation", settled, "%d of %d series reached both 20 verdicts and a 20%% used rate in this selection.", passed, len(s.Probation))
 	}
 	add("stimuli", wakes, "%d of %d wakes produced a note.", notes, wakes)
 	if len(s.Words) > 0 {

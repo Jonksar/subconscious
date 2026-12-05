@@ -77,6 +77,7 @@ func (a app) startFollowup(session string, pending followup, live func() map[str
 }
 
 func (a app) runFollowup(runDir string) error {
+	defer a.refreshLearning()
 	// Wait for the hook to remove this entry from the queue and publish the PID.
 	lock, err := a.lockState()
 	if err != nil {

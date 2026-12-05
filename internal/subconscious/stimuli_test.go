@@ -1,7 +1,10 @@
 package subconscious
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +13,597 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+func hookRivals(t *testing.T, h *hookHarness, parentWords, variantWords string) {
+	t.Helper()
+	markdown := func(terms string) string {
+		return "---\nwords: " + terms + "\nwhen: Look into prior failures.\n---\nCheck earlier incidents."
+	}
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "cache.md", markdown(parentWords))
+	path := filepath.Join(h.a.state, variantsDir, "cache-v1.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(path, variant{Parent: "cache", Markdown: markdown(variantWords)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHookSharedRivalKeepsItsParentsSchedulingPosition(t *testing.T) {
+	for _, tc := range []struct {
+		via, stimulus string
+	}{
+		{"prompt", "prompt"},
+		{"tool", "turns"},
+		{"prompt", "word"},
+		{"tool", "word"},
+	} {
+		t.Run(tc.via+"/"+tc.stimulus, func(t *testing.T) {
+			h := newHookHarness(t)
+			t.Setenv("SUBCONSCIOUS_EVERY", "25")
+			t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
+			hookRivals(t, h, "deadlock", "deadlock")
+			competitors := []string{"later-a", "later-b", "later-c", "later-d"}
+			for _, name := range competitors {
+				writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), name+".md", "---\nwords: deadlock\nwhen: Look into prior failures.\n---\nCheck earlier incidents.")
+			}
+			owners := map[string]bool{}
+			for i := range 32 {
+				session := fmt.Sprintf("s%d", i)
+				turns := map[string]int{"cache": 24, "cache-v1": 2}
+				for _, name := range competitors {
+					turns[name] = 24
+				}
+				if tc.stimulus == "word" {
+					clear(turns)
+				}
+				if err := h.a.writeSession(session, sessionState{Turns: turns}); err != nil {
+					t.Fatal(err)
+				}
+				event := hookTestEvent(session)
+				if tc.stimulus == "word" {
+					event["prompt"], event["tool_response"] = "deadlock", "deadlock"
+				}
+				before := len(hookEvents(t, h.a.state, "started"))
+				hookRun(t, h.a, []string{"hook", tc.via}, event)
+				rows := hookEvents(t, h.a.state, "started")[before:]
+				if len(rows) != 4 {
+					t.Fatalf("shared opportunity starts=%v, want four", rows)
+				}
+				owner := "cache"
+				turn := sha256.Sum256([]byte("turn cache cache-v1 " + rows[0]["group"].(string)))
+				if turn[0]&1 != 0 {
+					owner = "cache-v1"
+				}
+				owners[owner] = true
+				for j, row := range rows {
+					want := owner
+					if j > 0 {
+						want = competitors[j-1]
+					}
+					if row["agent"] != want || row["stimulus"] != tc.stimulus {
+						t.Fatalf("owner=%s starts=%v, want %s at position %d", owner, rows, want, j)
+					}
+				}
+				state, err := h.a.readSession(session)
+				if err != nil || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
+					t.Fatalf("shared opportunity counters=%v, error=%v", state.Turns, err)
+				}
+				if tc.stimulus == "word" && (!state.Words["cache/deadlock"] || !state.Words["cache-v1/deadlock"]) {
+					t.Fatalf("shared word not consumed for both rivals: %v", state.Words)
+				}
+				if err := os.RemoveAll(filepath.Join(h.a.state, "running")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(owners) != 2 {
+				t.Fatalf("did not exercise both shared owners: %v", owners)
+			}
+		})
+	}
+}
+
+func TestHookPeriodicRivalsShareOneInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		parent, child int
+		cap           string
+		suppressed    bool
+	}{
+		{name: "shared due", parent: 24, child: 24, cap: "4"},
+		{name: "last slot", parent: 24, child: 24, cap: "1"},
+		{name: "new variant", parent: 24, cap: "1"},
+		{name: "variant ahead", child: 24, cap: "1"},
+		{name: "policy suppression", parent: 24, cap: "1", suppressed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHookHarness(t)
+			t.Setenv("SUBCONSCIOUS_EVERY", "25")
+			t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", tc.cap)
+			hookRivals(t, h, "", "")
+			if tc.suppressed {
+				if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{
+					"cache/turns": {Wake: 0}, "cache-v1/turns": {Wake: 0},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range 32 {
+				session := fmt.Sprintf("s%d", i)
+				if err := h.a.writeSession(session, sessionState{Turns: map[string]int{"cache": tc.parent, "cache-v1": tc.child}}); err != nil {
+					t.Fatal(err)
+				}
+				before := len(hookEvents(t, h.a.state, "started"))
+				hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent(session))
+				rows := hookEvents(t, h.a.state, "started")
+				want := 1
+				if tc.suppressed {
+					want = 0
+				}
+				if len(rows)-before != want {
+					t.Fatalf("periodic starts = %v, want %d new start", rows[before:], want)
+				}
+				state, err := h.a.readSession(session)
+				if err != nil || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
+					t.Fatalf("consumed pair turns = %v, error %v", state.Turns, err)
+				}
+				for _, row := range rows[before:] {
+					if row["stimulus"] != "turns" || row["steps"] != float64(25) {
+						t.Fatalf("periodic event = %v", row)
+					}
+					if err := os.Remove(filepath.Join(h.a.state, "running", agentLock(session, row["agent"].(string)))); err != nil {
+						t.Fatal(err)
+					}
+				}
+				hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent(session))
+				state, err = h.a.readSession(session)
+				if err != nil || state.Turns["cache"] != 1 || state.Turns["cache-v1"] != 1 || len(hookEvents(t, h.a.state, "started")) != len(rows) {
+					t.Fatalf("next hook retried consumed opportunity: turns %v, error %v", state.Turns, err)
+				}
+			}
+		})
+	}
+}
+
+func TestHookPeriodicRivalDeferralsKeepInterval(t *testing.T) {
+	for _, deferred := range []string{"parallel cap", "running agents", "spawn failure"} {
+		t.Run(deferred, func(t *testing.T) {
+			h := newHookHarness(t)
+			t.Setenv("SUBCONSCIOUS_EVERY", "25")
+			hookRivals(t, h, "", "")
+			if err := h.a.writeSession("s", sessionState{Turns: map[string]int{"cache": 24}}); err != nil {
+				t.Fatal(err)
+			}
+			switch deferred {
+			case "parallel cap":
+				t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "0")
+			case "running agents":
+				for _, name := range []string{"cache", "cache-v1"} {
+					path := filepath.Join(h.a.state, "running", agentLock("s", name))
+					if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "spawn failure":
+				h.a.spawn = func(string) (int, error) { return 0, errors.New("spawn failed") }
+			}
+			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+			state, err := h.a.readSession("s")
+			if err != nil || state.Turns["cache"] != 25 || state.Turns["cache-v1"] != 25 || len(hookEvents(t, h.a.state, "started")) != 0 {
+				t.Fatalf("deferred pair turns = %v, error %v", state.Turns, err)
+			}
+			t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
+			if deferred == "running agents" {
+				for _, name := range []string{"cache", "cache-v1"} {
+					if err := os.Remove(filepath.Join(h.a.state, "running", agentLock("s", name))); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			h.a.spawn = func(string) (int, error) { return os.Getpid(), nil }
+			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+			state, err = h.a.readSession("s")
+			if rows := hookEvents(t, h.a.state, "started"); err != nil || len(rows) != 1 || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
+				t.Fatalf("retried pair = %v, turns %v, error %v", rows, state.Turns, err)
+			}
+		})
+	}
+}
+
+func TestHookPeriodicRivalsKeepLearnedShares(t *testing.T) {
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_EVERY", "25")
+	hookRivals(t, h, "deadlock", "deadlock")
+	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{
+		"cache/turns": {Wake: 0}, "cache-v1/turns": {Wake: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 32 {
+		session := fmt.Sprintf("s%d", i)
+		if err := h.a.writeSession(session, sessionState{Turns: map[string]int{"cache": 24}}); err != nil {
+			t.Fatal(err)
+		}
+		hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent(session))
+		state, err := h.a.readSession(session)
+		if err != nil || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
+			t.Fatalf("learned share pair turns = %v, error %v", state.Turns, err)
+		}
+		if err := os.RemoveAll(filepath.Join(h.a.state, "running")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := hookEvents(t, h.a.state, "started")
+	if len(rows) > 32 {
+		t.Fatalf("shared opportunities started more than once: %v", rows)
+	}
+	for _, row := range rows {
+		if row["agent"] != "cache-v1" || row["stimulus"] != "turns" {
+			t.Fatalf("suppressed parent started: %v", row)
+		}
+	}
+}
+
+func TestHookRivalsRouteOnlySharedEligibleWords(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, tc := range []struct {
+			name, parent, child, text string
+			seen                      map[string]bool
+			want                      map[string]string
+			shared                    bool
+		}{
+			{name: "parent only", parent: "deadlock", child: "oomkilled", text: "deadlock", want: map[string]string{"cache": "deadlock"}},
+			{name: "variant only", parent: "deadlock", child: "oomkilled", text: "oomkilled", want: map[string]string{"cache-v1": "oomkilled"}},
+			{name: "different words", parent: "deadlock", child: "oomkilled", text: "deadlock oomkilled", want: map[string]string{"cache": "deadlock", "cache-v1": "oomkilled"}},
+			{name: "shared word", parent: "deadlock", child: "deadlock", text: "deadlock", shared: true},
+			{name: "parent already saw word", parent: "deadlock", child: "deadlock", text: "deadlock", seen: map[string]bool{"cache/deadlock": true}, want: map[string]string{"cache-v1": "deadlock"}},
+			{name: "variant already saw word", parent: "deadlock", child: "deadlock", text: "deadlock", seen: map[string]bool{"cache-v1/deadlock": true}, want: map[string]string{"cache": "deadlock"}},
+		} {
+			t.Run(via+"/"+tc.name, func(t *testing.T) {
+				h := newHookHarness(t)
+				hookRivals(t, h, tc.parent, tc.child)
+				for i := range 32 {
+					session := fmt.Sprintf("s%d", i)
+					if err := h.a.writeSession(session, sessionState{Turns: map[string]int{"cache": 13, "cache-v1": 2}, Words: tc.seen}); err != nil {
+						t.Fatal(err)
+					}
+					event := hookTestEvent(session)
+					event["prompt"], event["tool_response"] = tc.text, tc.text
+					before := len(hookEvents(t, h.a.state, "started"))
+					hookRun(t, h.a, []string{"hook", via}, event)
+					rows := hookEvents(t, h.a.state, "started")[before:]
+					wantCount := len(tc.want)
+					if tc.shared {
+						wantCount = 1
+					}
+					if len(rows) != wantCount {
+						t.Fatalf("word starts = %v, want %d", rows, wantCount)
+					}
+					state, err := h.a.readSession(session)
+					if err != nil || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
+						t.Fatalf("word wake pair turns = %v, error %v", state.Turns, err)
+					}
+					for _, row := range rows {
+						name, word := row["agent"].(string), row["word"].(string)
+						if row["stimulus"] != "word" || (!tc.shared && tc.want[name] != word) || !state.Words[name+"/"+word] {
+							t.Fatalf("word event = %v, seen = %v", row, state.Words)
+						}
+						if err := os.Remove(filepath.Join(h.a.state, "running", agentLock(session, name))); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if tc.shared && (!state.Words["cache/deadlock"] || !state.Words["cache-v1/deadlock"]) {
+						t.Fatalf("shared word not consumed for both rivals: %v", state.Words)
+					}
+					hookRun(t, h.a, []string{"hook", via}, event)
+					if rows := hookEvents(t, h.a.state, "started"); len(rows) != before+wantCount {
+						t.Fatalf("same word woke again: %v", rows[before:])
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHookSharedWordAppliesOnlyItsOwnersLearnedShare(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, tc := range []struct {
+			name          string
+			parent, child float64
+		}{
+			{name: "half shares", parent: .5, child: .5},
+			{name: "parent suppressed", parent: 0, child: 1},
+		} {
+			t.Run(via+"/"+tc.name, func(t *testing.T) {
+				h := newHookHarness(t)
+				hookRivals(t, h, "deadlock", "deadlock")
+				if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{
+					"cache/word:deadlock": {Wake: tc.parent}, "cache-v1/word:deadlock": {Wake: tc.child},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				const opportunities = 256
+				for i := range opportunities {
+					event := hookTestEvent(fmt.Sprintf("s%d", i))
+					event["prompt"], event["tool_response"] = "deadlock", "deadlock"
+					hookRun(t, h.a, []string{"hook", via}, event)
+					if err := os.RemoveAll(filepath.Join(h.a.state, "running")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				rows := hookEvents(t, h.a.state, "started")
+				if len(rows) < 90 || len(rows) > 166 {
+					t.Fatalf("shared word started %d of %d opportunities, want about half", len(rows), opportunities)
+				}
+				sessions := map[string]bool{}
+				for _, row := range rows {
+					group, name, session := row["group"].(string), row["agent"].(string), row["session"].(string)
+					owner, share := "cache", tc.parent
+					turn := sha256.Sum256([]byte("turn cache cache-v1 " + group))
+					if turn[0]&1 != 0 {
+						owner, share = "cache-v1", tc.child
+					}
+					wake := sha256.Sum256([]byte("wake " + owner + group))
+					if name != owner || float64(binary.BigEndian.Uint32(wake[:4]))/(1<<32) >= share || sessions[session] {
+						t.Fatalf("shared opportunity bypassed owner policy: owner=%s share=%v row=%v", owner, share, row)
+					}
+					sessions[session] = true
+				}
+				for i := range opportunities {
+					session := fmt.Sprintf("s%d", i)
+					state, err := h.a.readSession(session)
+					if err != nil || state.Words["cache/deadlock"] != sessions[session] || state.Words["cache-v1/deadlock"] != sessions[session] {
+						t.Fatalf("shared word consumption differs from started work: session=%s words=%v, error %v", session, state.Words, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHookSharedWordPolicyKeepsLaterEligibleMatches(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, tc := range []struct {
+			name                    string
+			parentFirst, childFirst bool
+		}{
+			{name: "both later"},
+			{name: "parent later", childFirst: true},
+			{name: "variant later", parentFirst: true},
+		} {
+			t.Run(via+"/"+tc.name, func(t *testing.T) {
+				h := newHookHarness(t)
+				hookRivals(t, h, "oomkilled, deadlock", "deadlock, oomkilled")
+				rules := map[string]rulePolicy{}
+				want := map[string]string{}
+				for name, first := range map[string]bool{"cache": tc.parentFirst, "cache-v1": tc.childFirst} {
+					rules[name+"/word:deadlock"], rules[name+"/word:oomkilled"] = rulePolicy{Wake: 0}, rulePolicy{Wake: 1}
+					want[name] = "oomkilled"
+					if first {
+						rules[name+"/word:deadlock"], rules[name+"/word:oomkilled"] = rulePolicy{Wake: 1}, rulePolicy{Wake: 0}
+						want[name] = "deadlock"
+					}
+				}
+				if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
+					t.Fatal(err)
+				}
+				for i := range 32 {
+					event := hookTestEvent(fmt.Sprintf("s%d", i))
+					event["prompt"], event["tool_response"] = "deadlock oomkilled", "deadlock oomkilled"
+					hookRun(t, h.a, []string{"hook", via}, event)
+					if err := os.RemoveAll(filepath.Join(h.a.state, "running")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				rows := hookEvents(t, h.a.state, "started")
+				if len(rows) != 32 {
+					t.Fatalf("shared word policy masked later matches: %v", rows)
+				}
+				for _, row := range rows {
+					owner := "cache"
+					turn := sha256.Sum256([]byte("turn cache cache-v1 " + row["group"].(string)))
+					if turn[0]&1 != 0 {
+						owner = "cache-v1"
+					}
+					if row["agent"] != owner || row["word"] != want[owner] {
+						t.Fatalf("shared word did not use its owner's policy: owner=%s expected=%s row=%v", owner, want[owner], row)
+					}
+					state, err := h.a.readSession(row["session"].(string))
+					if err != nil || !state.Words["cache/"+want[owner]] || !state.Words["cache-v1/"+want[owner]] {
+						t.Fatalf("eligible shared word was not consumed for both rivals: %v, error %v", state.Words, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHookDeclinedSharedWordKeepsExclusiveOpportunities(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, tc := range []struct {
+			name, parent, child string
+			want                map[string]string
+		}{
+			{name: "parent exclusive", parent: "deadlock, panic, oomkilled", child: "panic, deadlock", want: map[string]string{"cache": "oomkilled"}},
+			{name: "variant exclusive", parent: "panic, deadlock", child: "deadlock, panic, oomkilled", want: map[string]string{"cache-v1": "oomkilled"}},
+			{name: "both exclusive", parent: "deadlock, panic, oomkilled", child: "panic, deadlock, deprecated", want: map[string]string{"cache": "oomkilled", "cache-v1": "deprecated"}},
+		} {
+			t.Run(via+"/"+tc.name, func(t *testing.T) {
+				h := newHookHarness(t)
+				hookRivals(t, h, tc.parent, tc.child)
+				if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{
+					"cache/word:deadlock": {Wake: 0}, "cache-v1/word:deadlock": {Wake: 0},
+					"cache/word:panic": {Wake: 0}, "cache-v1/word:panic": {Wake: 0},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				event := hookTestEvent("s")
+				event["prompt"], event["tool_response"] = "deadlock panic oomkilled deprecated", "deadlock panic oomkilled deprecated"
+				hookRun(t, h.a, []string{"hook", via}, event)
+				rows := hookEvents(t, h.a.state, "started")
+				if len(rows) != len(tc.want) {
+					t.Fatalf("exclusive starts=%v, want=%v", rows, tc.want)
+				}
+				state, err := h.a.readSession("s")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range rows {
+					name, word := row["agent"].(string), row["word"].(string)
+					if tc.want[name] != word || !state.Words[name+"/"+word] {
+						t.Fatalf("exclusive start=%v, seen=%v", row, state.Words)
+					}
+				}
+				for _, name := range []string{"cache", "cache-v1"} {
+					if state.Words[name+"/deadlock"] || state.Words[name+"/panic"] {
+						t.Fatalf("declined shared opportunity consumed another shared word: %v", state.Words)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHookBusySharedWordOwnerKeepsExclusiveOpportunities(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, busy := range []string{"", "cache", "cache-v1"} {
+			for _, full := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/busy=%s/full=%t", via, busy, full), func(t *testing.T) {
+					h := newHookHarness(t)
+					hookRivals(t, h, "deadlock, panic, oomkilled", "panic, deadlock, deprecated")
+					if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{
+						"cache/word:deadlock": {Wake: 0}, "cache-v1/word:deadlock": {Wake: 0},
+					}); err != nil {
+						t.Fatal(err)
+					}
+					owners := map[string]bool{}
+					for i := range 32 {
+						session := fmt.Sprintf("s%d", i)
+						if err := h.a.writeSession(session, sessionState{Turns: map[string]int{"cache": 13, "cache-v1": 2}}); err != nil {
+							t.Fatal(err)
+						}
+						if busy != "" {
+							path := filepath.Join(h.a.state, "running", agentLock(session, busy))
+							if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+								t.Fatal(err)
+							}
+							if err := os.WriteFile(path, []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
+								t.Fatal(err)
+							}
+						}
+						event := hookTestEvent(session)
+						event["prompt"], event["tool_response"] = "deadlock panic oomkilled deprecated", "deadlock panic oomkilled deprecated"
+						before := len(hookEvents(t, h.a.state, "started"))
+						if full {
+							cap := "0"
+							if busy != "" {
+								cap = "1"
+							}
+							t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", cap)
+							hookRun(t, h.a, []string{"hook", via}, event)
+							state, err := h.a.readSession(session)
+							if rows := hookEvents(t, h.a.state, "started")[before:]; err != nil || len(rows) != 0 || len(state.Words) != 0 {
+								t.Fatalf("full capacity started=%v, words=%v, error=%v", rows, state.Words, err)
+							}
+						}
+						t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
+						hookRun(t, h.a, []string{"hook", via}, event)
+						rows := hookEvents(t, h.a.state, "started")[before:]
+						if len(rows) != 1 {
+							t.Fatalf("available word starts=%v, want one", rows)
+						}
+						row := rows[0]
+						owner := "cache"
+						turn := sha256.Sum256([]byte("turn cache cache-v1 " + row["group"].(string)))
+						if turn[0]&1 != 0 {
+							owner = "cache-v1"
+						}
+						owners[owner] = true
+						wantName, wantWord := owner, "panic"
+						if owner == busy {
+							wantName, wantWord = "cache", "oomkilled"
+							if busy == "cache" {
+								wantName, wantWord = "cache-v1", "deprecated"
+							}
+						}
+						if row["agent"] != wantName || row["word"] != wantWord || row["stimulus"] != "word" {
+							t.Fatalf("owner=%s, busy=%s, start=%v, want %s/%s", owner, busy, row, wantName, wantWord)
+						}
+						state, err := h.a.readSession(session)
+						if err != nil || !state.Words[wantName+"/"+wantWord] || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
+							t.Fatalf("started word state=%+v, error=%v", state, err)
+						}
+						shared := wantWord == "panic"
+						wantSeen := 1
+						if shared {
+							wantSeen = 2
+						}
+						if state.Words["cache/panic"] != shared || state.Words["cache-v1/panic"] != shared || state.Words["cache/deadlock"] || state.Words["cache-v1/deadlock"] || len(state.Words) != wantSeen {
+							t.Fatalf("word consumption=%v, shared=%t", state.Words, shared)
+						}
+						if err := os.RemoveAll(filepath.Join(h.a.state, "running")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if len(owners) != 2 {
+						t.Fatalf("did not exercise both shared owners: %v", owners)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestHookRivalsShareMatchingWordsDespiteOrder(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		t.Run(via, func(t *testing.T) {
+			h := newHookHarness(t)
+			hookRivals(t, h, "oomkilled, deadlock", "deadlock, oomkilled")
+			event := hookTestEvent("s")
+			event["prompt"], event["tool_response"] = "deadlock oomkilled", "deadlock oomkilled"
+			for i, word := range []string{"deadlock", "oomkilled", ""} {
+				hookRun(t, h.a, []string{"hook", via}, event)
+				rows := hookEvents(t, h.a.state, "started")
+				if word == "" {
+					if len(rows) != i {
+						t.Fatalf("consumed shared words woke again: %v", rows)
+					}
+					continue
+				}
+				if len(rows) != i+1 || rows[i]["word"] != word {
+					t.Fatalf("shared word %q started = %v", word, rows)
+				}
+				if err := os.Remove(filepath.Join(h.a.state, "running", agentLock("s", rows[i]["agent"].(string)))); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestHookRivalPeriodicPrecedenceKeepsWordOpportunity(t *testing.T) {
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_EVERY", "25")
+	hookRivals(t, h, "deadlock", "deadlock")
+	if err := h.a.writeSession("s", sessionState{Turns: map[string]int{"cache": 24}}); err != nil {
+		t.Fatal(err)
+	}
+	event := hookTestEvent("s")
+	event["tool_response"] = "deadlock"
+	for i, stimulus := range []string{"turns", "word"} {
+		hookRun(t, h.a, []string{"hook", "tool"}, event)
+		rows := hookEvents(t, h.a.state, "started")
+		if len(rows) != i+1 || rows[i]["stimulus"] != stimulus {
+			t.Fatalf("%s opportunity started = %v", stimulus, rows)
+		}
+		if err := os.Remove(filepath.Join(h.a.state, "running", agentLock("s", rows[i]["agent"].(string)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestHookToolWordsDecodeJSON(t *testing.T) {
 	h := newHookHarness(t)
@@ -80,7 +674,11 @@ func TestHookWordUsesFirstUnseenMatch(t *testing.T) {
 	for _, via := range []string{"tool", "prompt"} {
 		t.Run(via, func(t *testing.T) {
 			h := newHookHarness(t)
-			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "failures.md", "---\nwords: deadlock, oomkilled\n---\nCheck incidents.")
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "failures.md", "---\nwords: deadlock, oomkilled, panic\n---\nCheck incidents.")
+			rules := map[string]rulePolicy{"failures/word:panic": {Wake: 0}}
+			if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
+				t.Fatal(err)
+			}
 			event := hookTestEvent("s")
 			event["prompt"], event["tool_response"] = "deadlock oomkilled", "deadlock oomkilled"
 			for _, want := range []string{"deadlock", "oomkilled", ""} {
@@ -99,6 +697,11 @@ func TestHookWordUsesFirstUnseenMatch(t *testing.T) {
 				if err := os.Remove(filepath.Join(h.a.state, "running", agentLock("s", "failures"))); err != nil {
 					t.Fatal(err)
 				}
+			}
+			event["prompt"], event["tool_response"] = "panic", "panic"
+			hookRun(t, h.a, []string{"hook", via}, event)
+			if len(h.calls) != 2 {
+				t.Fatalf("word with a zero wake share started another worker: %v", h.calls)
 			}
 		})
 	}
@@ -292,56 +895,9 @@ func TestHookTurnCounterAndPromptReset(t *testing.T) {
 	}
 }
 
-func TestHookUsesEachSubMindInterval(t *testing.T) {
-	h := newHookHarness(t)
-	dir := os.Getenv("SUBCONSCIOUS_AGENTS")
-	writeAgentFile(t, dir, "fast.md", "---\nevery: 10\n---\nRead failures.")
-	writeAgentFile(t, dir, "default.md", "Read decisions.")
-	writeAgentFile(t, dir, "learned.md", "Read docs.")
-	if err := writeJSON(filepath.Join(h.a.state, "intervals.json"), map[string]int{"learned": 25}); err != nil {
-		t.Fatal(err)
-	}
-	event := hookTestEvent("s")
-	call := func(kind string) {
-		before := len(h.calls)
-		hookRun(t, h.a, []string{"hook", kind}, event)
-		for _, path := range h.calls[before:] {
-			var j job
-			if err := readJSON(filepath.Join(path, "job.json"), &j); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Remove(filepath.Join(h.a.state, "running", agentLock("s", j.Agent))); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for range 9 {
-		call("tool")
-	}
-	event["prompt"] = "OK"
-	call("prompt")
-	wakes := map[int]string{25: "learned/25", 50: "default/50fast/50learned/25"}
-	for i := 10; i <= 50; i++ {
-		before := len(h.calls)
-		call("tool")
-		got := ""
-		for _, path := range h.calls[before:] {
-			var j job
-			if err := readJSON(filepath.Join(path, "job.json"), &j); err != nil {
-				t.Fatal(err)
-			}
-			got += fmt.Sprintf("%s/%d", j.Agent, j.Steps)
-		}
-		if got != wakes[i] {
-			t.Fatalf("call %d woke %q, want %q", i, got, wakes[i])
-		}
-	}
-}
-
 func TestHookClampsTurnIntervals(t *testing.T) {
 	for _, tc := range []struct {
 		name, every string
-		learned     *int
 		want        int
 	}{
 		{name: "default", want: 50},
@@ -350,20 +906,11 @@ func TestHookClampsTurnIntervals(t *testing.T) {
 		{name: "zero configured interval", every: "0", want: 25},
 		{name: "negative configured interval", every: "-1", want: 25},
 		{name: "high configured interval", every: "2000", want: 1000},
-		{name: "low saved interval", learned: new(10), want: 25},
-		{name: "zero saved interval", learned: new(0), want: 25},
-		{name: "negative saved interval", learned: new(-1), want: 25},
-		{name: "high saved interval", learned: new(2000), want: 1000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHookHarness(t)
 			t.Setenv("SUBCONSCIOUS_EVERY", tc.every)
 			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "history.md", "Check prior decisions.")
-			if tc.learned != nil {
-				if err := writeJSON(filepath.Join(h.a.state, "intervals.json"), map[string]int{"history": *tc.learned}); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if err := h.a.writeSession("s", sessionState{Turns: map[string]int{"history": tc.want - 2}}); err != nil {
 				t.Fatal(err)
 			}
@@ -496,6 +1043,7 @@ printf '%s' '{"repeats":false,"useful":true,"kind":"premise","claim":"A finding 
 			if record.Stimulus != tc.stimulus || record.Word != tc.word {
 				t.Fatalf("note record = %+v", record)
 			}
+			hookDeliveryPolicy(t, h.a, "research/"+ruleStimulus(tc.stimulus, tc.word))
 			text := hookToolText(t, hookRun(t, h.a, []string{"hook", "tool"}, map[string]string{"session_id": "s"}))
 			if !strings.Contains(text, tc.want) || !strings.Contains(text, "A finding from research.") {
 				t.Fatalf("note = %q", text)

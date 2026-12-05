@@ -30,7 +30,7 @@ func TestRecordJoinsOutcomesAndKeepsHistoricalAgents(t *testing.T) {
 		map[string]any{"at": 7, "event": "finished", "job": "legacy", "useful": true},
 	)
 	out := hookRun(t, a, []string{"record", "history"}, nil)
-	want := "history, probation 0/20\ninterval 50 steps (starting 50)\n" +
+	want := "history, not yet valued\ninterval 50 steps\n" +
 		"wakes 2, declines 1, notes 1, delivered 1, merged 0, used 0, ignored 1, unclear 0\n" +
 		"stimulus prompt: wakes 1, declines 0, notes 1, delivered 1, merged 0, used 0, ignored 1, unclear 0\n" +
 		"stimulus word: wakes 1, declines 1, notes 0, delivered 0, merged 0, used 0, ignored 0, unclear 0\n" +
@@ -42,35 +42,16 @@ func TestRecordJoinsOutcomesAndKeepsHistoricalAgents(t *testing.T) {
 		t.Fatalf("record = %q, want %q", out, want)
 	}
 	out = hookRun(t, a, []string{"record"}, nil)
-	want = "active: wakes 0, declines 0, notes 0, delivered 0, merged 0, used 0, ignored 0, unclear 0, interval 50 steps, probation 0/20\n" +
-		"history: wakes 2, declines 1, notes 1, delivered 1, merged 0, used 0, ignored 1, unclear 0, interval 50 steps, probation 0/20\n"
+	want = "active: wakes 0, declines 0, notes 0, delivered 0, merged 0, used 0, ignored 0, unclear 0, interval 50 steps, not yet valued\n" +
+		"history: wakes 2, declines 1, notes 1, delivered 1, merged 0, used 0, ignored 1, unclear 0, interval 50 steps, not yet valued\n"
 	if out != want {
 		t.Fatalf("record summary = %q, want %q", out, want)
 	}
 	writeAgentFile(t, agents, "research.md", "Research new findings.")
 	out = hookRun(t, a, []string{"record"}, nil)
-	want += "research: wakes 1, declines 0, notes 1, delivered 0, merged 0, used 0, ignored 0, unclear 0, interval 50 steps, probation 1/20\n"
+	want += "research: wakes 1, declines 0, notes 1, delivered 0, merged 0, used 0, ignored 0, unclear 0, interval 50 steps, not yet valued\n"
 	if out != want {
 		t.Fatalf("record summary with configured research = %q, want %q", out, want)
-	}
-}
-
-func TestRecordShowsLearnedAndStartingInterval(t *testing.T) {
-	dir := testAgentsDir(t)
-	t.Setenv("SUBCONSCIOUS_EVERY", "50")
-	writeAgentFile(t, dir, "cache.md", "Read documentation.")
-	a := app{state: t.TempDir()}
-	if err := writeJSON(filepath.Join(a.state, "intervals.json"), map[string]int{"cache": 98}); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ name, want string }{
-		{"cache", "interval 98 steps (starting 50)"},
-		{"", "interval 98 steps, probation 0/20\n"},
-	} {
-		var out bytes.Buffer
-		if err := a.showRecord(&out, tc.name); err != nil || !strings.Contains(out.String(), tc.want) {
-			t.Fatalf("record %q = %q, error %v, want %q", tc.name, &out, err, tc.want)
-		}
 	}
 }
 

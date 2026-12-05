@@ -65,11 +65,11 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 					writeAgentFile(t, dir, file, "Read the project history.")
 				}
 			}
-			want := []string{"existing-work\tbuilt-in\tprobation 0/20", "premise\tbuilt-in\tprobation 0/20", "known-failure\tbuilt-in\tprobation 0/20", "external-fact\tbuilt-in\tprobation 0/20"}
+			want := []string{"existing-work\tbuilt-in\tnot yet valued", "premise\tbuilt-in\tnot yet valued", "known-failure\tbuilt-in\tnot yet valued", "external-fact\tbuilt-in\tnot yet valued"}
 			if len(tc.want) != 0 {
 				want = nil
 				for _, name := range tc.want {
-					want = append(want, name+"\t"+filepath.Join(dir, name+".md")+"\tprobation 0/20")
+					want = append(want, name+"\t"+filepath.Join(dir, name+".md")+"\tnot yet valued")
 				}
 			}
 			got := hookRun(t, app{state: t.TempDir()}, []string{"agents"}, nil)
@@ -83,6 +83,7 @@ func TestAgentsListsActiveFilesInNameOrder(t *testing.T) {
 func TestAgentsInitUsesDefaultDirectoryAndRefusesOverwrite(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("SUBCONSCIOUS_AGENTS", "")
 	if err := os.Unsetenv("SUBCONSCIOUS_AGENTS"); err != nil {
 		t.Fatal(err)
@@ -100,10 +101,10 @@ func TestAgentsInitUsesDefaultDirectoryAndRefusesOverwrite(t *testing.T) {
 			t.Fatalf("init did not report %s: %q", path, output)
 		}
 	}
-	want := "existing-work\t" + filepath.Join(dir, "existing-work.md") + "\tprobation 0/20\n" +
-		"external-fact\t" + filepath.Join(dir, "external-fact.md") + "\tprobation 0/20\n" +
-		"known-failure\t" + filepath.Join(dir, "known-failure.md") + "\tprobation 0/20\n" +
-		"premise\t" + filepath.Join(dir, "premise.md") + "\tprobation 0/20\n"
+	want := "existing-work\t" + filepath.Join(dir, "existing-work.md") + "\tnot yet valued\n" +
+		"external-fact\t" + filepath.Join(dir, "external-fact.md") + "\tnot yet valued\n" +
+		"known-failure\t" + filepath.Join(dir, "known-failure.md") + "\tnot yet valued\n" +
+		"premise\t" + filepath.Join(dir, "premise.md") + "\tnot yet valued\n"
 	if got := hookRun(t, app{state: t.TempDir()}, []string{"agents"}, nil); got != want {
 		t.Fatalf("agents after init = %q, want %q", got, want)
 	}
@@ -127,6 +128,7 @@ func TestAgentsInitUsesDefaultDirectoryAndRefusesOverwrite(t *testing.T) {
 func TestAgentsPathIsIndependentOfCwd(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	for _, tc := range []struct {
 		value string
 		want  string
@@ -166,7 +168,7 @@ func TestAgentsFollowsOnlyRegularFileSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := hookRun(t, app{state: t.TempDir()}, []string{"agents"}, nil); got != "history\t"+filepath.Join(dir, "history.md")+"\tprobation 0/20\n" {
+	if got := hookRun(t, app{state: t.TempDir()}, []string{"agents"}, nil); got != "history\t"+filepath.Join(dir, "history.md")+"\tnot yet valued\n" {
 		t.Fatalf("linked agents = %q", got)
 	}
 	agents, err := loadAgents(nil, false)
@@ -343,6 +345,7 @@ LOG
 					t.Fatalf("stored note lost structured finding: %#v, error %v", note, err)
 				}
 			}
+			hookDeliveryPolicy(t, a, "research/")
 			output := hookRun(t, a, []string{"hook", "tool"}, map[string]any{"session_id": "s1"})
 			if tc.deliver {
 				if !strings.Contains(output, tc.wantNote) {

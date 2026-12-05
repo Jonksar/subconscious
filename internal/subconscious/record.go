@@ -174,14 +174,9 @@ func (a app) showRecord(out io.Writer, name string) error {
 	if err != nil {
 		return err
 	}
-	learned, err := a.intervalSnapshot()
-	if err != nil {
-		return err
-	}
-	statuses := mindStatuses(rows)
-	starting := defaultInterval()
+	statuses := a.mindStatuses(rows)
 	if name != "" {
-		return printRecord(out, rows, name, learned.current(name, starting), starting, statuses[name])
+		return printRecord(out, rows, name, statuses[name])
 	}
 	agents, err := a.loadMinds(retiredAgents(statuses), true)
 	if err != nil {
@@ -199,17 +194,17 @@ func (a app) showRecord(out io.Writer, name string) error {
 	}
 	var text strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
-		fmt.Fprintf(&text, "%s: %s, interval %d steps, %s\n", name, countRecord(byName[name]), learned.current(name, starting), statuses[name])
+		fmt.Fprintf(&text, "%s: %s, interval %d steps, %s\n", name, countRecord(byName[name]), defaultInterval(), statuses[name])
 	}
 	_, err = io.WriteString(out, text.String())
 	return err
 }
 
-func printRecord(out io.Writer, rows []ledgerRow, name string, current, starting int, status mindStatus) error {
+func printRecord(out io.Writer, rows []ledgerRow, name string, status mindStatus) error {
 	jobs := agentRecordJobs(rows, name)
 	counts := countRecord(jobs)
 	var text strings.Builder
-	fmt.Fprintf(&text, "%s, %s\ninterval %d steps (starting %d)\n%s\n", agentName(name), status, current, starting, counts)
+	fmt.Fprintf(&text, "%s, %s\ninterval %d steps\n%s\n", agentName(name), status, defaultInterval(), counts)
 	byStimulus, byWord := map[string][]recordJob{}, map[string][]recordJob{}
 	for _, j := range jobs {
 		byStimulus[j.stimulus()] = append(byStimulus[j.stimulus()], j)

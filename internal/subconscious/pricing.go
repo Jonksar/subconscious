@@ -100,9 +100,24 @@ func decodeStrict(data []byte, value any) error {
 	return nil
 }
 
+func priceCardPath() (string, bool, error) {
+	path, set := os.LookupEnv("SUBCONSCIOUS_PRICE_CARD")
+	if set {
+		return path, false, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", true, err
+	}
+	return filepath.Join(home, ".config", "subconscious", "prices.json"), true, nil
+}
+
 func readPrices() (priceBook, error) {
 	var book priceBook
-	path := os.Getenv("SUBCONSCIOUS_PRICE_CARD")
+	path, defaultCard, err := priceCardPath()
+	if err != nil {
+		return book, err
+	}
 	if path == "" {
 		return book, nil
 	}
@@ -110,6 +125,9 @@ func readPrices() (priceBook, error) {
 		return book, fmt.Errorf("price card path must be absolute")
 	}
 	if err := readStrictFile(path, &book); err != nil {
+		if defaultCard && os.IsNotExist(err) {
+			return priceBook{}, nil
+		}
 		return priceBook{}, err
 	}
 	if book.Schema != 1 || len(book.Rates) == 0 {

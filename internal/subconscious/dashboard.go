@@ -249,12 +249,15 @@ func dashboardDimension(value string) bool {
 }
 
 func (a app) dashboardSnapshot(now time.Time) (string, error) {
-	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, shadowLogFile), filepath.Join(a.state, intervalsFile), filepath.Join(a.state, pendingIntervalsFile)}
+	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "value.json")}
 	agents, err := agentsPath()
 	if err != nil {
 		return "", err
 	}
-	priceCard := os.Getenv("SUBCONSCIOUS_PRICE_CARD")
+	priceCard, _, err := priceCardPath()
+	if err != nil {
+		return "", err
+	}
 	if path := priceCard; filepath.IsAbs(path) {
 		paths = append(paths, path)
 	}

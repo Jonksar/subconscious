@@ -2,7 +2,6 @@ package subconscious
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,69 +32,128 @@ func expectRefusal(t *testing.T, a app, want string, args ...string) {
 	}
 }
 
-func TestPersistenceWindowUsesLastThirtySettledRowsSinceRevival(t *testing.T) {
-	dir := testAgentsDir(t)
-	writeAgentFile(t, dir, "cache.md", tuneOriginal)
-	a := app{state: t.TempDir()}
-	ledger := filepath.Join(a.state, "ledger.jsonl")
-	addVerdicts(t, a, "cache", 0, 30)
-	checkinRows(t, ledger, map[string]any{"event": "reviewed", "agent": "cache", "verdict": "ignored", "retirement_check": true})
-	checkinRows(t, ledger, map[string]any{"event": "revived", "agent": "cache"})
-	addVerdicts(t, a, "cache", 0, 30)
-	checkinRows(t, ledger, map[string]any{"event": "revived", "agent": "cache"})
-	addVerdicts(t, a, "cache", 6, 13)
-	checkinRows(t, ledger,
-		map[string]any{"event": "reviewed", "agent": "cache", "verdict": "ignored", "cause": "late"},
-		map[string]any{"event": "reviewed", "agent": "cache", "verdict": "unclear"},
-		map[string]any{"event": "reviewed", "agent": "other", "verdict": "ignored"},
-	)
-	if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tprobation 19/20\n") {
-		t.Fatalf("agents on probation = %q", got)
-	}
-	addVerdicts(t, a, "cache", 0, 11)
-	if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tpersists 6/30 used\n") {
-		t.Fatalf("agents with full window = %q", got)
-	}
-	addVerdicts(t, a, "cache", 1, 0)
-	if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tpersists 6/30 used\n") {
-		t.Fatalf("agents with rolling window = %q", got)
-	}
-	hookRun(t, a, []string{"review"}, nil)
-	if rows := hookEvents(t, a.state, "retired"); len(rows) != 0 {
-		t.Fatalf("revival kept an old pending retirement: %v", rows)
-	}
-	checkinRows(t, ledger, map[string]any{"event": "reviewed", "agent": "cache", "verdict": "ignored", "retirement_check": true})
-	for range 10 {
-		checkinRows(t, ledger, map[string]any{"event": "reviewed", "agent": "cache", "verdict": "used", "retirement_check": true})
-	}
-	hookRun(t, a, []string{"review"}, nil)
-	hookRun(t, a, []string{"review"}, nil)
-	rows := hookEvents(t, a.state, "retired")
-	if len(rows) != 1 || rows[0]["used"] != float64(5) || rows[0]["settled"] != float64(30) {
-		t.Fatalf("rolling retirement = %v, want first crossing 5/30", rows)
-	}
-	if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 11/30 used\n") {
-		t.Fatalf("retired rolling current window = %q", got)
+func TestStatusesCountOnlyValuedConfiguredRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		rules        []*ruleValue
+		valued       int
+	}{
+		{
+			name: "unvalued exploration", status: "not yet valued",
+			rules: []*ruleValue{
+				{Stimulus: "prompt", Call: "explore"},
+				{Stimulus: "turns", Call: "explore"},
+			},
+		},
+		{
+			name: "valued current rules", status: "keep (2 rules valued)", valued: 1,
+			rules: []*ruleValue{
+				{Stimulus: "prompt", Call: "keep", Utility: &[3]float64{1, 2, 3}},
+				{Stimulus: "word:cache", Call: "keep", Utility: &[3]float64{1, 2, 3}},
+			},
+		},
+		{
+			name: "valued uncertain rule", status: "explore (1 rules valued)", valued: 1,
+			rules: []*ruleValue{
+				{Stimulus: "turns", Call: "explore", Utility: &[3]float64{-1, 0, 1}},
+			},
+		},
+		{
+			name: "obsolete valued rule", status: "not yet valued",
+			rules: []*ruleValue{
+				{Stimulus: "word:removed", Call: "keep", Utility: &[3]float64{1, 2, 3}},
+			},
+		},
+		{
+			name: "mixed current and obsolete rules", status: "explore (1 rules valued)", valued: 1,
+			rules: []*ruleValue{
+				{Stimulus: "prompt", Call: "explore", Utility: &[3]float64{-1, 0, 1}},
+				{Stimulus: "turns", Call: "explore"},
+				{Stimulus: "word:removed", Call: "keep", Utility: &[3]float64{1, 2, 3}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := testAgentsDir(t)
+			writeAgentFile(t, dir, "cache.md", tuneOriginal)
+			a := app{state: t.TempDir()}
+			for _, rule := range tc.rules {
+				rule.Agent = "cache"
+			}
+			if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), valueReport{Generated: time.Now().UTC(), Rules: tc.rules}); err != nil {
+				t.Fatal(err)
+			}
+			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{
+				"at": time.Now().Unix(), "event": "started", "agent": "cache", "job": "observed", "stimulus": "prompt",
+			})
+			if got := hookRun(t, a, []string{"record", "cache"}, nil); !strings.HasPrefix(got, "cache, "+tc.status+"\n") {
+				t.Fatalf("record = %q, want status %q", got, tc.status)
+			}
+			if got := hookRun(t, a, []string{"agents"}, nil); got != fmt.Sprintf("cache\t%s\t%s\n", filepath.Join(dir, "cache.md"), tc.status) {
+				t.Fatalf("agents = %q, want status %q", got, tc.status)
+			}
+			if got := hookRun(t, a, []string{"stats"}, nil); !strings.Contains(got, fmt.Sprintf("Sub-minds: %d valued, %d not yet valued, 0 retired\n", tc.valued, 1-tc.valued)) {
+				t.Fatalf("stats = %q", got)
+			}
+			data := dashboardJSON(t, a, "")
+			if len(data.Minds) != 1 || data.Minds[0].Name != "cache" || data.Minds[0].Status != tc.status {
+				t.Fatalf("dashboard minds = %+v, want status %q", data.Minds, tc.status)
+			}
+		})
 	}
 }
 
 func TestRetirementAfterReview(t *testing.T) {
 	for _, tc := range []struct {
-		name, status         string
-		used, settled        int
-		viaFollowup, retired bool
+		name, call, secondCall, status string
+		viaFollowup, retired           bool
+		revivedAgo                     time.Duration
 	}{
-		{"zero of nineteen", "probation 19/20", 0, 19, false, false},
-		{"three of twenty", "retired 3/20 used", 3, 20, false, true},
-		{"four of twenty", "persists 4/20 used", 4, 20, false, false},
-		{"four of twenty-one", "retired 4/21 used", 4, 21, true, true},
+		{"unvalued", "", "", "not yet valued", false, false, 0},
+		{"explore", "explore", "", "not yet valued", false, false, 0},
+		{"one explored rule prevents retirement", "retire", "explore", "explore (4 rules valued)", false, false, 0},
+		{"keep", "keep", "", "keep (4 rules valued)", false, false, 0},
+		{"retire after review", "retire", "", "retired", false, true, 0},
+		{"all configured rules retire", "retire", "retire", "retired", false, true, 0},
+		{"retire after followup", "retire", "", "retired", true, true, 0},
+		{"recent revival", "retire", "", "explore (4 rules valued)", false, false, 6 * 24 * time.Hour},
+		{"revival grace boundary", "retire", "", "retired", false, true, 7 * 24 * time.Hour},
+		{"revival grace elapsed", "retire", "", "retired", false, true, 8 * 24 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkinJudge(t, `{"verdict":"ignored","cause":"off-topic","reason":"not relevant"}`)
 			dir := testAgentsDir(t)
 			writeAgentFile(t, dir, "research.md", tuneOriginal)
 			a := app{state: t.TempDir()}
-			addVerdicts(t, a, "research", tc.used, tc.settled-tc.used-1)
+			if tc.call != "" {
+				valueCalls(t, a, map[string]string{"research": tc.call})
+			}
+			if tc.secondCall != "" {
+				var report valueReport
+				if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+					t.Fatal(err)
+				}
+				for _, rule := range report.Rules {
+					if rule.Stimulus == "word:cache" {
+						rule.Call = tc.secondCall
+						if tc.secondCall == "explore" {
+							rule.Utility = &[3]float64{-1, 0, 1}
+						}
+					}
+				}
+				if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), report); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.revivedAgo != 0 {
+				var report valueReport
+				if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+					t.Fatal(err)
+				}
+				checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{
+					"event": "revived", "agent": "research", "at": report.Generated.Add(-tc.revivedAgo).Unix(),
+				})
+			}
 			at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
 			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
 			checkinTranscript(t, transcript, at.Add(time.Second), "after", "Looked at other work.")
@@ -118,7 +176,7 @@ func TestRetirementAfterReview(t *testing.T) {
 				}
 				return
 			}
-			if len(rows) != 1 || rows[0]["agent"] != "research" || rows[0]["used"] != float64(tc.used) || rows[0]["settled"] != float64(tc.settled) {
+			if len(rows) != 1 || rows[0]["agent"] != "research" || rows[0]["selected_by"] != "value" {
 				t.Fatalf("retirement rows = %v", rows)
 			}
 			cache := filepath.Join(a.state, "retired.json")
@@ -137,9 +195,8 @@ func TestRetirementAfterReview(t *testing.T) {
 			if info, err := os.Stat(cache); err != nil || !info.ModTime().Equal(old) {
 				t.Fatalf("retired cache rewritten without a transition: %v, %v", info, err)
 			}
-			want := fmt.Sprintf("\tretired %d/%d used\n", tc.used, tc.settled+1)
-			if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, want) {
-				t.Fatalf("retired sub-mind's status after another verdict = %q, want %q", got, want)
+			if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired\n") {
+				t.Fatalf("retired sub-mind's status after another verdict = %q", got)
 			}
 			if err := os.Remove(cache); err != nil {
 				t.Fatal(err)
@@ -155,148 +212,188 @@ func TestRetirementAfterReview(t *testing.T) {
 	}
 }
 
-func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
+func TestRetirementRequiresEveryConfiguredRule(t *testing.T) {
 	for _, tc := range []struct {
-		name, answer                                     string
-		followup, appendFails, retiredFails, markerFails bool
+		name, missing, staleCall, currentCall string
+		variant, retired                      bool
 	}{
-		{"review used", "used", false, false, false, false},
-		{"followup ignored", "ignored", true, false, false, false},
-		{"both caches fail", "ignored", false, false, true, false},
-		{"append fails", "ignored", false, true, false, false},
-		{"marker fails after review verdict", "ignored", false, false, false, true},
-		{"marker fails after followup verdict", "ignored", true, false, false, true},
+		{name: "missing prompt", missing: "prompt"},
+		{name: "missing turns", missing: "turns"},
+		{name: "missing first word", missing: "word:cache"},
+		{name: "missing second word", missing: "word:retry"},
+		{name: "variant missing word", missing: "word:retry", variant: true},
+		{name: "complete variant", variant: true, retired: true},
+		{name: "removed word was kept", staleCall: "keep", retired: true},
+		{name: "removed word was exploring", staleCall: "explore", retired: true},
+		{name: "removed keep does not keep exploring rules", staleCall: "keep", currentCall: "explore"},
+		{name: "removed explore does not change exploring rules", staleCall: "explore", currentCall: "explore"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkinJudge(t, fmt.Sprintf(`{"verdict":%q,"cause":"off-topic","evidence":"Looked at other work.","reason":"judged"}`, tc.answer))
+			dir := testAgentsDir(t)
+			writeAgentFile(t, dir, "cache.md", tuneOriginal)
+			a := app{state: t.TempDir()}
+			name := "cache"
+			if tc.variant {
+				name = "cache-v1"
+				if err := os.Mkdir(filepath.Join(a.state, variantsDir), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeJSONAtomic(filepath.Join(a.state, variantsDir, name+".json"), variant{
+					Parent: "cache", Markdown: tuneOriginal,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			call := tc.currentCall
+			if call == "" {
+				call = "retire"
+			}
+			valueCalls(t, a, map[string]string{name: call})
+			var report valueReport
+			if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+				t.Fatal(err)
+			}
+			for i, rule := range report.Rules {
+				if rule.Stimulus == tc.missing {
+					report.Rules = append(report.Rules[:i], report.Rules[i+1:]...)
+					break
+				}
+			}
+			valuedRules := len(report.Rules)
+			if tc.staleCall != "" {
+				report.Rules = append(report.Rules, &ruleValue{Agent: name, Stimulus: "word:removed", Call: tc.staleCall, Utility: &[3]float64{1, 2, 3}})
+			}
+			if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), report); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, a, []string{"review"}, nil)
+			status := fmt.Sprintf("explore (%d rules valued)", valuedRules)
+			if call == "explore" {
+				status = "not yet valued"
+			}
+			if tc.retired {
+				status = "retired"
+			}
+			if got := hookRun(t, a, []string{"record", name}, nil); !strings.HasPrefix(got, name+", "+status+"\n") {
+				t.Fatalf("record = %q, want %s", got, status)
+			}
+			rows := hookEvents(t, a.state, "retired")
+			var cached map[string]bool
+			if err := readJSON(filepath.Join(a.state, retiredFile), &cached); err != nil {
+				t.Fatal(err)
+			}
+			if cached[name] != tc.retired || (len(rows) == 1) != tc.retired || len(rows) > 1 {
+				t.Fatalf("retirement rows %v, cache %v, want retired=%v", rows, cached, tc.retired)
+			}
+		})
+	}
+}
+
+func TestRetirementRequiresCurrentConfiguration(t *testing.T) {
+	dir := testAgentsDir(t)
+	writeAgentFile(t, dir, "cache.md", tuneOriginal)
+	a := app{state: t.TempDir()}
+	valueCalls(t, a, map[string]string{"cache": "retire"})
+	writeAgentFile(t, dir, "cache.md", strings.Replace(tuneOriginal, "cache, retry", "cache, retry, expiry", 1))
+	hookRun(t, a, []string{"review"}, nil)
+	if got := hookRun(t, a, []string{"record", "cache"}, nil); !strings.HasPrefix(got, "cache, explore (4 rules valued)\n") {
+		t.Fatalf("changed configuration inherited retirement: %q", got)
+	}
+	t.Setenv("SUBCONSCIOUS_AGENTS", "relative")
+	hookRun(t, a, []string{"review"}, nil)
+	if got := workerRead(t, filepath.Join(a.state, retiredFile)); strings.TrimSpace(got) != "{}" {
+		t.Fatalf("unreadable configuration retired a mind: %q", got)
+	}
+	if rows := hookEvents(t, a.state, "retired"); len(rows) != 0 {
+		t.Fatalf("incomplete configuration retired a mind: %v", rows)
+	}
+	expectRefusal(t, a, "SUBCONSCIOUS_AGENTS must be an absolute path", "agents")
+}
+
+func TestRetirementUsesDurableVerdictsWhenPublishingFails(t *testing.T) {
+	for _, tc := range []struct {
+		name, by, answer, blocked string
+		seedVerdict               bool
+		wantVerdicts, wantRetired int
+	}{
+		{"review cache fails", "review", "used", "retired.json", false, 1, 1},
+		{"followup cache fails", "followup", "ignored", "retired.json", false, 1, 1},
+		{"append fails", "review", "ignored", "ledger.jsonl", false, 0, 0},
+		{"marker invalidation fails", "review", "ignored", ".retired-cache-ready", false, 0, 0},
+		{"marker fails after durable verdict", "review", "ignored", ".retired-cache-ready", true, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := testAgentsDir(t)
 			writeAgentFile(t, dir, "research.md", tuneOriginal)
 			a := app{state: t.TempDir()}
-			initialUsed := 0
-			if tc.markerFails {
-				initialUsed = 3
+			valueCalls(t, a, map[string]string{"research": "retire"})
+			ledger := filepath.Join(a.state, "ledger.jsonl")
+			if err := os.WriteFile(ledger, nil, 0600); err != nil {
+				t.Fatal(err)
 			}
-			addVerdicts(t, a, "research", initialUsed, 19-initialUsed)
-			at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
-			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
-			checkinTranscript(t, transcript, at.Add(time.Second), "after", "Looked at other work.")
-			checkinDelivered(t, a, "job", at, transcript)
-			runDir := filepath.Join(a.state, "runs", "job")
-			checkinRows(t, filepath.Join(runDir, "job.json"), map[string]any{"stimulus": "turns"})
-			args := []string{"review"}
-			if tc.followup {
-				checkinRows(t, filepath.Join(runDir, "followup.json"),
-					map[string]any{"job": "job", "agent": "research", "session": "session", "delivered": at.Unix()})
-				args = []string{"followup", runDir}
+			if tc.seedVerdict {
+				checkinRows(t, ledger, map[string]any{"event": "reviewed", "agent": "research", "verdict": "ignored"})
 			}
-			done := make(chan error, 1)
-			wantSettled, wantRetired, wantError := 20, 1, "intervals.json"
-			if tc.markerFails {
-				wantRetired = 0
-			}
-			if tc.appendFails {
+			blocked := filepath.Join(a.state, tc.blocked)
+			if tc.blocked == "ledger.jsonl" {
 				if os.Geteuid() == 0 {
 					t.Skip("read-only files do not reject root appends")
 				}
-				if err := os.Chmod(filepath.Join(a.state, "ledger.jsonl"), 0400); err != nil {
+				if err := os.Chmod(blocked, 0400); err != nil {
 					t.Fatal(err)
 				}
-				wantSettled, wantRetired, wantError = 19, 0, "ledger.jsonl"
-				done <- nil
-			} else {
-				path := filepath.Join(a.state, "intervals.json")
-				mkfifo(t, path)
-				go func() {
-					file, err := os.OpenFile(path, os.O_WRONLY, 0)
-					if err != nil {
-						done <- err
-						return
-					}
-					if err = os.Remove(path); err == nil {
-						err = os.Mkdir(path, 0700)
-					}
-					if err == nil && tc.retiredFails {
-						cache := filepath.Join(a.state, "retired.json")
-						if err = os.Remove(cache); err == nil || errors.Is(err, os.ErrNotExist) {
-							err = os.Mkdir(cache, 0700)
-						}
-					}
-					if err == nil && tc.markerFails {
-						marker := filepath.Join(a.state, ".retired-cache-ready")
-						if err = os.Remove(marker); err == nil || errors.Is(err, os.ErrNotExist) {
-							err = os.Mkdir(marker, 0700)
-						}
-					}
-					if err == nil {
-						_, err = file.WriteString("{}")
-					}
-					done <- errors.Join(err, file.Close())
-				}()
-			}
-			var out, stderr bytes.Buffer
-			code := a.run(args, nil, &out, &stderr)
-			if err := <-done; err != nil {
+			} else if err := os.Mkdir(blocked, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if code != 1 || !strings.Contains(stderr.String(), wantError) || out.Len() != 0 {
-				t.Fatalf("%v exited %d, stdout %q, stderr %q, want %s error", args, code, &out, &stderr, wantError)
+			var err error
+			if tc.seedVerdict {
+				err = a.reviewNotes(&bytes.Buffer{})
+			} else {
+				err = a.saveVerdict(ledgerRow{Job: "job", Agent: "research", Stimulus: "turns"}, "research", tc.by, verdict{Verdict: tc.answer})
 			}
-			if tc.retiredFails && !strings.Contains(stderr.String(), "retired.json") {
-				t.Fatalf("retirement cache error lost: %q", &stderr)
+			if err == nil || !strings.Contains(err.Error(), tc.blocked) {
+				t.Fatalf("publication error = %v, want %s", err, tc.blocked)
 			}
-			if tc.retiredFails {
+			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != tc.wantVerdicts {
+				t.Fatalf("durable verdicts = %v, want %d", rows, tc.wantVerdicts)
+			}
+			if !tc.seedVerdict && tc.wantVerdicts != 0 {
+				row := hookEvents(t, a.state, "reviewed")[0]
+				if row["verdict"] != tc.answer || row["by"] != tc.by {
+					t.Fatalf("durable verdict = %v", row)
+				}
+				if _, present := row["interval"]; present {
+					t.Fatalf("turns verdict contains an adaptive interval: %v", row)
+				}
+			}
+			if rows := hookEvents(t, a.state, "retired"); len(rows) != tc.wantRetired {
+				t.Fatalf("retirements = %v, want %d", rows, tc.wantRetired)
+			}
+			if tc.blocked == "retired.json" {
 				a.spawn = func(string) (int, error) {
 					t.Fatal("retired sub-mind woke after cache publication failed")
 					return 0, nil
 				}
 				hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("failed-publication"))
-				if err := os.Remove(filepath.Join(a.state, "retired.json")); err != nil {
+			}
+			if tc.blocked == "ledger.jsonl" {
+				if err := os.Chmod(blocked, 0600); err != nil {
 					t.Fatal(err)
 				}
-				hookRun(t, a, []string{"review"}, nil)
-				if got := workerRead(t, filepath.Join(a.state, "retired.json")); strings.TrimSpace(got) != `{"research":true}` {
-					t.Fatalf("repaired failed publication = %q", got)
-				}
+			} else if err := os.Remove(blocked); err != nil {
+				t.Fatal(err)
 			}
-			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != wantSettled {
-				t.Fatalf("durable verdicts = %v, want %d", rows, wantSettled)
-			}
-			if tc.markerFails {
-				rows := hookEvents(t, a.state, "reviewed")
-				if rows[len(rows)-1]["retirement_check"] != true || !strings.Contains(stderr.String(), ".retired-cache-ready") {
-					t.Fatalf("retirement-aware verdict or marker error lost: %v, %q", rows, &stderr)
-				}
-				if rows := hookEvents(t, a.state, "retired"); len(rows) != 0 {
-					t.Fatalf("marker failure appended retirement: %v", rows)
-				}
-				if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 3/20 used\n") {
-					t.Fatalf("pending retirement window = %q", got)
-				}
-				if err := os.Remove(filepath.Join(a.state, ".retired-cache-ready")); err != nil {
-					t.Fatal(err)
-				}
-				hookRun(t, a, []string{"review"}, nil)
-				hookRun(t, a, []string{"review"}, nil)
-				if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 20 {
-					t.Fatalf("repair judged another verdict: %v", rows)
-				}
-				if got := hookRun(t, a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 3/20 used\n") {
-					t.Fatalf("retired current window = %q", got)
-				}
-				wantRetired = 1
+			hookRun(t, a, []string{"review"}, nil)
+			hookRun(t, a, []string{"review"}, nil)
+			if got := strings.TrimSpace(workerRead(t, filepath.Join(a.state, "retired.json"))); got != `{"research":true}` {
+				t.Fatalf("repaired retirement cache = %q", got)
 			}
 			rows := hookEvents(t, a.state, "retired")
-			if len(rows) != wantRetired {
-				t.Fatalf("retirements = %v, want %d", rows, wantRetired)
+			if len(rows) != 1 || rows[0]["agent"] != "research" || rows[0]["selected_by"] != "value" {
+				t.Fatalf("repaired retirement = %v", rows)
 			}
-			if wantRetired == 1 {
-				wantUsed := float64(initialUsed)
-				if tc.answer == "used" {
-					wantUsed = 1
-				}
-				if rows[0]["agent"] != "research" || rows[0]["used"] != wantUsed || rows[0]["settled"] != float64(20) {
-					t.Fatalf("retirement = %v, want research with %g/20 used", rows[0], wantUsed)
-				}
+			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != tc.wantVerdicts {
+				t.Fatalf("repair changed verdicts: %v", rows)
 			}
 		})
 	}
@@ -309,10 +406,10 @@ func TestReviewRecoversRetirementAfterRetiredRowAppendFails(t *testing.T) {
 	h := newHookHarness(t)
 	dir, _ := agentsPath()
 	writeAgentFile(t, dir, "cache.md", tuneOriginal)
-	addVerdicts(t, h.a, "cache", 3, 16)
+	valueCalls(t, h.a, map[string]string{"cache": "retire"})
 	ledger := filepath.Join(h.a.state, "ledger.jsonl")
 	checkinRows(t, ledger, map[string]any{
-		"event": "reviewed", "agent": "cache", "job": "settled", "verdict": "ignored", "retirement_check": true,
+		"event": "reviewed", "agent": "cache", "job": "settled", "verdict": "ignored",
 	})
 	later, err := os.OpenFile(ledger, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
@@ -327,7 +424,7 @@ func TestReviewRecoversRetirementAfterRetiredRowAppendFails(t *testing.T) {
 		t.Fatalf("failed append published retirement: %v", rows)
 	}
 	for range 2 {
-		if err := encodeJSON(later, map[string]any{"event": "reviewed", "agent": "cache", "verdict": "used", "retirement_check": true}); err != nil {
+		if err := encodeJSON(later, map[string]any{"event": "reviewed", "agent": "cache", "verdict": "used"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -338,32 +435,32 @@ func TestReviewRecoversRetirementAfterRetiredRowAppendFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(h.a.state, ".retired-cache-ready"), []byte("true"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := hookRun(t, h.a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 5/22 used\n") {
+	if got := hookRun(t, h.a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretire (4 rules valued)\n") {
 		t.Fatalf("pending retirement status = %q", got)
 	}
-	if got := hookRun(t, h.a, []string{"record", "cache"}, nil); !strings.HasPrefix(got, "cache, retired 5/22 used\n") {
+	if got := hookRun(t, h.a, []string{"record", "cache"}, nil); !strings.HasPrefix(got, "cache, retire (4 rules valued)\n") {
 		t.Fatalf("pending retirement record = %q", got)
 	}
-	if got := hookRun(t, h.a, []string{"stats"}, nil); !strings.Contains(got, "Sub-minds: 0 active, 0 on probation, 1 retired\n") {
+	if got := hookRun(t, h.a, []string{"stats"}, nil); !strings.Contains(got, "Sub-minds: 1 valued, 0 not yet valued, 0 retired\n") {
 		t.Fatalf("pending retirement stats = %q", got)
 	}
-	expectRefusal(t, h.a, "retired", "research", "Investigate cache", "--agent", "cache")
-	expectRefusal(t, h.a, "retired", "tune", "cache")
 	if err := os.Chmod(ledger, 0600); err != nil {
 		t.Fatal(err)
 	}
 	hookRun(t, h.a, []string{"review"}, nil)
 	hookRun(t, h.a, []string{"review"}, nil)
 	rows := hookEvents(t, h.a.state, "retired")
-	if len(rows) != 1 || rows[0]["agent"] != "cache" || rows[0]["used"] != float64(3) || rows[0]["settled"] != float64(20) {
-		t.Fatalf("recovered retirement = %v, want cache 3/20 once", rows)
+	if len(rows) != 1 || rows[0]["agent"] != "cache" || rows[0]["selected_by"] != "value" {
+		t.Fatalf("recovered retirement = %v, want cache selected by value once", rows)
 	}
-	if rows := hookEvents(t, h.a.state, "reviewed"); len(rows) != 22 {
+	if rows := hookEvents(t, h.a.state, "reviewed"); len(rows) != 3 {
 		t.Fatalf("retirement repair changed verdicts: %v", rows)
 	}
-	if got := hookRun(t, h.a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired 5/22 used\n") {
-		t.Fatalf("retired current window = %q", got)
+	if got := hookRun(t, h.a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tretired\n") {
+		t.Fatalf("retired status = %q", got)
 	}
+	expectRefusal(t, h.a, "retired", "research", "Investigate cache", "--agent", "cache")
+	expectRefusal(t, h.a, "retired", "tune", "cache")
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("retired"))
 	if len(h.calls) != 0 {
 		t.Fatalf("recovered retired mind woke: %v", h.calls)
@@ -371,8 +468,8 @@ func TestReviewRecoversRetirementAfterRetiredRowAppendFails(t *testing.T) {
 	hookRun(t, h.a, []string{"revive", "cache"}, nil)
 	hookRun(t, h.a, []string{"review"}, nil)
 	hookRun(t, h.a, []string{"review"}, nil)
-	if got := hookRun(t, h.a, []string{"agents"}, nil); !strings.HasSuffix(got, "\tprobation 0/20\n") {
-		t.Fatalf("revived window inherited retirement eligibility: %q", got)
+	if got := hookRun(t, h.a, []string{"agents"}, nil); !strings.HasSuffix(got, "\texplore (4 rules valued)\n") {
+		t.Fatalf("revived mind inherited retirement eligibility: %q", got)
 	}
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("revived"))
 	if len(h.calls) != 1 || len(hookEvents(t, h.a.state, "retired")) != 1 {
@@ -388,7 +485,7 @@ func TestVerdictRequiresInvalidatingReadableRetirementCache(t *testing.T) {
 		t.Run(fmt.Sprintf("turns=%v", turns), func(t *testing.T) {
 			checkinJudge(t, `{"verdict":"ignored","cause":"off-topic","reason":"not used"}`)
 			a := app{state: t.TempDir()}
-			addVerdicts(t, a, "research", 3, 16)
+			valueCalls(t, a, map[string]string{"research": "explore"})
 			hookRun(t, a, []string{"review"}, nil)
 			at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
 			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -403,7 +500,7 @@ func TestVerdictRequiresInvalidatingReadableRetirementCache(t *testing.T) {
 chmod 0500 "$BLOCK_STATE"`))
 			t.Cleanup(func() { _ = os.Chmod(a.state, 0700) })
 			expectRefusal(t, a, "permission denied", "review")
-			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 19 {
+			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 0 {
 				t.Fatalf("verdict bypassed invalidation: %v", rows)
 			}
 			if got := strings.TrimSpace(workerRead(t, filepath.Join(a.state, ".retired-cache-ready"))); got != "true" {
@@ -421,11 +518,8 @@ func TestRetirementBatchAppendsEveryEventBeforePublishingCache(t *testing.T) {
 	dir, _ := agentsPath()
 	for _, name := range []string{"cache", "other"} {
 		writeAgentFile(t, dir, name+".md", tuneOriginal)
-		addVerdicts(t, h.a, name, 0, 19)
-		checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"), map[string]any{
-			"event": "reviewed", "agent": name, "verdict": "ignored", "retirement_check": true,
-		})
 	}
+	valueCalls(t, h.a, map[string]string{"cache": "retire", "other": "retire"})
 	cache := filepath.Join(h.a.state, "retired.json")
 	if err := os.Mkdir(cache, 0700); err != nil {
 		t.Fatal(err)
@@ -484,7 +578,7 @@ func TestRetiredSubMindDoesNotWakeButStillFollowsUp(t *testing.T) {
 		t.Fatalf("retired sub-mind's pending follow-up did not start: %v", err)
 	}
 	checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
-		map[string]any{"event": "retired", "agent": "cache", "used": 0, "settled": 20})
+		map[string]any{"event": "retired", "agent": "cache", "selected_by": "value"})
 	hookRun(t, h.a, []string{"review"}, nil)
 	if err := os.Remove(cache); err != nil {
 		t.Fatal(err)
@@ -513,7 +607,7 @@ func TestRetirementCacheFaultsBlockWakesUntilReview(t *testing.T) {
 			writeAgentFile(t, dir, "cache.md", tuneOriginal)
 			t.Setenv("SUBCONSCIOUS_EVERY", "25")
 			checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
-				map[string]any{"event": "retired", "agent": "cache", "used": 0, "settled": 20})
+				map[string]any{"event": "retired", "agent": "cache", "selected_by": "value"})
 			hookRun(t, h.a, []string{"review"}, nil)
 			if tc.revived {
 				hookRun(t, h.a, []string{"revive", "cache"}, nil)
@@ -627,7 +721,7 @@ func TestReviveRepairsCacheBeforeChangingRetirement(t *testing.T) {
 	writeAgentFile(t, dir, "cache.md", tuneOriginal)
 	a := app{state: t.TempDir()}
 	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
-		map[string]any{"event": "retired", "agent": "cache", "used": 3, "settled": 20})
+		map[string]any{"event": "retired", "agent": "cache", "selected_by": "value"})
 	cache := filepath.Join(a.state, "retired.json")
 	if err := os.Mkdir(cache, 0700); err != nil {
 		t.Fatal(err)
@@ -666,11 +760,10 @@ func TestReviveReconcilesEveryPendingRetirement(t *testing.T) {
 			for _, name := range []string{"cache", "other", "legacy"} {
 				writeAgentFile(t, dir, name+".md", tuneOriginal)
 			}
-			addVerdicts(t, h.a, "cache", 3, 16)
-			addVerdicts(t, h.a, "legacy", 0, 20)
+			valueCalls(t, h.a, map[string]string{"cache": "retire"})
 			checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"),
-				map[string]any{"event": "reviewed", "agent": "cache", "verdict": "ignored", "retirement_check": true},
-				map[string]any{"event": "retired", "agent": "other", "used": 0, "settled": 20})
+				map[string]any{"event": "reviewed", "agent": "cache", "verdict": "ignored"},
+				map[string]any{"event": "retired", "agent": "other", "selected_by": "value"})
 			marker := filepath.Join(h.a.state, ".retired-cache-ready")
 			if err := os.Mkdir(marker, 0700); err != nil {
 				t.Fatal(err)
@@ -690,14 +783,14 @@ func TestReviveReconcilesEveryPendingRetirement(t *testing.T) {
 			}
 			if tc.target == "legacy" {
 				expectRefusal(t, h.a, "not retired", "revive", tc.target)
-			} else if got := hookRun(t, h.a, []string{"revive", tc.target}, nil); got != tc.target+", probation 0/20\n" {
+			} else if got := hookRun(t, h.a, []string{"revive", tc.target}, nil); got != tc.target+", not yet valued\n" {
 				t.Fatalf("revive output = %q", got)
 			}
 			hookRun(t, h.a, []string{"review"}, nil)
 			hookRun(t, h.a, []string{"review"}, nil)
 			expectRefusal(t, h.a, "not retired", "revive", tc.target)
 			rows := hookEvents(t, h.a.state, "retired")
-			if len(rows) != 2 || rows[1]["agent"] != "cache" || rows[1]["used"] != float64(3) || rows[1]["settled"] != float64(20) {
+			if len(rows) != 2 || rows[1]["agent"] != "cache" || rows[1]["selected_by"] != "value" {
 				t.Fatalf("reconciled retirements = %v", rows)
 			}
 			if got := strings.TrimSpace(workerRead(t, filepath.Join(h.a.state, "retired.json"))); got != tc.cache {
@@ -729,26 +822,37 @@ func TestReviveAndStatusCommands(t *testing.T) {
 	}
 	a := app{state: t.TempDir()}
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", "/usr/bin/false")
-	addVerdicts(t, a, "aa", 3, 17)
-	addVerdicts(t, a, "cc", 4, 16)
+	valueCalls(t, a, map[string]string{"aa": "explore", "cc": "keep"})
+	var report valueReport
+	if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range report.Rules {
+		if rule.Agent == "cc" && rule.Stimulus == "word:cache" {
+			rule.Call = "retire"
+		}
+	}
+	if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), report); err != nil {
+		t.Fatal(err)
+	}
 	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
-		map[string]any{"event": "retired", "agent": "aa", "used": 3, "settled": 20},
-		map[string]any{"event": "retired", "agent": "research", "used": 0, "settled": 20})
+		map[string]any{"event": "retired", "agent": "aa", "selected_by": "value"},
+		map[string]any{"event": "retired", "agent": "research", "selected_by": "value"})
 	cache := filepath.Join(a.state, "retired.json")
 	if err := os.WriteFile(cache, []byte(`{"aa":true,"research":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("bb\t%s/bb.md\tprobation 0/20\ncc\t%s/cc.md\tpersists 4/20 used\naa\t%s/aa.md\tretired 3/20 used\n", dir, dir, dir)
+	want := fmt.Sprintf("bb\t%s/bb.md\tnot yet valued\ncc\t%s/cc.md\tkeep (4 rules valued)\naa\t%s/aa.md\tretired\n", dir, dir, dir)
 	if got := hookRun(t, a, []string{"agents"}, nil); got != want {
 		t.Fatalf("agents = %q, want %q", got, want)
 	}
-	if got := hookRun(t, a, []string{"record"}, nil); !strings.Contains(got, ", retired 3/20 used\n") || strings.Contains(got, "research:") {
+	if got := hookRun(t, a, []string{"record"}, nil); !strings.Contains(got, ", retired\n") || strings.Contains(got, "research:") {
 		t.Fatalf("record = %q", got)
 	}
-	if got := hookRun(t, a, []string{"record", "aa"}, nil); !strings.HasPrefix(got, "aa, retired 3/20 used\n") {
+	if got := hookRun(t, a, []string{"record", "aa"}, nil); !strings.HasPrefix(got, "aa, retired\n") {
 		t.Fatalf("record aa = %q", got)
 	}
-	if got := hookRun(t, a, []string{"stats"}, nil); !strings.Contains(got, "Sub-minds: 1 active, 1 on probation, 1 retired\n") {
+	if got := hookRun(t, a, []string{"stats"}, nil); !strings.Contains(got, "Sub-minds: 1 valued, 1 not yet valued, 1 retired\n") {
 		t.Fatalf("stats = %q", got)
 	}
 	expectRefusal(t, a, "retired", "research", "Investigate the cache.", "--agent", "aa")
@@ -756,7 +860,7 @@ func TestReviveAndStatusCommands(t *testing.T) {
 	expectRefusal(t, a, "not retired", "revive", "bb")
 	expectRefusal(t, a, "unknown sub-mind", "revive", "research")
 	expectRefusal(t, a, "unknown sub-mind", "revive", "missing")
-	if got := hookRun(t, a, []string{"revive", "aa"}, nil); got != "aa, probation 0/20\n" {
+	if got := hookRun(t, a, []string{"revive", "aa"}, nil); got != "aa, not yet valued\n" {
 		t.Fatalf("revive aa = %q", got)
 	}
 	expectRefusal(t, a, "not retired", "revive", "aa")
@@ -766,7 +870,7 @@ func TestReviveAndStatusCommands(t *testing.T) {
 	if got := workerRead(t, cache); strings.TrimSpace(got) != `{"research":true}` {
 		t.Fatalf("revived cache = %q", got)
 	}
-	if got := hookRun(t, a, []string{"record", "aa"}, nil); !strings.HasPrefix(got, "aa, probation 0/20\n") {
+	if got := hookRun(t, a, []string{"record", "aa"}, nil); !strings.HasPrefix(got, "aa, not yet valued\n") {
 		t.Fatalf("revived record = %q", got)
 	}
 }
@@ -778,9 +882,9 @@ func TestRetiredFilesDoNotTakeAnActiveSlot(t *testing.T) {
 		writeAgentFile(t, dir, fmt.Sprintf("mind-%d.md", i), "Read the project history.")
 	}
 	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
-		map[string]any{"event": "retired", "agent": "mind-0", "used": 0, "settled": 20})
+		map[string]any{"event": "retired", "agent": "mind-0", "selected_by": "value"})
 	got := hookRun(t, a, []string{"agents"}, nil)
-	if strings.Count(got, "\tprobation 0/20\n") != 8 || !strings.Contains(got, "mind-8\t") ||
+	if strings.Count(got, "\tnot yet valued\n") != 8 || !strings.Contains(got, "mind-8\t") ||
 		strings.Contains(got, "mind-9\t") || !strings.Contains(got, "\nmind-0\t") {
 		t.Fatalf("agents with eight active files = %q", got)
 	}

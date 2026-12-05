@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -195,28 +196,11 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			return nil
 		}
 	}
-	matchedText, matched := "", false
 	match := sync.OnceValue(func() string {
-		matched = true
 		if tool {
-			matchedText = toolText(event)
-		} else {
-			matchedText = strings.ToLower(prompt)
+			return toolText(event)
 		}
-		return matchedText
-	})
-	shadowText := sync.OnceValue(func() string {
-		if matched {
-			return cut(matchedText, shadowTextLimit)
-		}
-		if tool {
-			// Extra shadow matching never parses an unbounded tool payload.
-			if len(event.ToolName)+len(event.ToolInput)+len(event.ToolResponse) > shadowTextLimit {
-				return ""
-			}
-			return match()
-		}
-		return strings.ToLower(cut(prompt, shadowTextLimit))
+		return strings.ToLower(prompt)
 	})
 	retired, err := a.readRetired()
 	if err != nil {
@@ -227,14 +211,6 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		return nil
 	}
 	every := defaultInterval()
-	var learned intervals
-	var pendingInterval *intervalUpdate
-	if tool && enabled {
-		learned, pendingInterval, err = a.readIntervalFiles()
-		if pendingInterval != nil {
-			a.scheduleNoteRecovery()
-		}
-	}
 	if event.Cwd != nil && *event.Cwd != "" {
 		if cwd, err := filepath.Abs(*event.Cwd); err == nil {
 			event.Cwd = &cwd
@@ -249,16 +225,27 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		return err
 	}
 	group := runPrefix() + hex.EncodeToString(groupBytes[:])
+	type stimulus struct {
+		wake  string
+		steps int
+	}
+	stimuli := map[string]stimulus{}
+	wordMatches := map[string][]string{}
+	if tool {
+		for _, mind := range agents {
+			if mind.Rival != "" {
+				turns := max(state.Turns[mind.Name], state.Turns[mind.Rival])
+				state.Turns[mind.Name], state.Turns[mind.Rival] = turns, turns
+			}
+		}
+	}
 	for _, mind := range agents {
-		wake, word, steps := "", "", 0
+		wake, steps := "", 0
 		if tool {
 			turns := min(state.Turns[mind.Name], math.MaxInt-1) + 1
 			state.Turns[mind.Name] = turns
-			if enabled && err == nil && (pendingInterval == nil || pendingInterval.Agent != mind.Name) {
-				interval := learned.current(mind.Name, every)
-				if turns >= interval {
-					wake, steps = "turns", interval
-				}
+			if enabled && turns >= every {
+				wake, steps = "turns", every
 			}
 		} else if long {
 			wake = "prompt"
@@ -266,38 +253,81 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if enabled && wake == "" {
 			for _, term := range mind.Words {
 				if !state.Words[mind.Name+"/"+term] && containsWord(match(), term) {
-					word = term
-					break
+					wordMatches[mind.Name] = append(wordMatches[mind.Name], term)
 				}
 			}
-			if word != "" {
+			if len(wordMatches[mind.Name]) > 0 {
 				wake = "word"
 			}
 		}
-		var observation *policyObservation
-		if accountingShadowEnabled() && mind.Name == "accounting-practice" {
-			observation = accountingOpportunity(mind, state, shadowText(), tool, wake)
-		}
 		if !enabled || wake == "" {
-			capacity := "ready"
-			if !enabled {
-				capacity = "disabled"
-			} else if observation != nil {
-				capacity = a.shadowCapacity(session, mind.Name, limit, liveSnapshot)
+			continue
+		}
+		stimuli[mind.Name] = stimulus{wake, steps}
+	}
+	for _, mind := range agents {
+		candidate, eligible := stimuli[mind.Name]
+		if !eligible {
+			continue
+		}
+		rival, shared := stimuli[mind.Rival]
+		word := ""
+		if candidate.wake == "word" {
+			var common []string
+			for _, term := range wordMatches[mind.Name] {
+				if slices.Contains(wordMatches[mind.Rival], term) {
+					common = append(common, term)
+				}
 			}
-			a.recordPolicyObservation(session, state, observation, capacity)
+			shared = false
+			if len(common) > 0 {
+				slices.Sort(common)
+				owner := mind.Name
+				if !takesTurn(owner, mind.Rival, group) {
+					owner = mind.Rival
+				}
+				if liveSnapshot == nil {
+					liveSnapshot = live()
+				}
+				for _, term := range common {
+					if (!liveSnapshot[agentLock(session, owner)] || state.Words[owner+"/"+term]) && a.wakes(owner, ruleStimulus("word", term), group) {
+						word, shared = term, true
+						break
+					}
+				}
+			}
+			if !shared {
+				for _, term := range wordMatches[mind.Name] {
+					if !slices.Contains(wordMatches[mind.Rival], term) && a.wakes(mind.Name, ruleStimulus("word", term), group) {
+						word = term
+						break
+					}
+				}
+			}
+			if word == "" {
+				continue
+			}
+		} else {
+			shared = shared && rival == candidate
+		}
+		wake, steps := candidate.wake, candidate.steps
+		if shared && !takesTurn(mind.Name, mind.Rival, group) {
 			continue
 		}
 		if liveSnapshot == nil {
 			liveSnapshot = live()
 		}
-		if len(liveSnapshot) >= limit {
-			a.recordPolicyObservation(session, state, observation, "busy")
+		name := agentLock(session, mind.Name)
+		if len(liveSnapshot) >= limit || liveSnapshot[name] {
 			continue
 		}
-		name := agentLock(session, mind.Name)
-		if liveSnapshot[name] {
-			a.recordPolicyObservation(session, state, observation, "busy")
+		if wake != "word" && !a.wakes(mind.Name, wake, group) {
+			if wake == "turns" {
+				state.Turns[mind.Name] = 0
+				if shared {
+					state.Turns[mind.Rival] = 0
+				}
+			}
 			continue
 		}
 		request := prompt
@@ -307,19 +337,18 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		version := mind.version()
 		j := job{Version: &version, Group: group, Session: session, Agent: mind.Name, Instructions: mind.Instructions, When: mind.When,
 			Stimulus: wake, Word: word, Steps: steps, Prompt: request, Cwd: event.Cwd, TranscriptPath: event.TranscriptPath}
-		if started, id, _ := a.startAgent(j); started {
-			if observation != nil {
-				observation.Job = id
-			}
+		if started, _, _ := a.startAgent(j); started {
 			liveSnapshot[name] = true
-			// Any started research resets this sub-mind's counter; nothing else does.
 			state.Turns[mind.Name] = 0
+			if mind.Rival != "" {
+				state.Turns[mind.Rival] = 0
+			}
 			if word != "" {
 				state.Words[mind.Name+"/"+word] = true
+				if shared {
+					state.Words[mind.Rival+"/"+word] = true
+				}
 			}
-			a.recordPolicyObservation(session, state, observation, "ready")
-		} else {
-			a.recordPolicyObservation(session, state, observation, "launch_failed")
 		}
 	}
 	return nil
@@ -498,11 +527,26 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 		if len(kept) == 0 {
 			continue
 		}
-		message := formatNotes(kept, delivered)
+		// A few finished notes are held back at random, so that what follows a
+		// note can be compared with what follows none.
+		var shown []noteRecord
 		var rows []map[string]any
 		for _, note := range kept {
-			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered}
-			if len(kept) > 1 || kept[0].bound {
+			p, held := a.withhold(note)
+			if held {
+				rows = append(rows, map[string]any{"event": "withheld", "job": note.Job, "agent": agentName(note.Agent), "withhold_p": p, "at": delivered})
+			} else {
+				shown = append(shown, note)
+			}
+		}
+		message := ""
+		if len(shown) > 0 {
+			message = formatNotes(shown, delivered)
+		}
+		for _, note := range shown {
+			p := a.withholdRate(note)
+			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered, "withhold_p": p}
+			if len(shown) > 1 || shown[0].bound {
 				row["message"] = message
 			}
 			rows = append(rows, row)
@@ -513,7 +557,9 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 			}
 			continue
 		}
-		texts = append(texts, message)
+		if message != "" {
+			texts = append(texts, message)
+		}
 		for _, note := range kept {
 			if turns := followupTurns(); turns > 0 && pending != nil {
 				*pending = append(*pending, followup{Job: note.Job, Agent: agentName(note.Agent), Delivered: delivered, TurnsLeft: turns})
@@ -530,9 +576,6 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 func (a app) expireNote(note noteRecord) error {
 	name := agentName(note.Agent)
 	row := map[string]any{"event": "expired", "job": note.Job, "agent": name}
-	if note.Stimulus == "turns" && note.Job != "" {
-		return a.ledgerInterval(row, name, note.Job, true)
-	}
 	return a.ledger(row)
 }
 
@@ -562,16 +605,13 @@ func (a app) recoverNotes() error {
 	bound := map[string]bool{}
 	for _, row := range rows {
 		switch row.Event {
-		case "delivered", "expired", "merged":
+		case "delivered", "withheld", "expired", "merged":
 			terminal[row.Job] = true
 		case "bound", "bind-failed":
 			bound[row.Group] = true
 		}
 	}
 	if err := a.recoverBindings(terminal, bound); err != nil {
-		return err
-	}
-	if _, err := a.readIntervals(func() ([]ledgerRow, error) { return rows, nil }); err != nil {
 		return err
 	}
 	a.pruneNotes(terminal)
@@ -692,3 +732,7 @@ func (a app) pruneNotes(terminal map[string]bool) {
 		a.scheduleNoteRecovery()
 	}
 }
+
+// defaultInterval is how many tool steps pass between periodic wakes. It is
+// fixed: how often a periodic rule actually runs is its learned wake share.
+func defaultInterval() int { return min(1000, max(25, envInt("SUBCONSCIOUS_EVERY", 50))) }

@@ -109,23 +109,37 @@ func TestTuneDryRunAndApply(t *testing.T) {
 				if info.Mode().Perm() != 0o640 {
 					t.Fatalf("permissions = %v", info.Mode())
 				}
-			} else if len(files) != 0 || !strings.HasPrefix(workerRead(t, filepath.Join(a.state, "ledger.jsonl")), before) ||
-				len(hookEvents(t, a.state, "tuned")) != 0 || len(hookEvents(t, a.state, "utility_attempt_finished")) != 1 {
-				t.Fatal("dry run should append spend only")
+			} else {
+				ledger := workerRead(t, filepath.Join(a.state, "ledger.jsonl"))
+				if len(files) != 0 || !strings.HasPrefix(ledger, before) {
+					t.Fatal("dry run changed backup files or existing ledger rows")
+				}
+				rows := strings.Split(strings.TrimSpace(strings.TrimPrefix(ledger, before)), "\n")
+				wantEvents := []string{"utility_attempt_started", "utility_attempt_finished"}
+				if len(rows) != len(wantEvents) {
+					t.Fatalf("dry-run ledger rows = %v", rows)
+				}
+				for i, line := range rows {
+					var row map[string]any
+					if err := json.Unmarshal([]byte(line), &row); err != nil {
+						t.Fatal(err)
+					}
+					if row["event"] != wantEvents[i] {
+						t.Fatalf("unexpected dry-run event %v", row)
+					}
+				}
 			}
 		})
 	}
 }
 
-func TestTuneIncludesLearnedInterval(t *testing.T) {
+func TestTuneIncludesCurrentStatusAndInterval(t *testing.T) {
 	a, path := tuneFixture(t, 10)
 	t.Setenv("SUBCONSCIOUS_EVERY", "50")
-	if err := writeJSON(filepath.Join(a.state, "intervals.json"), map[string]int{"cache": 98}); err != nil {
-		t.Fatal(err)
-	}
+	valueCalls(t, a, map[string]string{"cache": "keep"})
 	a.tuneCommand = func(_, prompt string) ([]byte, error) {
-		if !strings.Contains(prompt, "cache, probation 10/20\ninterval 98 steps (starting 50)") {
-			t.Errorf("analysis lacks status or intervals")
+		if !strings.Contains(prompt, "cache, keep (4 rules valued)\ninterval 50 steps") {
+			t.Errorf("analysis lacks value status or configured interval")
 		}
 		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
 	}
@@ -168,6 +182,48 @@ func TestTuneModelFallback(t *testing.T) {
 				t.Fatalf("calls %v, err %v", calls, err)
 			}
 		})
+	}
+}
+
+func TestTuneFallsBackWhileDisabled(t *testing.T) {
+	for _, source := range []string{"off marker", "environment"} {
+		for _, timing := range []string{"at entry", "after first writer"} {
+			t.Run(source+"/"+timing, func(t *testing.T) {
+				t.Setenv("SUBCONSCIOUS", "")
+				a, path := tuneFixture(t, 10)
+				disable := func() {
+					if source == "environment" {
+						t.Setenv("SUBCONSCIOUS", "off")
+					} else {
+						hookRun(t, a, []string{"off"}, nil)
+					}
+				}
+				if timing == "at entry" {
+					disable()
+				}
+				var models []string
+				a.tuneCommand = func(model, _ string) ([]byte, error) {
+					models = append(models, model)
+					if len(models) == 1 {
+						if timing == "after first writer" {
+							disable()
+						}
+						return nil, errors.New("first writer failed")
+					}
+					return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
+				}
+				hookRun(t, a, []string{"tune", "cache", "--apply"}, nil)
+				if !reflect.DeepEqual(models, []string{"claude-fable-5-2", "claude-opus-5-5"}) {
+					t.Fatalf("writers = %v", models)
+				}
+				if got := workerRead(t, path); got != tuneRevised {
+					t.Fatalf("tuned file = %q", got)
+				}
+				if rows := hookEvents(t, a.state, "tuned"); len(rows) != 1 || rows[0]["model"] != "claude-opus-5-5" {
+					t.Fatalf("tuned events = %v", rows)
+				}
+			})
+		}
 	}
 }
 
@@ -318,10 +374,8 @@ func TestTuneApplyRechecksResolvedAgentsDirectory(t *testing.T) {
 func TestTuneApplyRefusesPendingRetirementDuringGeneration(t *testing.T) {
 	a, path := tuneFixture(t, 10)
 	a.tuneCommand = func(string, string) ([]byte, error) {
-		addVerdicts(t, a, "cache", 0, 29)
-		checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{
-			"event": "reviewed", "agent": "cache", "verdict": "ignored", "retirement_check": true,
-		})
+		valueCalls(t, a, map[string]string{"cache": "retire"})
+		hookRun(t, a, []string{"review"}, nil)
 		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
 	}
 	var out, stderr bytes.Buffer
@@ -421,51 +475,6 @@ func TestTuneAcceptsNoSuggestedChanges(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "@@") || !strings.Contains(out.String(), "Changes:") || workerRead(t, path) != tuneOriginal {
 		t.Fatalf("unchanged proposal returned %q", &out)
-	}
-}
-
-func TestTuneDryRunPreservesPendingIntervalFiles(t *testing.T) {
-	a, path := tuneFixture(t, 10)
-	update := intervalUpdate{Job: "0", Agent: "cache", Interval: 75}
-	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{"event": "finished", "job": "0", "agent": "cache", "interval": 75})
-	if err := writeJSON(filepath.Join(a.state, pendingIntervalsFile), update); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeJSON(filepath.Join(a.state, intervalsFile), intervals{"cache": 50}); err != nil {
-		t.Fatal(err)
-	}
-	pending := workerRead(t, filepath.Join(a.state, pendingIntervalsFile))
-	before := workerRead(t, filepath.Join(a.state, "ledger.jsonl"))
-	a.tuneCommand = func(_, prompt string) ([]byte, error) {
-		if !strings.Contains(prompt, "interval 75 steps") {
-			t.Errorf("pending interval missing from tune evidence")
-		}
-		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
-	}
-	var out, stderr bytes.Buffer
-	if code := a.run([]string{"tune", "cache"}, nil, &out, &stderr); code != 0 {
-		t.Fatalf("exit %d: %s", code, &stderr)
-	}
-	if workerRead(t, path) != tuneOriginal || workerRead(t, filepath.Join(a.state, pendingIntervalsFile)) != pending ||
-		workerRead(t, filepath.Join(a.state, intervalsFile)) != "{\"cache\":50}\n" {
-		t.Fatal("dry run changed interval or agent files")
-	}
-	var rows []map[string]any
-	for line := range strings.SplitSeq(strings.TrimPrefix(workerRead(t, filepath.Join(a.state, "ledger.jsonl")), before), "\n") {
-		if line == "" {
-			continue
-		}
-		var row map[string]any
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			t.Fatal(err)
-		}
-		rows = append(rows, row)
-		if row["event"] != "utility_attempt_started" && row["event"] != "utility_attempt_finished" {
-			t.Fatalf("unexpected dry-run event %v", row)
-		}
-	}
-	if len(rows) != 2 {
-		t.Fatalf("dry-run ledger rows = %v", rows)
 	}
 }
 

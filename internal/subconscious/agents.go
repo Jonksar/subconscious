@@ -21,6 +21,7 @@ type agent struct {
 	Source       string
 	Words        []string
 	When         string
+	Rival        string // a variant and its parent split their stimuli
 }
 
 func builtinAgents() []agent {
@@ -205,7 +206,7 @@ func (a app) showAgents(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	statuses := mindStatuses(rows)
+	statuses := a.mindStatuses(rows)
 	minds, err := a.loadMinds(retiredAgents(statuses), true)
 	if err != nil {
 		return err
@@ -234,7 +235,7 @@ func initAgents(out io.Writer) error {
 			errs = append(errs, err)
 			continue
 		}
-		_, writeErr := fmt.Fprintf(file, "---\nwords: %s\nwhen: %s\n---\n%s", strings.Join(agent.Words, ", "), agent.When, agent.Instructions)
+		_, writeErr := file.WriteString(agentMarkdown(agent))
 		if err := errors.Join(writeErr, file.Close()); err != nil {
 			errs = append(errs, err)
 			continue

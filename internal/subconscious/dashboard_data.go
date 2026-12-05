@@ -6,7 +6,7 @@ import (
 	"maps"
 	"math"
 	"os"
-	"path/filepath"
+
 	"slices"
 	"time"
 )
@@ -28,11 +28,12 @@ type dashboardPayload struct {
 	Minds            []dashboardMind  `json:"minds"`
 	Causes           []dashboardCause `json:"causes"`
 	Utility          dashboardUtility `json:"utility"`
-	Shadow           dashboardShadow  `json:"shadow"`
-	LedgerRows       int              `json:"ledger_rows"`
-	UnreadableLines  int              `json:"unreadable_lines"`
-	LatestEvent      *time.Time       `json:"latest_event"`
-	StateDir         string           `json:"state_dir"`
+	Value            dashboardValue   `json:"value"`
+
+	LedgerRows      int        `json:"ledger_rows"`
+	UnreadableLines int        `json:"unreadable_lines"`
+	LatestEvent     *time.Time `json:"latest_event"`
+	StateDir        string     `json:"state_dir"`
 }
 
 // dashboardTokens counts model tokens for runs that reported usage. It is the
@@ -120,17 +121,6 @@ type dashboardCause struct {
 	Count int    `json:"count"`
 }
 
-type dashboardShadow struct {
-	Observations int     `json:"observations"`
-	Skip         int     `json:"skip"`
-	Run          int     `json:"run"`
-	Bytes        int64   `json:"bytes"`
-	Limit        int     `json:"limit"`
-	Percent      float64 `json:"percent"`
-	NearCapacity bool    `json:"near_capacity"`
-	Error        string  `json:"error"`
-}
-
 func dashboardTime(at float64) time.Time {
 	seconds := int64(at)
 	return time.Unix(seconds, int64(math.Round((at-float64(seconds))*1e9)))
@@ -154,14 +144,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	if err != nil {
 		return dashboardPayload{}, err
 	}
-	values, pending, err := a.readIntervalFiles()
-	if err != nil {
-		return dashboardPayload{}, err
-	}
-	if pending != nil && pending.recorded(rows) {
-		values[pending.Agent] = pending.Interval
-	}
-	statuses := mindStatuses(rows)
+	statuses := a.mindStatuses(rows)
 	configured, err := a.loadMinds(retiredAgents(statuses), false)
 	if err != nil {
 		return dashboardPayload{}, err
@@ -171,13 +154,17 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 		active[mind.Name] = true
 	}
 
+	priceCard, _, priceError := priceCardPath()
 	data := dashboardPayload{
 		Basis: basis, Days: days, Mind: filter.Mind, Project: filter.Project, Trend: make([]dashboardDay, days), Minds: []dashboardMind{},
 		LedgerRows: len(rows), UnreadableLines: unreadable, StateDir: a.state,
-		PriceCard: os.Getenv("SUBCONSCIOUS_PRICE_CARD"),
+		PriceCard: priceCard,
 	}
-	if _, err := readPrices(); err != nil {
-		data.PriceError = err.Error()
+	if priceError == nil {
+		_, priceError = readPrices()
+	}
+	if priceError != nil {
+		data.PriceError = priceError.Error()
 	}
 	dayIndex := make(map[string]*dashboardDay, days)
 	now = now.Local()
@@ -332,10 +319,9 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	for _, cause := range []string{"late", "off-topic", "already-known", "no-action", "unseen"} {
 		data.Causes = append(data.Causes, dashboardCause{cause, causes[cause]})
 	}
-	starting := defaultInterval()
 	for name, mind := range minds {
 		status := statuses[name]
-		mind.Interval = values.current(name, starting)
+		mind.Interval = defaultInterval()
 		switch {
 		case name == "inventor":
 			mind.Status = "protected"
@@ -368,7 +354,8 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	data.Spend.perUsed(data.Used)
 	data.Utility = dashboardEvidence(rows, filter, dayIndex, jobIndex)
 	analytics.finish(&data)
-	data.Shadow = a.dashboardShadow()
+
+	data.Value = a.dashboardValue()
 	return data, nil
 }
 
@@ -438,29 +425,4 @@ func dashboardAttempts(rows []ledgerRow) []*ledgerRow {
 		}
 	}
 	return attempts
-}
-
-func (a app) dashboardShadow() dashboardShadow {
-	s := dashboardShadow{Limit: shadowLogLimit}
-	info, err := os.Stat(filepath.Join(a.state, shadowLogFile))
-	if err == nil {
-		s.Bytes = info.Size()
-		s.Percent = 100 * float64(s.Bytes) / float64(s.Limit)
-		s.NearCapacity = s.Percent >= 80
-	}
-	observations, err := a.readPolicyObservations()
-	if err != nil {
-		s.Error = err.Error()
-		return s
-	}
-	s.Observations = len(observations)
-	for _, observation := range observations {
-		switch observation.Proposed {
-		case actionRun:
-			s.Run++
-		case actionSkip:
-			s.Skip++
-		}
-	}
-	return s
 }

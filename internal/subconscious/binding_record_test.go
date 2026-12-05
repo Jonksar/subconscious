@@ -25,7 +25,7 @@ func TestBindingRecordStatsAndPersistence(t *testing.T) {
 		map[string]any{"at": recent - 8*86400, "event": "bind-failed", "group": "old-failed"},
 	)
 	record := hookRun(t, a, []string{"record", "history"}, nil)
-	if !strings.HasPrefix(record, "history, probation 0/20\n") || !strings.Contains(record, "notes 1, delivered 0, merged 1, used 0") {
+	if !strings.HasPrefix(record, "history, not yet valued\n") || !strings.Contains(record, "notes 1, delivered 0, merged 1, used 0") {
 		t.Fatalf("record = %q", record)
 	}
 	stats := hookRun(t, a, []string{"stats"}, nil)
@@ -34,28 +34,13 @@ func TestBindingRecordStatsAndPersistence(t *testing.T) {
 	}
 }
 
-func TestMergedVerdictDoesNotTriggerRetirement(t *testing.T) {
-	rows := make([]ledgerRow, probationVerdicts)
-	for i := range rows {
-		rows[i] = ledgerRow{Event: "reviewed", Agent: "history", Verdict: "ignored"}
-	}
-	rows = append(rows, ledgerRow{Event: "merged", Job: "folded"}, ledgerRow{
-		Event: "reviewed", Job: "folded", Agent: "history", Verdict: "ignored", RetireCheck: true,
-	})
-	if status := mindStatuses(rows)["history"]; status.isRetired() || status.settled != probationVerdicts {
-		t.Fatalf("merged review changed mind status: %+v", status)
-	}
-}
-
-// The hook leaves a stale note for the recovery worker, which owns expiry and
-// interval widening (TestExpiredTurnsNoteWidensInterval).
+// The hook leaves a stale note for the recovery worker, which owns expiry.
 func TestHookLeavesExpiredTurnsNoteForRecoveryWithoutReadingLedger(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read the write-only ledger")
 	}
 	h := newHookHarness(t)
 	t.Setenv("SUBCONSCIOUS", "off")
-	t.Setenv("SUBCONSCIOUS_EVERY", "50")
 	ledger := filepath.Join(h.a.state, "ledger.jsonl")
 	if err := os.WriteFile(ledger, nil, 0200); err != nil {
 		t.Fatal(err)

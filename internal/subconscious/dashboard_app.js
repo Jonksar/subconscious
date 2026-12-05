@@ -127,6 +127,69 @@
     }
     for (const row of existing.values()) row.remove();
   }
+  // The learning loop: utility per wake across value reports, then each rule's standing.
+  function renderValue() {
+    const value = data.value || {},
+      latest = value.latest,
+      history = (value.history || []).filter((p) => p.utility_usd_per_wake != null),
+      chart = $("value-trend"),
+      rows = $("value-rows");
+    chart.replaceChildren();
+    rows.replaceChildren();
+    if (!latest) return write("value-summary", "No value report yet. It appears after the first research or follow-up completes, or run: subconscious value");
+    const g = latest.note_value_usd,
+      per1000 = (v) => signedMoney(v * 1000),
+      now = latest.utility_usd_per_wake,
+      first = history.length ? history[0].utility_usd_per_wake : null,
+      rules = latest.rules || [],
+      valued = rules.filter((r) => r.utility_usd_per_wake != null).length;
+    write(
+      "value-summary",
+      (now == null
+        ? "Utility is unknown"
+        : "Utility " + per1000(now) + " per 1,000 wakes among valued rules" +
+          (history.length > 1 ? ", " + (now >= first ? "up" : "down") + " from " + per1000(first) + " at the first of " + history.length + " reports" : "")) +
+        ". " + valued + " of " + rules.length + " rules valued" + (valued < rules.length ? ", incomplete coverage" : "") +
+        ((latest.unknown || []).length ? ". Unknown: " + latest.unknown.join("; ") : "") +
+        ". A note is worth " + (g.mean == null ? "unknown" : signedMoney(g.mean) + " (" + signedMoney(g.lo) + " to " + signedMoney(g.hi) + ")") +
+        ", " + (latest.note_value_basis || "").split(":")[0] + ".",
+    );
+    if (history.length > 1) {
+      const values = history.map((p) => p.utility_usd_per_wake),
+        low = Math.min(0, ...values),
+        high = Math.max(0, ...values),
+        x = (i) => 8 + (i * 704) / (history.length - 1),
+        y = (v) => 118 - ((v - low) / (high - low || 1)) * 104;
+      chart.append(
+        svgNode("line", { x1: 8, x2: 712, y1: y(0), y2: y(0), stroke: "var(--grid)" }),
+        svgNode("polyline", { points: values.map((v, i) => x(i) + "," + y(v)).join(" "), fill: "none", stroke: now >= 0 ? "var(--gain)" : "var(--loss)", "stroke-width": 2 }),
+      );
+      values.forEach((v, i) => {
+        const dot = svgNode("circle", { cx: x(i), cy: y(v), r: 3, fill: v >= 0 ? "var(--gain)" : "var(--loss)" });
+        const point = history[i];
+        dot.append(svgNode("title", {}, new Date(point.at).toLocaleString() + ": " + per1000(v) + " per 1,000 wakes among valued rules. " +
+          (point.total_rules == null ? "Rule coverage unavailable" : point.valued_rules + " of " + point.total_rules + " rules valued" +
+            (point.valued_rules < point.total_rules ? ", incomplete coverage" : "")) +
+          ((point.unknown || []).length ? ". Unknown: " + point.unknown.join("; ") : "")));
+        chart.append(dot);
+      });
+    }
+    for (const r of latest.rules || []) {
+      const row = node("tr"),
+        u = r.utility_usd_per_wake;
+      [
+        r.sub_mind + " · " + (r.stimulus || "legacy"),
+        number(r.wakes),
+        number(r.notes),
+        r.break_even_usd_per_used_note == null ? "Unpriced" : money(r.break_even_usd_per_used_note),
+        u == null ? "Unknown" : per1000(u[1]) + " (" + per1000(u[0]) + " to " + per1000(u[2]) + ")",
+        r.call,
+        percent(r.wake_share * 100),
+        percent(r.need_for_learning * 100),
+      ].forEach((text) => row.append(node("td", text)));
+      rows.append(row);
+    }
+  }
   function renderMinds() {
     if (!data) return;
     write("mind-scope", "Active, retired, then ledger only" + (inDollars() ? "" : " · Metered runs only"));
@@ -278,12 +341,13 @@
           ". " +
           (data.price_card
             ? "Price card: " + data.price_card + "."
-            : "Costs are shown in tokens. Set SUBCONSCIOUS_PRICE_CARD to price future calls."),
+            : "Costs are shown in tokens. SUBCONSCIOUS_PRICE_CARD is empty, so pricing is disabled. Unset it to use the default card."),
       );
     if (data.price_error) warnings.push("Price card: " + data.price_error);
     $("price-warning").hidden = !warnings.length;
     write("price-warning", warnings.join(" "));
     renderAnalytics();
+    renderValue();
     renderMinds();
     renderSparks();
     updateOptions("mind", data.mind_options || []);
@@ -330,29 +394,7 @@
         " net rollup" +
         (inv.net_usd == null ? " · Incomplete coverage" : ""),
     );
-    const shadow = data.shadow;
-    coverage("shadow-counts", [
-      ["Observations", shadow.observations],
-      ["Proposed skip", shadow.skip],
-      ["Proposed run", shadow.run],
-    ]);
-    $("shadow-capacity").value = Math.min(100, shadow.percent || 0);
-    const capacity =
-      number(shadow.bytes) + " / " + number(shadow.limit) + " bytes (" + shadow.percent.toFixed(1) + "%)";
-    write("capacity-label", "Log capacity · " + capacity);
-    write("shadow-detail", "512 KiB log limit. Proposed decisions are shadow observations.");
-    $("shadow-warning").hidden = !(shadow.near_capacity || shadow.percent >= 80 || shadow.error);
-    write(
-      "shadow-warning",
-      [
-        shadow.near_capacity || shadow.percent >= 80
-          ? "Log at 80% capacity or above. New observations may stop when the 512 KiB limit is reached."
-          : "",
-        shadow.error || "",
-      ]
-        .filter(Boolean)
-        .join(" "),
-    );
+
     write(
       "records",
       number(data.ledger_rows) + " records read · " + number(data.unreadable_lines) + " unreadable lines",
@@ -963,65 +1005,6 @@
       );
     });
   }
-  function renderProbation() {
-    const items = data.probation || [],
-      card = chart(
-        "probation",
-        "Probation and persistence",
-        ["Sub-mind", "Status", "Used", "Settled", "Settled target", "Used rate", "Rate target"],
-        items.map((item) => [
-          item.name,
-          item.status,
-          number(item.used),
-          number(item.settled),
-          "20",
-          percent(item.used_rate),
-          "20%",
-        ]),
-        items.filter((item) => item.settled).length,
-        "No settled feedback yet. Each mind needs 20 settled notes and a 20% used rate.",
-      );
-    const maxSettled = Math.max(20, ...items.map((item) => item.settled)),
-      maxRate = Math.max(100, ...items.map((item) => item.used_rate || 0));
-    card.height = items.length * 76 + 20;
-    card.svg.setAttribute("viewBox", "0 0 " + card.width + " " + Math.max(128, card.height));
-    const left = Math.min(112, card.width * 0.34),
-      width = card.width - left - 20;
-    items.forEach((item, i) => {
-      const top = i * 76 + 18;
-      text(card, 0, top, item.name.length > 20 ? item.name.slice(0, 18) + "…" : item.name);
-      text(card, 0, top + 18, item.status);
-      const desc =
-        item.name +
-        " · " +
-        item.status +
-        " · " +
-        number(item.used) +
-        " used / " +
-        number(item.settled) +
-        " settled · " +
-        percent(item.used_rate);
-      card.svg.append(svgNode("rect", { x: left, y: top - 10, width, height: 10, class: "meter-track", rx: 4 }));
-      bar(card, left, top - 10, (width * item.settled) / maxSettled, 10, 0, desc, "probation-settled-" + item.name);
-      line(card, left + (width * 20) / maxSettled, top - 14, left + (width * 20) / maxSettled, top + 4, "threshold");
-      text(
-        card,
-        left,
-        top + 17,
-        item.settled >= 20
-          ? number(item.settled) + " settled verdicts"
-          : number(item.settled) + " of the 20 settled verdicts needed",
-      );
-      card.svg.append(svgNode("rect", { x: left, y: top + 27, width, height: 8, class: "meter-track", rx: 4 }));
-      bar(card, left, top + 27, (width * (item.used_rate || 0)) / maxRate, 8, 1, desc, "probation-rate-" + item.name);
-      line(card, left + (width * 20) / maxRate, top + 23, left + (width * 20) / maxRate, top + 39, "threshold");
-      text(card, left, top + 54, percent(item.used_rate) + " · 20% target");
-    });
-    legend(card, [
-      ["Settled notes", 0],
-      ["Used rate", 1],
-    ]);
-  }
   function renderTimeline(id, title, items, step = false) {
     const all = items.flatMap((item) => item.points || []),
       card = chart(
@@ -1048,9 +1031,9 @@
       span = maxAt - minAt || 86400;
     const x = (at) => p.left + p.width * (all.length === 1 ? 0.5 : (at - minAt) / span),
       y = (value) => p.bottom - (p.height * value) / max;
-    for (const target of step ? [25, 1000].filter((bound) => bound <= max) : [20]) {
+    for (const target of step ? [25, 1000].filter((bound) => bound <= max) : []) {
       line(card, p.left, y(target), card.width - p.right, y(target), "reference");
-      text(card, card.width - p.right, y(target) - 5, step ? number(target) + " turns" : "20% target", "end");
+      text(card, card.width - p.right, y(target) - 5, number(target) + " turns", "end");
     }
     items.forEach((item) => {
       const points = item.points || [];
@@ -1615,7 +1598,6 @@
     renderFunnel();
     renderTrend();
     renderTimeline("used_rate", "Cumulative used rate by mind", data.used_rate || []);
-    renderProbation();
     renderSpend();
     renderSpendPerUsed();
     renderStimuli();

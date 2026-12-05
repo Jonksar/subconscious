@@ -224,10 +224,14 @@ func (a app) utilityCLI(args []string, out io.Writer) error {
 		return err
 	}
 	report := measureUtility(rows, basis)
+	statuses := a.mindStatuses(rows)
+	for _, v := range report.Versions {
+		v.Status = statuses[v.Version.Agent].String()
+	}
 	if args[0] == "show" {
 		report.Decisions = nil
 	}
-	minds, err := a.loadMinds(retiredAgents(mindStatuses(rows)), false)
+	minds, err := a.loadMinds(retiredAgents(a.mindStatuses(rows)), false)
 	if err != nil {
 		return err
 	}
@@ -251,7 +255,7 @@ func (a app) recordDecision(out io.Writer, e decisionEvidence) error {
 		return err
 	}
 	x := indexEvidence(rows)
-	minds, err := a.loadMinds(retiredAgents(mindStatuses(rows)), false)
+	minds, err := a.loadMinds(retiredAgents(a.mindStatuses(rows)), false)
 	if err != nil {
 		return err
 	}
@@ -395,12 +399,7 @@ type utilityScope struct {
 }
 
 func measureUtility(rows []ledgerRow, basis string) utilityReport {
-	report := measureUtilityScope(rows, basis, utilityScope{})
-	statuses := mindStatuses(rows)
-	for _, v := range report.Versions {
-		v.Status = statuses[v.Version.Agent].String()
-	}
-	return report
+	return measureUtilityScope(rows, basis, utilityScope{})
 }
 
 func measureUtilityScope(rows []ledgerRow, basis string, scope utilityScope) utilityReport {

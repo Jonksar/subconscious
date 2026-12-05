@@ -1,6 +1,6 @@
 # Contributing to subconscious
 
-subconscious is small on purpose: one Go binary, the standard library, two hooks. Its hard problem is not
+subconscious is small on purpose: one Go binary and two hooks. Its hard problem is not
 code. It is the bar: when should a background researcher interrupt a working agent, and when should it stay
 silent? The contributions that help most are evidence about that bar.
 
@@ -73,8 +73,8 @@ that "reads better" without these numbers is not accepted.
 
 ## What is not accepted
 
-- **Third-party dependencies.** The binary uses the Go standard library only. A change that needs a module
-  belongs in a fork or a separate tool.
+- **Additional third-party dependencies.** A change that needs another module belongs in a fork or a
+  separate tool.
 - **Personal configuration in the defaults.** Skip prefixes, models or limits that fit one team's workflow go
   in environment variables, not in the code. Ask: would this default help someone on a different kind of
   project?

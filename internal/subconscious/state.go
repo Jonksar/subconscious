@@ -151,7 +151,7 @@ func (a app) ledgerBatch(records []map[string]any) error {
 	}
 	for _, record := range records {
 		switch record["event"] {
-		case "delivered", "expired", "merged":
+		case "delivered", "withheld", "expired", "merged":
 			id, _ := record["job"].(string)
 			a.saveReceipt(id, ".note-terminal")
 		case "bound", "bind-failed":
@@ -307,6 +307,8 @@ type ledgerRow struct {
 	Steps        int             `json:"steps"`
 	Interval     int             `json:"interval"`
 	Word         string          `json:"word"`
+	Parent       string          `json:"parent"`
+	WithholdP    float64         `json:"withhold_p"`
 	Woke         *bool           `json:"woke"`
 	By           string          `json:"by"`
 	Cause        string          `json:"cause"`

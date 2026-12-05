@@ -131,20 +131,13 @@ func TestBindingRecoveryAndMeteringCLI(t *testing.T) {
 			if rows := hookEvents(t, state, "merged"); len(rows) != wantMerged {
 				t.Fatalf("merged = %v", rows)
 			}
-			if rows := hookEvents(t, state, "expired"); len(rows) != wantExpired {
-				t.Fatalf("expired = %v", rows)
+			expired := hookEvents(t, state, "expired")
+			if len(expired) != wantExpired {
+				t.Fatalf("expired = %v", expired)
 			}
-			if !tc.missingNotes {
-				var values map[string]int
-				if err := readJSON(filepath.Join(state, "intervals.json"), &values); err != nil {
-					t.Fatal(err)
-				}
-				wantFolded := 0
-				if tc.failed {
-					wantFolded = 75
-				}
-				if values["kept"] != 75 || values["folded"] != wantFolded {
-					t.Fatalf("intervals = %v", values)
+			for _, row := range expired {
+				if _, ok := row["interval"]; ok {
+					t.Fatalf("expiry recorded an interval: %v", row)
 				}
 			}
 		})

@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const tuneInstructions = `You are revising one "sub-mind" of a background research tool. A sub-mind is a Markdown file with three parts: ` + "`words`" + ` (literal terms that wake it), ` + "`when`" + ` (one sentence stating when its research is worth doing, read by the sub-mind itself before it searches) and a body (what to look for and where). When it finds something worth interrupting a working coding agent for, it sends a note. Later it checks whether the note changed what the agent did.
+const tuneInstructions = `You are revising one "sub-mind" of a background research tool. A sub-mind is a Markdown file with three parts: ` + "`words`" + ` (literal terms that wake it), ` + "`when`" + ` (one sentence stating when its research is worth doing, read by the sub-mind itself before it searches) and a body (what to look for and where). When it finds something worth interrupting a working agent for, it sends a note. Later it checks whether the note changed what the agent did.
 
 Below are the current file, the sub-mind's record and its judged notes. Rewrite the file so that more of its notes are used and fewer runs are wasted, without making it silent.
 
@@ -37,7 +37,7 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if err != nil {
 		return err
 	}
-	status := mindStatuses(rows)[name]
+	status := a.mindStatuses(rows)[name]
 	if status.isRetired() {
 		return retiredError(name)
 	}
@@ -69,41 +69,48 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 	if err != nil {
 		return err
 	}
-	jobs := agentRecordJobs(rows, name)
-	judged := 0
-	for _, j := range jobs {
-		if j.judged() {
-			judged++
-		}
-	}
-	if judged < 10 {
-		return fmt.Errorf("sub-mind %q needs at least 10 verdicts to tune (has %d)", name, judged)
-	}
-	learned, pending, err := a.readIntervalFiles()
+	revised, changes, model, err := a.revise(name, rows, original, status, false)
 	if err != nil {
 		return err
 	}
-	if pending != nil && pending.recorded(rows) {
-		learned[pending.Agent] = pending.Interval
+	if err := printTuneDiff(out, path, string(original), revised, changes); err != nil {
+		return err
 	}
-	starting := defaultInterval()
+	if !apply {
+		return nil
+	}
+	return a.applyTune(name, path, dir, target, original, revised, model)
+}
+
+// revise asks a writer model (never the research model) for a better version
+// of a sub-mind's file, grounded in its record and judged notes.
+func (a app) revise(name string, rows []ledgerRow, original []byte, status mindStatus, automatic bool) (revised, changes, model string, err error) {
+	jobs := agentRecordJobs(rows, name)
+	if err := tuneEvidenceError(name, jobs); err != nil {
+		return "", "", "", err
+	}
 	var prompt bytes.Buffer
 	prompt.WriteString(tuneInstructions)
 	fmt.Fprintf(&prompt, "\n## Current file\n%s\n## Record\n", original)
-	if err := printRecord(&prompt, rows, name, learned.current(name, starting), starting, status); err != nil {
-		return err
+	if err := printRecord(&prompt, rows, name, status); err != nil {
+		return "", "", "", err
 	}
 	a.tuneEvidence(&prompt, jobs)
 	mind, err := parseAgentFile(string(original))
 	if err != nil {
-		return err
+		return "", "", "", err
 	}
 	mind.Name = name
 	version := mind.version()
 	var answer []byte
-	var model string
 	book, _ := readPrices()
 	for _, model = range []string{"claude-fable-5-2", "claude-opus-5-5"} {
+		if automatic && a.disabled() {
+			if err == nil {
+				err = errors.New("subconscious is off")
+			}
+			return "", "", "", err
+		}
 		attempt := a.beginMetered("tune", name, "", &version)
 		var bills []pricedCall
 		if a.tuneCommand != nil {
@@ -122,31 +129,41 @@ func (a app) tune(out io.Writer, name string, apply bool) error {
 		}
 	}
 	if err != nil {
-		return err
+		return "", "", "", err
 	}
-	revised, changes, err := parseTuneAnswer(string(answer))
-	if err != nil {
-		return err
+	if revised, changes, err = parseTuneAnswer(string(answer)); err != nil {
+		return "", "", "", err
 	}
 	if _, err := parseAgentText(revised, true); err != nil {
-		return fmt.Errorf("invalid tuned file: %w", err)
+		return "", "", "", fmt.Errorf("invalid tuned file: %w", err)
 	}
-	if err := printTuneDiff(out, path, string(original), revised, changes); err != nil {
-		return err
+	return revised, changes, model, nil
+}
+
+func tuneEvidenceError(name string, jobs []recordJob) error {
+	judged := 0
+	for _, j := range jobs {
+		if j.judged() {
+			judged++
+		}
 	}
-	if !apply {
-		return nil
+	if judged < 10 {
+		return fmt.Errorf("sub-mind %q needs at least 10 verdicts to tune (has %d)", name, judged)
 	}
+	return nil
+}
+
+func (a app) applyTune(name, path, dir, target string, original []byte, revised, model string) error {
 	lock, err := a.lockState()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	rows, err = a.readLedger()
+	rows, err := a.readLedger()
 	if err != nil {
 		return err
 	}
-	if mindStatuses(rows)[name].isRetired() {
+	if a.mindStatuses(rows)[name].isRetired() {
 		return retiredError(name)
 	}
 	currentTarget, err := filepath.EvalSymlinks(path)

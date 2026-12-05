@@ -64,7 +64,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   const payload = (priced, paired = 0) => ({
     spend: { priced_usd: priced ? 1 : null, tokens: { metered_runs: 1, uncached_input: 100, cache_read: 20, output: 10 } },
-    utility: { scored: 0, paired, eligible: paired, inventor: {} }, shadow: { percent: 0 },
+    utility: { scored: 0, paired, eligible: paired, inventor: {} },
   });
   async function succeed(request, priced, paired = 0, fields = {}) {
     request.resolve({ status: 200, ok: true, json: async () => ({ ...payload(priced, paired), ...fields }), headers: { get: () => "etag" } });
@@ -188,8 +188,26 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "api", price_card: "configured.json" });
   assert.equal($("price-warning").textContent, "No recorded API rate for reported. Price card: configured.json.");
   poll();
-  await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "quota_estimate" });
-  assert.match($("price-warning").textContent, /No recorded quota estimate rate for reported.*price future calls\./);
+  await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "quota_estimate", price_card: "/home/test/.config/subconscious/prices.json" });
+  assert.equal($("price-warning").textContent, "No recorded quota estimate rate for reported. Price card: /home/test/.config/subconscious/prices.json.");
+  poll();
+  await succeed(requests.at(-1), false, 0, { missing_rate_model: "reported", basis: "api", price_card: "" });
+  assert.match($("price-warning").textContent, /SUBCONSCIOUS_PRICE_CARD is empty, so pricing is disabled\. Unset it to use the default card\./);
+
+  poll();
+  await succeed(requests.at(-1), true, 0, {
+    used_rate: [{ name: "research", color: 0, points: [
+      { at: 1, value: 10, used: 1, settled: 10 },
+      { at: 2, value: 15, used: 3, settled: 20 },
+      { at: 3, value: 30, used: 9, settled: 30 },
+    ] }],
+  });
+  assert.equal($("probation-chart-heading"), undefined);
+  assert.equal($("used_rate-chart-heading").textContent, "Cumulative used rate by mind");
+  assert.equal($("used_rate-table").querySelector("tbody").children.length, 3);
+  const feedbackSVG = $("used_rate-plot").querySelector("svg");
+  assert.equal(feedbackSVG.hidden, false);
+  assert.equal(feedbackSVG.children.some((el) => /target|needed|persists|probation/i.test(el.textContent)), false);
 
   // Utility leads the page: the verdict and amount carry the sign in words and color.
   const scored = (net, known) => ({
@@ -234,4 +252,41 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("net").textContent, "$0.00");
   assert.equal(netCell().textContent, "$0.00");
   assert.deepEqual(tones("net"), []);
+
+  const value = {
+    latest: {
+      utility_usd_per_wake: .01, note_value_usd: { mean: .1, lo: 0, hi: .2 }, note_value_basis: "withheld",
+      unknown: ["research cost unknown"],
+      rules: [
+        { sub_mind: "valued", stimulus: "prompt", utility_usd_per_wake: [0, .01, .02] },
+        { sub_mind: "unpriced", stimulus: "prompt", utility_usd_per_wake: null },
+      ],
+    },
+    history: [
+      { at: "2026-12-01", utility_usd_per_wake: .01, valued_rules: 1, total_rules: 2, unknown: ["research cost unknown"] },
+      { at: "2026-12-02", utility_usd_per_wake: .02, valued_rules: 2, total_rules: 2 },
+      { at: "2026-12-03", utility_usd_per_wake: .03 },
+    ],
+  };
+  poll();
+  await succeed(requests.at(-1), true, 0, { value });
+  assert.match($("value-summary").textContent, /per 1,000 wakes among valued rules/);
+  assert.match($("value-summary").textContent, /1 of 2 rules valued, incomplete coverage/);
+  assert.match($("value-summary").textContent, /Unknown: research cost unknown/);
+  const valueTitles = $("value-trend").children.filter((el) => el.tag === "circle").map((el) => el.querySelector("title").textContent);
+  assert.match(valueTitles[0], /among valued rules.*1 of 2 rules valued, incomplete coverage.*Unknown: research cost unknown/);
+  assert.match(valueTitles[1], /among valued rules.*2 of 2 rules valued/);
+  assert.doesNotMatch(valueTitles[1], /incomplete|Unknown/);
+  assert.match(valueTitles[2], /among valued rules.*Rule coverage unavailable/);
+  assert.equal($("value-rows").children[1].children[4].textContent, "Unknown");
+  poll();
+  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, unknown: [] } } });
+  assert.match($("value-summary").textContent, /1 of 2 rules valued, incomplete coverage/);
+  poll();
+  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, unknown: [], rules: value.latest.rules.slice(0, 1) } } });
+  assert.match($("value-summary").textContent, /1 of 1 rules valued/);
+  assert.doesNotMatch($("value-summary").textContent, /incomplete coverage|Unknown:/);
+  poll();
+  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, utility_usd_per_wake: null, rules: value.latest.rules.slice(1) } } });
+  assert.match($("value-summary").textContent, /Utility is unknown.*0 of 1 rules valued, incomplete coverage.*Unknown: research cost unknown/);
 });

@@ -40,10 +40,8 @@ whether the finding adds anything. An answer with `repeats` set to true sends no
 sets `useful` to true.
 
 If an interrupted delivery leaves a claimed note without a receipt, a detached recovery command checks
-the ledger before that note becomes eligible again. The same detached command expires stale notes and
-reconciles interrupted cadence updates; hooks never read the ledger or call a model. A tool hook keeps
-incrementing the affected sub-mind's step counter and defers its periodic wake until reconciliation.
-Other sub-minds can still wake.
+the ledger before that note becomes eligible again. The same detached command expires stale notes;
+hooks never read the ledger or call a model.
 
 Jobs woken by one hook share a group ID. The hook holds their notes while another job in that group is
 running. Other notes can still be delivered. The wait starts when the first note in the group is saved.
@@ -64,9 +62,10 @@ The hooks themselves only append to the ledger.
 
 The `started` row and note file carry the group ID. A valid binder result writes a `bound` row with
 its kept, merged and conflict counts. A failed, timed-out, invalid or overdue attempt writes a
-`bind-failed` row. Each kept note gets its own `delivered` row and can receive a verdict. The
+`bind-failed` row. Each kept note gets its own `delivered` or
+[`withheld`](inventor-utility.md#withheld-notes) row and can be checked. For delivered notes, the
 judge sees the combined message and evaluates only that note. A duplicate gets a `merged` row pointing
-to the kept job and is excluded from follow-up and persistence.
+to the kept job and is excluded from follow-up.
 
 Binding state lives in `groups/<session>/<group>.json`. During routine delivery, hooks prune files
 older than three days, even when no note files remain. They keep unreadable files and completed
@@ -93,9 +92,10 @@ Check the API version in the project and read the current official documentation
 The optional front matter starts on the first line and ends at the next `---` line. `words` accepts
 up to 20 comma-separated literal terms of 2 to 40 characters each. Matching ignores case. `when` is
 the sub-mind's trigger, one sentence of up to 400 characters. Put the research instructions in the
-body. All sub-minds start with a periodic interval of 50 main-agent tool calls by default, configurable
-with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Plain Markdown files also use learned intervals
-and have no trigger or words.
+body. All sub-minds have a fixed periodic interval of 50 main-agent tool calls by default, configurable
+with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. How often a periodic wake actually runs is the
+rule's learned wake share (see [Persistence](#persistence)). Plain Markdown files have no trigger or
+words.
 
 With no valid files, four built-ins check for existing work, a mistaken premise, known failures and
 changed external facts. `subconscious agents init` writes all four as Markdown files and reports the
@@ -104,57 +104,49 @@ sub-mind.
 
 ### Persistence
 
-Each sub-mind starts on probation. Utility can override the used rate once its versions have 10 scored
-decisions, paired or complete estimates, on one price basis. Selection checks `api` before
-`quota_estimate` without mixing the bases. Their nets include the sub-mind's background spend:
+A rule is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`).
+After research or follow-up completes, the detached worker measures each observed rule from the ledger
+and the agents' own transcripts over the last seven days when the last report is at least six hours old.
+`subconscious value` publishes the same seven-day policy, report and history on demand.
+`subconscious value DAYS` reads an explicit 1-to-365-day window without publishing changes
+([model](inventor-utility.md#rule-value)). The report makes one of three calls:
 
-- If the known subtotal is below zero, it retires. Unpriced research can only lower the net further,
-  so the known subtotal is enough.
-- If every decision is scored, every cost is priced and the net is above zero, it persists, even below
-  a 20% used rate. A `utility_kept` row records this.
-- Otherwise the used-rate rule applies.
+- **keep**: utility per wake is above zero even at the pessimistic end of its interval.
+- **retire**: after at least 20 wakes, utility is below zero even at the optimistic end.
+- **explore**: anything in between.
 
-Utility selection writes `retired` or `utility_kept` rows with `selected_by: utility`, `price_basis`,
-`scored` and `net_usd`. Status reads `retired on utility -$0.4100 over 10 decisions` or
-`persists on utility +$0.3900 over 10 decisions`.
-After revival, utility waits for 10 new decisions before it judges the sub-mind again, retaining earlier
-utility evidence in its totals. Selection runs after each verdict and after each `utility record`.
+Each rule then wakes on a share of its stimuli: all of them when kept or not yet valued, the share of its
+utility interval above zero while exploring with a 5% floor, and 5% when retired, so a retired rule can still recover.
+A sub-mind retires as a whole only when every currently configured rule is retired: `prompt`, `turns`,
+and each trigger word separately. A configured rule missing from the report is undecided and prevents
+retirement; a removed word no longer counts. This applies to variants too. The report writes a `retired`
+ledger row with `selected_by: value`. A sub-mind stays retired until a later `revived` row, then gets
+seven days before a new report can retire it again. Retirement stops prompt, word and turns wakes and
+keeps the sub-mind's file, notes and record. Pending follow-ups can still settle.
 
-When utility does not decide, status comes from the last 30 settled verdicts since the latest revival.
-`used` and `ignored` verdicts count as settled, except notes ignored as `late`. `unclear` verdicts do not
-count. Automatic follow-ups and manual review both count.
-
-- With fewer than 20 settled verdicts, the sub-mind stays on probation.
-- With at least 20 settled verdicts and at least 20% `used`, it persists.
-- With at least 20 settled verdicts and less than 20% `used`, it retires.
-- Revival resets the verdict window and starts probation again.
-
-The used-rate window follows ledger row order. A used-rate retirement writes a `retired` ledger row
-with the name and the used and settled counts. A sub-mind stays retired until a later `revived` row.
-Retirement stops prompt, word and turns wakes. It keeps the sub-mind's file, notes, record and interval.
-Pending follow-ups can still settle and update the window.
-New verdict rows carry `retirement_check` to mark the window. Outside utility protection, a marked
-verdict can trigger used-rate retirement. `subconscious review` retries that unfinished retirement using
-the counts at the first qualifying marked verdict, even if later verdicts improve the window. If utility
-protection lapses, the used-rate fallback uses the current window. A pending retirement already blocks
-research and tuning and appears retired in status output. Older verdict rows alone do not trigger
-retirement.
+When a report cannot keep a configured sub-mind that has at least 20 wakes and 10 judged notes, even
+if it has retired, a writer model (Claude Fable 5.2, falling back to Opus 5.5) rewrites it from its
+record, as `subconscious tune` does.
+The variant is stored in `variants/NAME-vN.json` in the state directory and competes with its parent:
+while both are active, each shared stimulus goes to one of the two by a hash of the wake.
+Trigger words configured on only one remain with that sub-mind. The value report keeps or retires
+each like any other sub-mind. If several stored variants are active, only
+the first by name participates, including after parent retirement; all remain available for inspection
+and revival. At most one sub-mind is varied per report,
+each at most once per week. Set `SUBCONSCIOUS_VARY=0` to turn variation off.
 
 The ledger is the source of retirement state. The state directory caches retired names in `retired.json`,
-such as `{"NAME": true}`. Every new verdict, utility decision, utility selection and revival marks
-`.retired-cache-ready` false before appending its ledger event. Reconciliation appends all pending
-retirement events before publishing the complete cache and marking it true under the state lock.
-Hooks read only the cache and its readiness marker.
-An incomplete publication, a missing marked cache or corrupt cache stops new wakes and reports an
-error on stderr. Run `subconscious review` to rebuild it from the ledger. An older state directory
+such as `{"NAME": true}`. Every new verdict and revival marks `.retired-cache-ready` false before
+appending its ledger event. Reconciliation appends all pending retirement events before publishing the
+complete cache and marking it true under the state lock. Hooks read only the cache and its readiness
+marker. An incomplete publication, a missing marked cache or corrupt cache stops new wakes and reports
+an error on stderr. Run `subconscious review` to rebuild it from the ledger. An older state directory
 with neither the marker nor the cache keeps every sub-mind eligible until its first review or transition.
 
 `subconscious agents` lists each sub-mind's status, with retired sub-minds last. `subconscious record
-[NAME]` includes the status with the record. `subconscious tune NAME` can help rescue a sub-mind before
-retirement. Both `tune NAME` and `research --agent NAME` refuse retired sub-minds.
-`subconscious revive NAME` starts a new window for a configured, retired sub-mind. `agents` lists current
-sub-minds. `record` also includes historical sub-minds, except the old default `research` unless it is
-configured. Use `record NAME` to read any sub-mind's history.
+[NAME]` includes the status with the record. Both `tune NAME` and `research --agent NAME` refuse retired
+sub-minds. `subconscious revive NAME` brings a configured, retired sub-mind back. `record` also includes
+historical sub-minds, except the old default `research` unless it is configured.
 
 ## Which prompts are researched
 
@@ -166,17 +158,13 @@ configured. Use `record NAME` to read any sub-mind's history.
   response. A short prompt can also wake it this way if it passes the other prompt rules. Letters
   and digits mark the edges of a match. Each word wakes its sub-mind at most once per session.
 - Each main-agent tool call increments each eligible sub-mind's counter. A sub-mind wakes with a `turns`
-  stimulus when its counter reaches its current interval. Only starting research (prompt, word or turns)
-  resets that sub-mind's counter. Skipped prompts, notifications and failed launches leave it alone.
+  stimulus when its counter reaches the interval. Starting research (prompt, word or turns) resets
+  that sub-mind's counter and its paired rival's counter, if any. A learned-share skip resets a due
+  turns counter too, including its rival's for a shared stimulus. Skipped prompts, notifications and
+  failed launches leave it alone.
   If a slot is busy, a due check stays due for the next main-agent tool call. A due turns wake takes
   precedence over a word match.
 
-Turns wakes change the interval for that sub-mind across sessions. A decline, a successful run
-without a note, an undelivered note that expires, or an `ignored` verdict with a cause other than
-`late` widens it by 50%, rounded up. A `used` verdict narrows it by 25%, rounded down. Failed runs,
-timeouts, `unclear` verdicts and notes ignored as `late` leave it unchanged. Each job can adjust the
-interval once. Adjusted values stay between 25 and 1000 tool calls and are stored in `intervals.json`
-in the state directory.
 
 Word jobs started by a prompt hook get that prompt as the request and retain the transcript as recent
 conversation. Tool-hook word and turns jobs get the most recent 15 main-agent assistant messages as
@@ -184,7 +172,7 @@ the request, up to 6,000 characters.
 Gate worktrees and the researcher's own thread are skipped. Each session can run one job per sub-mind
 at a time. Four jobs can run across sessions by default. Follow-ups share those slots.
 
-`subconscious off` stops new research. Ready notes can still be delivered and followed up.
+`subconscious off` stops new research and automatic variation. Ready notes can still be delivered and followed up.
 `subconscious on` resumes research.
 
 ## Checking that it earns its cost
@@ -193,19 +181,19 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
   Pending entries live in `followups/<session>.json`, which is removed when its queue empties. Quiet
   sessions wait for more tool calls; their notes remain available for manual review. A follow-up can
   retry once when the transcript is short or the verdict is unclear.
-- `subconscious review` manually judges up to 20 delivered notes from the past seven days against what
+- `subconscious review` manually judges up to 20 delivered or withheld notes from the past seven days against what
   the main agent did next. Both judges record a verdict and reason. A used verdict needs a quote from
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
 - `subconscious stats` shows run and note rates, time, tokens, wakes by stimulus, declines and verdicts
   by judge. Historical runs and verdicts still count in these totals. Its sub-mind line separately
-  counts active sub-minds that persist, sub-minds on probation and retired sub-minds. Its binding line
+  counts sub-minds the value report has valued, those not yet valued, and retired sub-minds. Its binding line
   counts groups bound, notes merged, conflicts and failed binder attempts in the seven-day stats window.
-- `subconscious record [NAME]` shows each sub-mind's totals, including merged notes, and current
-  interval. A named record also shows the starting interval and a breakdown by stimulus, word and ignored
+- `subconscious record [NAME]` shows each sub-mind's totals, including merged notes, and configured
+  fixed interval. A named record also shows a breakdown by stimulus, word and ignored
   cause, with recent verdicts. Research jobs see a short record from the first verdict, including verdicts for the
   current working directory.
 - `subconscious tune NAME` uses the `claude` CLI to propose file edits after ten verdicts. It prints a
-  diff and the reasons for the changes. Its analysis includes the current interval. It uses
+  diff and the reasons for the changes. Its analysis includes the configured interval. It uses
   `claude-fable-5-2`, retrying a failed call with `claude-opus-5-5`. Add `--apply` to back up the old
   file under `tuned/` and write the new one.
 - `subconscious eval FILE` runs the decision bar in a closed run with search, memory, shell and hooks
@@ -215,12 +203,9 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
 
 `subconscious utility show` reports recorded spend and comparable decision evidence.
 The optional inventor worker tests candidate triggers before publication. Review and admit a candidate
-explicitly to start its probation. See the [utility and inventor runbook](inventor-utility.md) for
+explicitly to admit it. See the [utility and inventor runbook](inventor-utility.md) for
 price cards, evidence JSON, replay and budget settings.
 
-`subconscious policy benchmark` runs a deterministic offline accounting fixture with synthetic prices
-and outcomes. The optional accounting shadow only records proposals; the incumbent still decides live
-wakes. See the [accounting policy runbook](accounting-policy.md) for opt-in settings and paired evidence.
 
 ## Settings
 
@@ -232,15 +217,16 @@ wakes. See the [accounting policy runbook](accounting-policy.md) for opt-in sett
 | `SUBCONSCIOUS_TIMEOUT` | `300` | Default timeout in seconds for Codex jobs; binding uses 90 seconds |
 | `SUBCONSCIOUS_BIND_WAIT` | `45` | Maximum seconds from the first saved note to wait for the other jobs and the binder. Zero disables waiting. |
 | `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Research and follow-up jobs at once across all sessions |
-| `SUBCONSCIOUS_EVERY` | `50` | Default starting interval in main-agent tool calls, clamped to 25–1000. |
+| `SUBCONSCIOUS_EVERY` | `50` | Fixed periodic interval in main-agent tool calls, clamped to 25–1000. |
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |
+| `SUBCONSCIOUS_WITHHOLD` | | Exact `0` disables withholding. Unset or any other value uses 0.5 times the rule’s learning need. |
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
-| `SUBCONSCIOUS` | | `off` disables research for that process |
-| `SUBCONSCIOUS_PRICE_CARD` | | JSON price schedule for model usage and inventor reservations |
+| `SUBCONSCIOUS` | | `off` disables research and automatic variation for that process |
+| `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for model usage and inventor reservations; set empty for no card |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
 | `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` | | Optional token executable for isolated inventor calls; see the [inventor runbook](inventor-utility.md#run-the-inventor). |
-| `SUBCONSCIOUS_ACCOUNTING_SHADOW` | | `1` enables accounting shadow observations on macOS and Linux; see the [runbook](accounting-policy.md#shadow-observations). Windows does not write this private log. |
-| `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, retirement cache, learned intervals, notes, binding groups, run directories and tune backups |
+| `SUBCONSCIOUS_VARY` | | `0` stops the learning loop from writing variants of sub-minds it cannot keep |
+| `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, retirement cache, value reports and learned wake shares, variants, notes, binding groups, run directories and tune backups |
 | `SUBCONSCIOUS_AUTO_UPDATE` | | `off` disables automatic updates |
 | `SUBCONSCIOUS_UPDATE_URL` | `https://github.com/Jonksar/subconscious/releases/latest/download` | Release asset base URL for the updater and installers |
 

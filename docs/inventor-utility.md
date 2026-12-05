@@ -1,14 +1,15 @@
 # Utility and the inventor
 
-Utility estimates the model spend needed to reach a correct decision. Its evidence can override
-used-rate retirement under the [persistence rules](how-it-works.md#persistence).
-Utility selection leaves wake triggers and intervals unchanged. The inventor is a separate worker
-with a versioned identity. Its trials never enter the agent fitness selection paths, including ledger
-recovery. There is no expiry date or automatic switch to fitness selection.
+Utility estimates the model spend needed to reach a correct decision. The rule value report determines
+wake shares and retirement under the [persistence rules](how-it-works.md#persistence). The inventor is
+a separate worker with a versioned identity. Its trials do not count as live evidence in the rule value
+report, including during ledger recovery.
 
 ## Price cards
 
-Set `SUBCONSCIOUS_PRICE_CARD` to an absolute path to a JSON file. Supply one row per model and effective date. Give
+Put the price card at `~/.config/subconscious/prices.json`, or set `SUBCONSCIOUS_PRICE_CARD` to an
+absolute path to another JSON file (set it empty for no card). The default location makes every
+session price alike, whatever project it runs in. Supply one row per model and effective date. Give
 each row a durable version and use the exact model identifier reported by the harness. Each call
 retains a snapshot of the rate in effect on the UTC date of the call. All four categories are required.
 Explicit zero is valid for an unbilled cache category. Use `quota_estimate` for estimated subscription
@@ -142,6 +143,100 @@ For example, one child nets **+$0.70** and another **−$0.20**. The inventor sp
 Inventor fitness is **+$0.40**. These same entries already contribute **+$0.40** to population net.
 There is no second contribution from the rollup.
 
+## Rule value
+
+`subconscious value` estimates what each rule is worth from the last 7 days of logs and publishes
+the policy and report described below. `subconscious value DAYS` measures an explicit window of
+1 to 365 days without changing policy, the saved report or history. A rule
+is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`), so a
+word that does not pay can be dropped on its own. Detached workers also refresh the standing report
+as described below. Measurement calls no model and re-runs nothing. The method does not assume a
+task domain: it reads the host's transcripts by shape (messages, tool calls, human turns).
+
+```text
+utility per wake = P(note) × (P(used | note) × G − attention − judging) − research
+break-even       = (research / P(note) + attention + judging) / P(used | note)
+```
+
+| Term | Source |
+|---|---|
+| `P(note)`, `P(used \| note)` | Ledger counts per rule, as Beta posteriors shrunk toward the population rate (4 pseudo-observations), with 90% intervals |
+| research | Research calls plus every recorded binding attempt attributed to the waking job, per wake. All research runs and recorded binding attempts must be finished and priced |
+| judging | Priced judging calls in the ledger, per observed note |
+| attention | The note's tokens at the next main-agent step's observed cache-write duration, or its uncached input rate when creation is explicitly zero. Absent or ambiguous creation usage leaves initial attention unknown. Every later step uses its model's cache-read rate |
+| `G`, the worth of a used note | One population-wide number: dollars of discarded work in the 30 minutes after a *missed* note (expired, late or unseen) minus the same after a *used* note |
+
+Discarded work is main-agent spend whose result was thrown away. Two markers are counted, both
+independent of what the task is: the next human message rejects the turn (`corrected`), or a later
+write exactly reverses an earlier write to the same target (`undone`). Each main-agent message is
+priced once from its own usage with the card in `SUBCONSCIOUS_PRICE_CARD`. A message with an unknown
+model or a non-standard tier, region or speed has no price, and anything it touches is reported as
+unknown, never zero. Research, binding and judging calls must also carry a frozen `api` rate to
+combine with these API-priced gains; quota estimates and calls without that rate stay unknown
+for their rule.
+
+Aggregate session spend and discarded work count only steps inside the reporting window. Missing
+timestamps exclude a session from priced aggregates; missing or out-of-order timestamps leave note
+attribution unknown. Subagent sidechains are excluded. Missing delivery observations or unknown
+attention costs leave the rule's mean attention cost unknown.
+
+Binding cost stays with the job recorded by the binder, including failed and retried attempts,
+whether its note is delivered, withheld, expired or merged. Each attempt is charged once; batch
+siblings do not share or repeat that charge. The `research` term includes this cost outside the
+note-probability term, so a note's delivery outcome cannot erase its binding spend.
+
+Each rule gets a call. `retire`: at least 20 wakes and utility is below zero even at the optimistic
+end of every interval. `keep`: utility is above zero at the pessimistic end. `explore`: everything
+else. These calls are the only selection rule: the learning loop below acts on them.
+
+### The learning loop
+
+Without a window, `subconscious value` measures the last 7 days and then does three things. It
+writes `rules.json`, the policy the hook follows. It saves the report as `value.json`. It appends
+the report to `value-history.jsonl`. Detached research and follow-up workers do the same after their
+work completes whenever the last report is at least six hours old. Hooks do not run this measurement.
+
+The policy holds two numbers per rule. `wake_share` is the share of a rule's stimuli that wake it:
+1 for a `keep` rule or one that cannot be valued yet, the fraction of its utility interval above
+zero with a 0.05 floor for an `explore` rule, and 0.05 for a `retire` rule, so a retired rule still gathers the
+evidence that could bring it back. `need_for_learning` scales withholding (below). The hook draws
+both from a hash of the wake or job ID and reads only this file, never the ledger.
+
+A sub-mind retires only when `prompt`, `turns`, and each currently configured trigger word all have a
+`retire` call. Missing rules prevent retirement; removed words do not count. Variants follow the same
+rule, and a revived sub-mind gets seven days before a new report can retire it again.
+Automatic variation uses the same value report. See [Persistence](how-it-works.md#persistence) for
+writer models, eligibility, limits and settings.
+
+The dashboard's "Rule utility over time" section plots wake-weighted utility per 1,000 wakes among
+valued rules across the reports in the history. The summary and chart tooltips show how many rules
+can be valued and retain unknown-cost warnings. The table lists each rule with its break-even,
+utility interval, call, wake share and learning need.
+
+### Withheld notes
+
+Notes are not missed at random, so the missed-versus-used contrast can be biased. To get an unbiased
+one, the hook holds back a small random share of finished notes: the note is written, logged as
+`withheld` and never shown. The same follow-up that checks delivered notes checks withheld ones,
+asking whether the agent did on its own what the note said, and records a `checked` row that never
+counts toward a sub-mind's used rate or retirement. Once 20 withheld and 20 delivered
+notes sit in priced sessions, `G` becomes discarded work after withheld notes minus after delivered
+ones, per delivered note, weighted by the logged probabilities.
+
+Set `SUBCONSCIOUS_WITHHOLD=0` to disable withholding. Unset or any other value keeps the fixed
+policy below; the variable does not set a probability.
+
+Withholding costs the value of the note, so it follows the need for learning. The share for a rule
+is the fixed ceiling of 0.5 times that rule's need: 1 while zero sits
+in the middle of its utility interval or nothing is known, falling to 0 as the interval moves off
+zero and the keep-or-retire call is made. An even split is the fastest way to the first 20 withheld
+and 20 delivered notes, so a rule starts there. The draw
+depends only on the job ID, and the hook reads only the policy file, never the ledger. Retrying a
+note under the same policy keeps both its probability and its withholding decision unchanged.
+
+Limits. `G` rests on rare discarded work, so its interval is wide. The used verdict comes from the
+judge model. The markers are a lower bound on discarded work.
+
 ## Dashboard
 
 Run `subconscious dashboard` and open the printed URL, normally `http://127.0.0.1:7843/`.
@@ -159,8 +254,7 @@ directory, or `unknown` when absent. Each chart has a table view with its exact 
 - **Headline tiles** lead with utility net savings, followed by background spend, used notes, and cost per used note, with daily sparklines. Positive net amounts include `+`. The utility verdict and amount are green for `▲ Saving money`, red for `▼ Losing money`, and neutral for `Break-even` or `Not measured yet`. With partial coverage, the tile shows the known subtotal and an incomplete-coverage detail. Per-version net amounts use the same signs and colors and retain their coverage labels.
 - **Funnel** follows wakes through trigger fit, note writing, delivery, judgment, and use, with the conversion from each previous stage.
 - **Daily outcome trend** stacks declined, silent, unused-note, and used-note runs by finish date.
-- **Used rate over time** plots each sub-mind's cumulative share of settled verdicts against the 20% retirement threshold.
-- **Probation and persistence** shows selected verdict counts and used rates against both thresholds, alongside each sub-mind's current status.
+- **Used rate over time** plots each sub-mind's cumulative share of settled verdicts.
 - **Daily spend** shows priced background spend by day, or token categories when prices are unavailable, with unpriced runs counted separately.
 - **Spend per used note** compares cost per used note by sub-mind in dollars or tokens and reports spend for sub-minds with zero uses.
 - **Stimulus yield** compares wakes, notes, and used notes for prompt, word, and turns triggers, with uses per 100 wakes.
@@ -169,14 +263,13 @@ directory, or `unknown` when absent. Each chart has a table view with its exact 
 - **Delivery lag** buckets time from research finish to delivery by used and unused notes, with a separate bucket for notes that expired undelivered.
 - **Research cost per run** compares median and interquartile cost by sub-mind in dollars or tokens, with a thinner range for declines.
 - **When research happens** shows runs by local weekday and hour, using wake time or finish time for older entries without a wake.
-- **Learned intervals** shows recorded turns changes as steps, with reference lines at 25 and 1,000 turns.
+- **Wake interval history** shows historical turns changes as steps, with reference lines at 25 and 1,000 turns. Current periodic intervals stay fixed at the configured value; learned wake shares control how often those stimuli run.
 - **Projects** ranks the top 10 by completed runs and splits them by the same four outcomes as the daily trend.
 - **Utility evidence** shows decision coverage and a waterfall of known benefit, costs, and net using frozen accounting.
-- **Sub-minds** is the sortable detail view for wakes, delivery, verdicts, learned intervals, and spend.
+- **Sub-minds** is the sortable detail view for wakes, delivery, verdicts, configured intervals, and spend.
 
 Paired main-and-incumbent cost differences have their own waterfall step because those records
 store a single difference. The inventor lineage is already included in the population total.
-The accounting shadow panel shows proposals and capacity for the whole 512 KiB log.
 The footer shows ledger coverage, the latest event, and the state directory.
 
 ## Run the inventor
@@ -231,8 +324,8 @@ local JSON file. For example, with a matching price card and recent evidence:
   incumbent, the original replay set and a spare loader slot. Legacy configured agents and built-ins
   retain priority. `subconscious inventor withdraw CHILD_ID` reverses the admission and retains history.
 - Set `enabled` to false to pause invention, or use the existing global `subconscious off`. Operator
-  pause, budget and cooldown are independent of fitness. Children start on ordinary probation and
-  remain subject to normal retirement. A published child prompt is immutable.
+  pause, budget and cooldown are independent of fitness. Children are valued like any other
+  sub-mind and remain subject to normal retirement. A published child prompt is immutable.
 
 The operator approves public source references, summaries, and sanitized replay contexts in the config.
 Use actual public findings and observed incumbent trigger results. The worker does not fetch arbitrary
@@ -282,4 +375,4 @@ the ledger to rebuild its index. This suits a local ledger.
 
 Held-out passage tests the semantics of the trigger in a closed replay. It does not measure live
 delivery timing, an actual main-agent correction, or realized savings. Record those outcomes with
-comparable evidence during probation.
+comparable evidence while the child is being valued.
