@@ -254,6 +254,22 @@ func TestValueKeepsUnpricedMainWorkUnknown(t *testing.T) {
 	}
 }
 
+func TestValueSkipsHostSyntheticMessages(t *testing.T) {
+	var tr transcript
+	tr.step("m")
+	line, _ := json.Marshal(map[string]any{
+		"type": "assistant", "timestamp": valueT0.Add(30 * time.Second),
+		"message": map[string]any{"id": "synthetic-1", "model": "<synthetic>", "content": []map[string]any{{"type": "text", "text": "limit reached"}},
+			"usage": map[string]any{"input_tokens": 0, "output_tokens": 0, "service_tier": nil, "inference_geo": nil}},
+	})
+	tr.lines = append(tr.lines, string(line))
+	tr.step("m")
+	report := transcriptValue(t, tr)
+	if report.PricedSessions != 1 || report.SessionUSD.Mean == nil || *report.SessionUSD.Mean != 2 {
+		t.Fatalf("a host message without a model call changed session pricing: %+v", report.SessionUSD)
+	}
+}
+
 func TestValueRequiresExplicitMainUsageAndAPIRate(t *testing.T) {
 	for _, tc := range []struct {
 		name, model, usage string

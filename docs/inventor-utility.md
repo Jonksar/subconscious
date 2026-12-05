@@ -168,12 +168,13 @@ break-even       = (research / P(note) + attention + judging) / P(used | note)
 
 Discarded work is main-agent spend whose result was thrown away. Two markers are counted, both
 independent of what the task is: the next human message rejects the turn (`corrected`), or a later
-write exactly reverses an earlier write to the same target (`undone`). Each main-agent message is
-priced once from its own usage with the card in `SUBCONSCIOUS_PRICE_CARD`. A message with an unknown
-model or a non-standard tier, region or speed has no price, and anything it touches is reported as
-unknown, never zero. Research, binding and judging calls must also carry a frozen `api` rate to
-combine with these API-priced gains; quota estimates and calls without that rate stay unknown
-for their rule.
+write exactly reverses an earlier write to the same target (`undone`). Claude Code's host-written
+messages with model `<synthetic>` are excluded from agent steps because no model call occurred.
+Each main-agent message is priced once from its own usage with the card in `SUBCONSCIOUS_PRICE_CARD`.
+A message with an unknown model or a non-standard tier, region or speed has no price, and anything it
+touches is reported as unknown, never zero. Research, binding and judging calls must also carry a
+frozen `api` rate to combine with these API-priced gains; quota estimates and calls without that rate
+stay unknown for their rule.
 
 Aggregate session spend and discarded work count only steps inside the reporting window. Missing
 timestamps exclude a session from priced aggregates; missing or out-of-order timestamps leave note
