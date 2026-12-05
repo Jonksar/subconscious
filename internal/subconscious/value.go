@@ -193,7 +193,8 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 				_ = json.Unmarshal(l.Message.Content, &text)
 			}
 			switch {
-			case l.Type == "assistant" && l.Message.ID != "":
+			// The host writes "<synthetic>" messages itself (limit notices, errors); no call was made.
+			case l.Type == "assistant" && l.Message.ID != "" && l.Message.Model != "<synthetic>":
 				i, seen := stepOf[l.Message.ID]
 				if !seen { // the host writes one line per content block
 					i = len(s.steps)
