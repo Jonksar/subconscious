@@ -10,7 +10,7 @@ report, including during ledger recovery.
 Put the price card at `~/.config/subconscious/prices.json`, or set `SUBCONSCIOUS_PRICE_CARD` to an
 absolute path to another JSON file (set it empty for no card). The default location makes every
 session price alike, whatever project it runs in. Supply one row per model and effective date. Give
-each row a durable version and use the exact model identifier reported by the harness. Each call
+each row a durable version and use the exact model identifier reported by the harness. Each priced call
 retains a snapshot of the rate in effect on the UTC date of the call. All four categories are required.
 Explicit zero is valid for an unbilled cache category. Use `quota_estimate` for estimated subscription
 quota consumption and `api` for API token prices. These sample rates are illustrative.
@@ -45,9 +45,20 @@ different named model leaves the call unpriced, even if the price card has a rat
 by the fallback carry `"identity": "requested"`.
 
 Research, manual research, binding, follow-up, manual review and tuning all record attempts. Failed or
-declined runs are priced when model, usage and rates can be established. Old ledger rows, unfinished
-calls and unpriced calls remain unknown in dollars. A dry run of `tune` records inference spend without
-applying the prompt.
+declined runs are priced when model, usage and rates can be established. A dry run of `tune` records
+inference spend without applying the prompt.
+
+`subconscious value` can price stored unpriced research, binding and judging calls from retained usage
+and the current card. Older research rows can supply usage from valid input, cached-input and output
+totals. Requested-model fallback requires an opted-in rate effective at the call's start, an empty or
+matching stored model, and no rejected or differing identity evidence. Retained research and binding
+Codex logs must scan completely without a differing model or unverified identity. A missing log counts
+as unreported and is covered by the opt-in; an unreadable log leaves the cost unknown.
+
+Rate selection uses the stored `priced_at` call start, or the research job or attempt start for older
+calls. An older attempt without its own start uses its job's start. Already priced calls keep their
+recorded cost and rate, and measurement does not rewrite the ledger. Missing usage, start times or
+eligible rates, and unfinished calls, remain unknown in dollars, never zero.
 
 Unfinished attempt IDs appear under `unresolved_attempts` in `subconscious utility show` and
 `subconscious inventor status`. Their cost remains unknown. An unfinished inventor call retains
@@ -172,9 +183,10 @@ write exactly reverses an earlier write to the same target (`undone`). Claude Co
 messages with model `<synthetic>` are excluded from agent steps because no model call occurred.
 Each main-agent message is priced once from its own usage with the card in `SUBCONSCIOUS_PRICE_CARD`.
 A message with an unknown model or a non-standard tier, region or speed has no price, and anything it
-touches is reported as unknown, never zero. Research, binding and judging calls must also carry a
-frozen `api` rate to combine with these API-priced gains; quota estimates and calls without that rate
-stay unknown for their rule.
+touches is reported as unknown, never zero. Research, binding and judging calls must also have an
+`api` rate to combine with these API-priced gains, either recorded with the call or established under
+the [stored-call pricing rules](#price-cards). Quota estimates and calls without an eligible rate stay
+unknown for their rule.
 
 Aggregate session spend and discarded work count only steps inside the reporting window. Missing
 timestamps exclude a session from priced aggregates; missing or out-of-order timestamps leave note
