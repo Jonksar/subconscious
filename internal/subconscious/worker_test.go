@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -464,5 +465,18 @@ func TestToolFreeCodexFailsClosedOnEnumerationFailure(t *testing.T) {
 				t.Fatalf("model called after enumeration failed: %v", err)
 			}
 		})
+	}
+}
+
+func TestWithoutCodexToolsLeavesDisabledServersAlone(t *testing.T) {
+	codex := workerScript(t, `printf '%s' '[{"name":"codex_app","enabled":false},{"name":"search","enabled":true},{"name":"legacy"}]'`)
+	command, err := withoutCodexTools(context.Background(), []string{codex, "exec", "-"}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(command, " ")
+	if strings.Contains(line, "codex_app") || !strings.Contains(line, "mcp_servers.search.enabled=false") ||
+		!strings.Contains(line, "mcp_servers.legacy.enabled=false") || command[len(command)-1] != "-" {
+		t.Fatalf("command = %q", line)
 	}
 }

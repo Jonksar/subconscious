@@ -160,8 +160,9 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 		LedgerRows: len(rows), UnreadableLines: unreadable, StateDir: a.state,
 		PriceCard: priceCard,
 	}
+	var book priceBook
 	if priceError == nil {
-		_, priceError = readPrices()
+		book, priceError = readPrices()
 	}
 	if priceError != nil {
 		data.PriceError = priceError.Error()
@@ -188,7 +189,10 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	}
 	models, rated := map[string]int{}, map[string]bool{}
 	addSpend := func(row *ledgerRow, day *dashboardDay, name string) (*float64, *int64) {
-		bills := dashboardBills(row)
+		bills := slices.Clone(dashboardBills(row))
+		for i := range bills { // runs stored without a price, priced as the value report prices them
+			bills[i] = repriceCall(bills[i], book, dashboardTime(row.At))
+		}
 		var tokens dashboardTokens
 		for _, bill := range bills {
 			if u := bill.Usage; u != nil {
@@ -279,13 +283,6 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	for i := range rows {
 		row := &rows[i]
 		latest = max(latest, row.At)
-		if row.Interval < 25 || row.Interval > 1000 || dashboardTime(row.At).Local().Format(time.DateOnly) > data.Trend[days-1].Day {
-			continue
-		}
-		name, project := dashboardOwner(row, jobIndex)
-		if filter.matches(name, project) {
-			analytics.addInterval(name, row)
-		}
 	}
 	for _, attempt := range attempts {
 		day := dayFor(attempt)

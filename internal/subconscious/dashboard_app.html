@@ -45,11 +45,10 @@
       <div id="price-warning" class="notice" role="status" hidden></div>
       <div class="tiles" aria-label="Summary">
         <section class="tile tile-lead" aria-labelledby="net-heading">
-          <h2 id="net-heading">Utility · net savings</h2>
+          <h2 id="net-heading">Utility per 1,000 wakes</h2>
           <p class="verdict" id="net-verdict">Not measured yet</p>
           <p class="figure" id="net">—</p>
-          <svg class="sparkline" id="net-spark" viewBox="0 0 180 38" aria-hidden="true"></svg>
-          <p class="detail" id="net-detail">All recorded decisions</p>
+          <p class="detail" id="net-detail">Waiting for the first value report</p>
         </section>
         <section class="tile">
           <h2 id="total-spend-label">Priced background spend</h2>
@@ -89,6 +88,7 @@
                 <th>Call</th>
                 <th>Wake share</th>
                 <th>Learning need</th>
+                <th>Blocked by</th>
               </tr>
             </thead>
             <tbody id="value-rows"></tbody>
@@ -96,35 +96,6 @@
         </div>
       </section>
       <div id="analytics" class="chart-grid"></div>
-      <section class="section" aria-labelledby="utility-heading">
-        <div class="section-heading">
-          <h2 id="utility-heading">Utility evidence</h2>
-          <span class="scope">Selected decisions</span>
-        </div>
-        <dl class="coverage" id="coverage"></dl>
-        <p id="utility-detail" class="detail"></p>
-        <div id="utility-chart"></div>
-        <h3>Scored versions</h3>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Sub-mind</th>
-                <th>Version</th>
-                <th>Scored</th>
-                <th>Eligible</th>
-                <th>Net savings</th>
-              </tr>
-            </thead>
-            <tbody id="version-rows"></tbody>
-          </table>
-        </div>
-        <div class="lineage">
-          <h3>Inventor lineage <span class="tag">Protected</span></h3>
-          <p id="inventor-summary"></p>
-          <p class="detail">Child utility minus inventor spend. This rollup is not added to the population total.</p>
-        </div>
-      </section>
 
       <section class="section" aria-labelledby="minds-heading">
         <div class="section-heading">

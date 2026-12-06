@@ -131,7 +131,11 @@
   function renderValue() {
     const value = data.value || {},
       latest = value.latest,
-      history = (value.history || []).filter((p) => p.utility_usd_per_wake != null),
+      basis = (p) => (p.note_value_basis || "").split(":")[0],
+      // Reports on another note-value basis measure a different G, so the trend skips them.
+      history = (value.history || []).filter(
+        (p) => p.utility_usd_per_wake != null && (!latest || !p.note_value_basis || basis(p) === basis(latest)),
+      ),
       chart = $("value-trend"),
       rows = $("value-rows");
     chart.replaceChildren();
@@ -148,7 +152,7 @@
       (now == null
         ? "Utility is unknown"
         : "Utility " + per1000(now) + " per 1,000 wakes among valued rules" +
-          (history.length > 1 ? ", " + (now >= first ? "up" : "down") + " from " + per1000(first) + " at the first of " + history.length + " reports" : "")) +
+          (history.length > 1 ? ", " + (now >= first ? "up" : "down") + " from " + per1000(first) + " at the first of " + history.length + " " + basis(latest) + " reports" : "")) +
         ". " + valued + " of " + rules.length + " rules valued" + (valued < rules.length ? ", incomplete coverage" : "") +
         ((latest.unknown || []).length ? ". Unknown: " + latest.unknown.join("; ") : "") +
         ". A note is worth " + (g.mean == null ? "unknown" : signedMoney(g.mean) + " (" + signedMoney(g.lo) + " to " + signedMoney(g.hi) + ")") +
@@ -186,9 +190,22 @@
         r.call,
         percent(r.wake_share * 100),
         percent(r.need_for_learning * 100),
+        blockedBy(r),
       ].forEach((text) => row.append(node("td", text)));
       rows.append(row);
     }
+  }
+  // Why a rule has no utility: the cost terms still unknown in its report row.
+  function blockedBy(r) {
+    if (r.utility_usd_per_wake != null) return "—";
+    const missing = [
+      ["research", r.research_usd_per_wake],
+      ["attention", r.attention_usd_per_note],
+      ["judging", r.judging_usd_per_note],
+    ]
+      .filter(([, v]) => v == null)
+      .map(([name]) => name);
+    return missing.length ? missing.join(", ") + " cost" : "note value";
   }
   function renderMinds() {
     if (!data) return;
@@ -248,34 +265,6 @@
     for (const th of $("mind-headings").children)
       th.setAttribute("aria-sort", th.dataset.key === sortKey ? (descending ? "descending" : "ascending") : "none");
   }
-  function coverage(id, entries) {
-    const el = $(id);
-    while (el.children.length > entries.length) el.lastElementChild.remove();
-    entries.forEach(([label, value], index) => {
-      let item = el.children[index];
-      if (!item) {
-        item = node("div");
-        item.append(node("dt"), node("dd"));
-        el.append(item);
-      }
-      item.children[0].textContent = label;
-      item.children[1].textContent = number(value);
-    });
-  }
-  function netLabel(item) {
-    return item.net_usd == null ? signedMoney(item.known_net_usd) + " known subtotal" : signedMoney(item.net_usd);
-  }
-  // Utility sign: what the scored decisions say, complete or not.
-  function netValue(item) {
-    return item.net_usd ?? item.known_net_usd ?? null;
-  }
-  function verdict(item) {
-    const value = item.scored ? netValue(item) : null;
-    if (value == null) return { tone: "", text: "Not measured yet" };
-    if (value > 0) return { tone: "gain", text: "▲ Saving money" };
-    if (value < 0) return { tone: "loss", text: "▼ Losing money" };
-    return { tone: "", text: "Break-even" };
-  }
   function tone(el, value) {
     el.classList.toggle("gain", value === "gain");
     el.classList.toggle("loss", value === "loss");
@@ -289,8 +278,7 @@
     ]);
     const pageX = window.scrollX,
       pageY = window.scrollY;
-    const spend = data.spend,
-      utility = data.utility;
+    const spend = data.spend;
     const priced = hasPrice(spend);
     write("total-spend-label", priced ? "Priced background spend" : "Background tokens");
     write("total-spend", cost(spend));
@@ -312,24 +300,27 @@
     write("per-used", data.used ? costPerUsed(spend) : "No used notes yet");
     $("per-used").classList.toggle("words", !data.used);
     write("per-used-detail", priced ? unpriced(spend) : data.used ? "Metered runs only ÷ notes judged used" : "");
-    const measured = utility.scored > 0;
-    const call = verdict(utility);
+    // Headline: the latest value report, the same number the learning loop acts on.
+    const latest = data.value?.latest,
+      rules = latest?.rules || [],
+      valued = rules.filter((r) => r.utility_usd_per_wake != null).length,
+      now = latest?.utility_usd_per_wake;
+    const call =
+      now == null ? { tone: "", text: latest ? "No rule valued yet" : "Not measured yet" }
+      : now > 0 ? { tone: "gain", text: "▲ Saving money" }
+      : now < 0 ? { tone: "loss", text: "▼ Costing money" }
+      : { tone: "", text: "Break-even" };
     write("net-verdict", call.text);
     tone($("net-verdict"), call.tone);
-    write("net", measured ? signedMoney(netValue(utility)) : number(utility.paired) + " paired decisions");
+    write("net", now != null ? signedMoney(now * 1000) : latest ? valued + " of " + rules.length + " rules valued" : "—");
     tone($("net"), call.tone);
-    $("net").classList.toggle("words", !measured);
+    $("net").classList.toggle("words", now == null);
     write(
       "net-detail",
-      number(utility.scored) +
-        " of " +
-        number(utility.eligible) +
-        " decisions scored · " +
-        (!measured
-          ? "Selected decisions"
-          : utility.per_100_usd != null
-            ? signedMoney(utility.per_100_usd) + " per 100 decisions · Selected decisions"
-            : "Known subtotal, incomplete coverage · Selected decisions"),
+      !latest
+        ? "Waiting for the first value report"
+        : (now == null ? "" : valued + " of " + rules.length + " rules valued · ") +
+            "Report " + new Date(latest.generated).toLocaleString(),
     );
     const warnings = [];
     if (data.missing_rate_model)
@@ -352,49 +343,6 @@
     renderSparks();
     updateOptions("mind", data.mind_options || []);
     updateOptions("project", data.project_options || []);
-    coverage("coverage", [
-      ["Eligible decisions", utility.eligible],
-      ["Paired decisions", utility.paired],
-      ["Complete estimates", utility.estimated],
-      ["Unknown quality", utility.unknown_quality],
-      ["Unknown economics", utility.unknown_economics],
-      ["Scored decisions", utility.scored],
-    ]);
-    write(
-      "utility-detail",
-      measured && utility.net_usd == null
-        ? "The known subtotal uses available costs and decision evidence. Full population net needs complete coverage."
-        : "",
-    );
-    rows(
-      "version-rows",
-      utility.versions || [],
-      (v) => v.id,
-      (row, v) => {
-        cells(
-          row,
-          [v.name, v.id, number(v.scored), number(v.eligible), v.scored ? netLabel(v) : "Not measured yet"],
-          ["text-cell", "text-cell"],
-        );
-        tone(row.children[4], verdict(v).tone);
-        if (v.scored && v.net_usd == null) row.children[4].append(node("span", "Incomplete coverage", "status"));
-      },
-      5,
-    );
-    const inv = utility.inventor;
-    write(
-      "inventor-summary",
-      number(inv.children) +
-        " children · " +
-        money(inv.own_usd) +
-        " inventor spend · " +
-        number(inv.unpriced_calls) +
-        " calls unpriced · " +
-        netLabel(inv) +
-        " net rollup" +
-        (inv.net_usd == null ? " · Incomplete coverage" : ""),
-    );
-
     write(
       "records",
       number(data.ledger_rows) + " records read · " + number(data.unreadable_lines) + " unreadable lines",
@@ -660,24 +608,17 @@
   }
   function renderSparks() {
     const days = data.trend || [];
-    let net = 0;
     const values = [
       days.map((day) => unitValue(day.spend)),
       days.map((day) => day.used || 0),
       days.map((day) => unitPerUsed(day.spend)),
-      days.map((day) => {
-        if (!data.utility.scored || day.net_usd == null) return null;
-        net += day.net_usd;
-        return net;
-      }),
     ];
     const counts = [
       days.filter((day) => unitValue(day.spend) != null).length,
       days.filter((day) => day.used).length,
       days.filter((day) => unitPerUsed(day.spend) != null).length,
-      data.utility.scored ? days.filter((day) => day.net_usd != null).length : 0,
     ];
-    ["total-spend", "total-used", "per-used", "net"].forEach((id, index) => {
+    ["total-spend", "total-used", "per-used"].forEach((id, index) => {
       const svg = $(id + "-spark"),
         series = values[index],
         present = series.filter((value) => value != null);
@@ -1005,46 +946,38 @@
       );
     });
   }
-  function renderTimeline(id, title, items, step = false) {
+  function renderTimeline(id, title, items) {
     const all = items.flatMap((item) => item.points || []),
       card = chart(
         id,
         title,
-        ["Sub-mind", "Date and time", step ? "Interval" : "Used rate", "Used", "Settled"],
+        ["Sub-mind", "Date and time", "Used rate", "Used", "Settled"],
         items.flatMap((item) =>
           (item.points || []).map((point) => [
             item.name,
             new Date(point.at * 1000).toLocaleString(),
-            step ? exact(point.value) : percent(point.value),
-            step ? "" : number(point.used),
-            step ? "" : number(point.settled),
+            percent(point.value),
+            number(point.used),
+            number(point.settled),
           ]),
         ),
         all.length,
-        step ? "No interval changes recorded in this slice." : "No settled verdicts recorded in this slice.",
+        "No settled verdicts recorded in this slice.",
       );
-    // Fit the interval axis to the data: learned intervals sit far below the 1,000-step ceiling.
-    const max = step ? niceMax(Math.max(100, ...all.map((point) => point.value)) * 1.2) : 100,
-      p = axis(card, max, { format: step ? number : (value) => number(value) + "%", left: 54 });
+    const max = 100,
+      p = axis(card, max, { format: (value) => number(value) + "%", left: 54 });
     const minAt = Math.min(...all.map((point) => point.at)),
       maxAt = Math.max(...all.map((point) => point.at)),
       span = maxAt - minAt || 86400;
     const x = (at) => p.left + p.width * (all.length === 1 ? 0.5 : (at - minAt) / span),
       y = (value) => p.bottom - (p.height * value) / max;
-    for (const target of step ? [25, 1000].filter((bound) => bound <= max) : []) {
-      line(card, p.left, y(target), card.width - p.right, y(target), "reference");
-      text(card, card.width - p.right, y(target) - 5, number(target) + " turns", "end");
-    }
+
     items.forEach((item) => {
       const points = item.points || [];
       if (!points.length) return;
       let d = "";
       points.forEach((point, i) => {
-        d += i
-          ? step
-            ? "H" + x(point.at) + "V" + y(point.value)
-            : "L" + x(point.at) + " " + y(point.value)
-          : "M" + x(point.at) + " " + y(point.value);
+        d += (i ? "L" : "M") + x(point.at) + " " + y(point.value);
       });
       card.svg.append(svgNode("path", { d, class: "line-mark " + seriesClass(item.color) }));
       points.forEach((point) =>
@@ -1067,14 +1000,12 @@
           ? [
               item.name +
                 " · " +
-                (step
-                  ? exact(point.value) + " turns"
-                  : percent(point.value) +
-                    " · " +
-                    number(point.used) +
-                    " used / " +
-                    number(point.settled) +
-                    " settled"),
+                percent(point.value) +
+                " · " +
+                number(point.used) +
+                " used / " +
+                number(point.settled) +
+                " settled",
             ]
           : [];
       });
@@ -1504,94 +1435,6 @@
       outcomes.map(([, label, color]) => [label, color]),
     );
   }
-  function renderWaterfall() {
-    const utility = data.utility,
-      items = utility.waterfall || [],
-      card = chart(
-        "utility",
-        "Measured utility",
-        ["Component", "Change", "From", "To"],
-        items.map((item) => [item.name, preciseMoney(item.value), preciseMoney(item.from), preciseMoney(item.to)]),
-        utility.scored,
-        "Net savings need comparable decisions with the same acceptance test and horizon. Record both arms as a pair, or supply evidenced estimates of avoided research, rework, verification, and harm.",
-        "utility-chart",
-      );
-    let command = card.section.querySelector(".utility-command");
-    if (!utility.scored) {
-      if (!command) {
-        command = node(
-          "code",
-          "subconscious utility record FILE",
-          "utility-command",
-        );
-        card.section.append(command);
-      }
-      return;
-    }
-    if (command) command.remove();
-    card.status.textContent =
-      number(utility.scored) +
-      " scored decisions · " +
-      number(utility.paired) +
-      " paired · " +
-      (utility.net_usd == null ? "Known subtotal with incomplete coverage" : "Complete population coverage");
-    card.status.hidden = false;
-    if (!items.length) return;
-    card.svg.hidden = false;
-    card.readout.hidden = false;
-    const min = Math.min(0, ...items.flatMap((item) => [item.from, item.to])),
-      max = Math.max(0, ...items.flatMap((item) => [item.from, item.to])),
-      range = max - min || 1,
-      left = 66,
-      right = 18,
-      top = 22,
-      bottom = 200,
-      width = card.width - left - right,
-      slot = width / items.length,
-      barWidth = Math.min(24, slot * 0.6),
-      y = (value) => bottom - ((value - min) / range) * (bottom - top);
-    for (let i = 0; i <= 4; i++) {
-      const value = min + (range * i) / 4,
-        cy = y(value);
-      line(card, left, cy, card.width - right, cy, value === 0 ? "baseline" : "gridline");
-      text(card, left - 9, cy + 4, money(value), "end");
-    }
-    line(card, left, y(0), card.width - right, y(0), "baseline");
-    const short = {
-      "avoided research": "Research",
-      "avoided rework": "Rework",
-      "extra verification": "Verify",
-      "extra harm": "Harm",
-      "paired comparison delta": "Paired",
-      "background spend": "Spend",
-      net: "Net",
-    };
-    items.forEach((item, i) => {
-      const x = left + slot * (i + 0.5),
-        height = Math.abs(y(item.to) - y(item.from)),
-        isNet = i === items.length - 1,
-        color = isNet ? 2 : item.value >= 0 ? 0 : 1;
-      bar(
-        card,
-        x - barWidth / 2,
-        Math.min(y(item.from), y(item.to)),
-        barWidth,
-        Math.max(1, height),
-        color,
-        item.name + " · " + preciseMoney(item.value) + " · " + preciseMoney(item.from) + " to " + preciseMoney(item.to),
-        "utility-" + i,
-        true,
-      );
-      if (i < items.length - 1)
-        line(card, x + barWidth / 2, y(item.to), x + slot - barWidth / 2, y(item.to), "waterfall-connector");
-      text(card, x, bottom + 23, short[item.name] || item.name, "middle");
-    });
-    legend(card, [
-      ["Avoided cost", 0],
-      ["Added cost", 1],
-      ["Net", 2],
-    ]);
-  }
   function renderAnalytics() {
     if (!data) return;
     const focus = document.activeElement?.dataset.mark;
@@ -1606,9 +1449,9 @@
     renderLag();
     renderCost();
     renderHeatmap();
-    renderTimeline("intervals", "Wake interval history", data.intervals || [], true);
+
     renderProjects();
-    renderWaterfall();
+
     if (focus) {
       const target = Array.from(document.querySelectorAll("[data-mark]")).find((el) => el.dataset.mark === focus);
       if (target) target.focus({ preventScroll: true });

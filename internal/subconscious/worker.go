@@ -323,13 +323,20 @@ func withoutCodexTools(ctx context.Context, command []string, cwd string) ([]str
 		return nil, errors.New("cannot enumerate Codex MCP servers")
 	}
 	var servers []struct {
-		Name string `json:"name"`
+		Name    string `json:"name"`
+		Enabled *bool  `json:"enabled"`
 	}
 	if json.Unmarshal(data, &servers) != nil || servers == nil {
 		return nil, errors.New("invalid Codex MCP server list")
 	}
 	// CLI override paths split on dots and do not support quoted key segments.
 	for _, server := range servers {
+		// Overriding a server that is already off can create a table with no
+		// transport for one Codex supplies itself (codex_app), which stops Codex
+		// from starting at all.
+		if server.Enabled != nil && !*server.Enabled {
+			continue
+		}
 		if !safeMCPName.MatchString(server.Name) {
 			return nil, errors.New("unsupported Codex MCP server name")
 		}

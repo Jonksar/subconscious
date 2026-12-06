@@ -372,9 +372,7 @@ func TestDashboardAnalyticsFromLedger(t *testing.T) {
 	if len(data.Heatmap) != 168 || data.Heatmap[13].Count != 12 || data.Heatmap[13].Level != 5 {
 		t.Fatalf("Monday 13:00 = %+v", data.Heatmap[13])
 	}
-	if len(data.Intervals) != 2 || data.Intervals[0].Points[len(data.Intervals[0].Points)-1].Value != 120 {
-		t.Fatalf("intervals = %+v", data.Intervals)
-	}
+
 	if len(data.Projects) != 2 || data.Projects[0].Name != "one" || data.Projects[0].NoteUsed != 1 ||
 		data.Projects[1].Name != "two" || data.Projects[1].Declined != 3 || data.Projects[1].Silent != 1 {
 		t.Fatalf("projects = %+v", data.Projects)
@@ -431,9 +429,9 @@ func TestDashboardKeepsSubMindColorsAcrossFiltersAndFoldsTail(t *testing.T) {
 	}
 	full := dashboardJSON(t, a, "days=1")
 	// "Other" folds three sub-minds: 15 verdicts, plotted from the fifth.
-	if len(full.Minds) != 10 || len(full.UsedRate) != 8 || len(full.Intervals) != 0 ||
+	if len(full.Minds) != 10 || len(full.UsedRate) != 8 ||
 		full.UsedRate[0].Name != "Other" || full.UsedRate[0].Color != -1 || len(full.UsedRate[0].Points) != 11 {
-		t.Fatalf("folded verdict series = %+v, unchanged intervals = %+v", full.UsedRate, full.Intervals)
+		t.Fatalf("folded verdict series = %+v", full.UsedRate)
 	}
 	for _, query := range []string{"days=1&mind=mind-5", "days=1&project=odd"} {
 		selected := dashboardJSON(t, a, query)
