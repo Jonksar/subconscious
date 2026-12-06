@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"testing"
 	"time"
@@ -49,6 +51,163 @@ func TestDashboardKeepsFirstAttemptFinish(t *testing.T) {
 	other := dashboardJSON(t, a, "basis=quota_estimate")
 	if other.Spend.PricedUSD != nil || other.Spend.UnpricedRuns != 2 || other.Spend.Tokens != data.Spend.Tokens {
 		t.Fatalf("first terminal crossed basis: %+v", other.Spend)
+	}
+}
+
+func dashboardHistoricalSpend(t *testing.T, phase, basis string, jobStart, attemptStart, finished time.Time, undatedStart bool, calls []pricedCall, log string) dashboardSpend {
+	t.Helper()
+	a := app{state: t.TempDir()}
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	if !jobStart.IsZero() {
+		checkinRows(t, ledger, map[string]any{"event": "started", "job": "job", "agent": "alpha", "at": jobStart.Unix()})
+	}
+	row := map[string]any{"event": "finished", "job": "job", "agent": "alpha", "at": finished.Unix(), "priced_calls": calls}
+	if phase == "row only" {
+		delete(row, "priced_calls")
+		row["model"], row["input_tokens"], row["cached_input_tokens"], row["output_tokens"] = "m", 1_000_000, 0, 0
+	} else if phase != "research" {
+		family := "utility_attempt"
+		if phase == "inventor" {
+			family = "inventor_call"
+		}
+		if undatedStart {
+			checkinRows(t, ledger, map[string]any{"event": family + "_started", "job": "job", "agent": "alpha", "phase": phase, "attempt_id": "attempt", "at": 0})
+		}
+		if !attemptStart.IsZero() {
+			checkinRows(t, ledger, map[string]any{"event": family + "_started", "job": "job", "agent": "alpha", "phase": phase, "attempt_id": "attempt", "at": attemptStart.Unix()})
+		}
+		row["event"], row["phase"], row["attempt_id"] = family+"_finished", phase, "attempt"
+	}
+	checkinRows(t, ledger, row)
+	if log != "" {
+		path := filepath.Join(a.state, "runs", "job")
+		if phase == "binding" {
+			path = filepath.Join(path, "binding")
+		}
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "codex.log"), []byte(log), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := dashboardJSON(t, a, "days=14&basis="+basis)
+	if data.PriceError != "" {
+		t.Fatalf("price card: %s", data.PriceError)
+	}
+	return data.Spend
+}
+
+func TestDashboardHistoricalPricingUsesCallStart(t *testing.T) {
+	testAgentsDir(t)
+	midnight := time.Now().UTC().Truncate(24 * time.Hour)
+	before, after := midnight.Add(-time.Minute), midnight.Add(time.Minute)
+	old := priceRate{Model: "m", Version: "old", Effective: before.Format(time.DateOnly), Basis: "api", Input: 1, Output: 1, AcceptRequested: true}
+	current := old
+	current.Version, current.Effective, current.Input = "current", midnight.Format(time.DateOnly), 10
+	for _, phase := range []string{"research", "row only", "binding", "judge", "inventor"} {
+		for _, tc := range []struct {
+			name                   string
+			job, attempt, priced   time.Time
+			missingRate, noConsent bool
+			quota                  bool
+			undated                bool
+			want                   float64
+			known                  bool
+		}{
+			{name: "crosses rate date", job: before, attempt: before, want: 1, known: true},
+			{name: "persisted time wins", job: after, attempt: after, priced: before, want: 1, known: true},
+			{name: "persisted without starts", priced: before, want: 1, known: true},
+			{name: "quota historical start", job: before, attempt: before, quota: true, want: 1, known: true},
+			{name: "missing attempt start", job: before, want: 1, known: true},
+			{name: "attempt after job", job: before, attempt: after, want: 10, known: true},
+			{name: "first positive attempt start", job: before, attempt: after, undated: true, want: 10, known: true},
+			{name: "no start"},
+			{name: "no historical rate", job: before, attempt: before, missingRate: true},
+			{name: "no historical consent", job: before, attempt: before, noConsent: true},
+		} {
+			if phase == "row only" && !tc.priced.IsZero() || (phase == "research" || phase == "row only") && (tc.name == "attempt after job" || tc.undated) {
+				continue
+			}
+			t.Run(phase+"/"+tc.name, func(t *testing.T) {
+				historical := old
+				latest, basis := current, "api"
+				if tc.quota {
+					basis = "quota_estimate"
+					historical.Basis, latest.Basis = basis, basis
+				}
+				historical.AcceptRequested = !tc.noConsent
+				book := priceBook{Schema: 1, Rates: []priceRate{latest}}
+				if !tc.missingRate {
+					book.Rates = append(book.Rates, historical)
+				}
+				card := filepath.Join(t.TempDir(), "prices.json")
+				if err := writeJSON(card, book); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+				calls := []pricedCall{{Requested: "m", PricedAt: tc.priced, Usage: &tokenUsage{Input: 1_000_000}}}
+				spend := dashboardHistoricalSpend(t, phase, basis, tc.job, tc.attempt, after.Add(time.Minute), tc.undated, calls, "")
+				unknown := 1
+				if tc.known {
+					unknown = 0
+				}
+				if (spend.PricedUSD != nil) != tc.known || spend.PricedUSD != nil && !near(*spend.PricedUSD, tc.want) || spend.UnpricedRuns != unknown || spend.Tokens != (dashboardTokens{Uncached: 1_000_000, Runs: 1}) {
+					t.Fatalf("spend = %+v, want known=%v, USD=%g", spend, tc.known, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestDashboardHistoricalPricingRespectsRetainedIdentity(t *testing.T) {
+	testAgentsDir(t)
+	rate := priceRate{Model: "m", Version: "v1", Effective: "2000-01-01", Basis: "api", Input: 1, Output: 1, AcceptRequested: true}
+	card := filepath.Join(t.TempDir(), "prices.json")
+	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{rate}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	start := time.Now().Add(-time.Hour)
+	const clean = `{"type":"turn.completed","model":"m","usage":{}}`
+	for _, phase := range []string{"research", "row only", "binding", "judge", "inventor"} {
+		for _, tc := range []struct {
+			name, model, identity, log string
+			frozen, known              bool
+		}{
+			{name: "missing log", known: true},
+			{name: "matching log", model: "m", identity: "reported", log: clean, known: true},
+			{name: "unreported log", log: `{"type":"turn.completed","usage":{}}`, known: true},
+			{name: "contrary log", model: "m", identity: "reported", log: clean + "\n" + `{"model":"other"}`},
+			{name: "conflicting serving models", log: clean + "\n" + `{"type":"turn.completed","model":"other","usage":{}}`},
+			{name: "incomplete scan", log: clean + "\n" + strings.Repeat("x", 256*1024)},
+			{name: "stored rejection", model: "m", identity: "rejected", log: clean},
+			{name: "stored different model", model: "other", log: clean},
+			{name: "frozen bill", model: "m", identity: "reported", log: clean + "\n" + `{"model":"other"}`, frozen: true, known: true},
+		} {
+			if phase == "row only" && (tc.identity == "rejected" || tc.model == "other" || tc.frozen) {
+				continue
+			}
+			t.Run(phase+"/"+tc.name, func(t *testing.T) {
+				call := pricedCall{Requested: "m", Model: tc.model, Identity: tc.identity, Usage: &tokenUsage{Input: 1_000_000}}
+				want := 1.0
+				if tc.frozen {
+					call.USD, call.Rate, want = usdPtr(.25), &rate, .25
+				}
+				known := tc.known
+				if (phase == "judge" || phase == "inventor") && tc.log != "" {
+					known = tc.identity != "rejected" && tc.model != "other"
+				}
+				spend := dashboardHistoricalSpend(t, phase, "api", start, start, start.Add(time.Minute), false, []pricedCall{call}, tc.log)
+				unknown := 1
+				if known {
+					unknown = 0
+				}
+				if (spend.PricedUSD != nil) != known || spend.PricedUSD != nil && !near(*spend.PricedUSD, want) || spend.UnpricedRuns != unknown || spend.Tokens != (dashboardTokens{Uncached: 1_000_000, Runs: 1}) {
+					t.Fatalf("spend = %+v, want known=%v, USD=%g", spend, known, want)
+				}
+			})
+		}
 	}
 }
 
