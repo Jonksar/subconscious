@@ -399,12 +399,32 @@ type valueReport struct {
 	Unknown           []string             `json:"unknown,omitempty"`
 }
 
-func known(calls []pricedCall) apiCost {
+func known(calls []pricedCall, book priceBook, at time.Time, log string) apiCost {
 	if len(calls) == 0 {
 		return apiCost{}
 	}
 	total := sumCosts()
 	for _, c := range calls {
+		if c.USD == nil {
+			if c.Identity == "rejected" || c.Identity == "different" || c.Model != "" && c.Model != c.Requested {
+				return apiCost{}
+			}
+			if log != "" {
+				if _, err := os.Stat(log); err == nil {
+					pricedAt := at
+					if !c.PricedAt.IsZero() {
+						pricedAt = c.PricedAt
+					}
+					proof := codexBill(log, c.Requested, nil, book, pricedAt)
+					if proof.Identity == "rejected" || proof.Identity == "different" {
+						return apiCost{}
+					}
+				} else if !os.IsNotExist(err) {
+					return apiCost{}
+				}
+			}
+		}
+		c = repriceCall(c, book, at)
 		if c.USD == nil || c.Rate == nil || c.Rate.Basis != "api" {
 			return apiCost{}
 		}
@@ -509,10 +529,13 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	type costAttempt struct {
 		calls    []pricedCall
 		finished bool
+		at       time.Time
 	}
 	type job struct {
 		rule       *ruleValue
 		transcript string
+		started    time.Time
+		log        string
 		research   []apiCost
 		tokens     float64
 		at         float64 // delivery, or expiry for a note that never arrived
@@ -536,11 +559,22 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 				rules[key] = &ruleValue{Agent: row.Agent, Stimulus: stimulus}
 			}
 			rules[key].Wakes++
-			jobs[row.Job] = &job{rule: rules[key], transcript: row.Transcript}
+			j := &job{rule: rules[key], transcript: row.Transcript, started: dashboardTime(row.At)}
+			if row.Job != "" && row.Job == safeSession(row.Job) {
+				j.log = filepath.Join(a.state, "runs", row.Job, "codex.log")
+			}
+			jobs[row.Job] = j
 		case j == nil:
 		case row.Event == "finished":
 			j.tokens = float64(len(row.Note)) / 4
-			j.research = append(j.research, known(row.Calls))
+			calls := row.Calls
+			if len(calls) == 0 && row.InputTokens != nil && row.CachedTokens != nil && row.OutputTokens != nil &&
+				*row.CachedTokens >= 0 && *row.InputTokens >= *row.CachedTokens && *row.OutputTokens >= 0 {
+				// Runs logged before per-call bills carry their usage on the row.
+				calls = []pricedCall{{Requested: row.Model, Usage: &tokenUsage{Input: *row.InputTokens - *row.CachedTokens,
+					CacheRead: *row.CachedTokens, Output: *row.OutputTokens}}}
+			}
+			j.research = append(j.research, known(calls, book, j.started, j.log))
 		case row.Event == "delivered" && !j.delivered: // a note delivered again is still one note
 			j.rule.Notes++
 			j.at, j.delivered, j.held = row.At, true, row.WithholdP
@@ -566,7 +600,13 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			}
 			attempt := (*attempts)[id]
 			if !attempt.finished {
+				if row.Event == "utility_attempt_started" && row.At > 0 && attempt.at.IsZero() {
+					attempt.at = dashboardTime(row.At)
+				}
 				attempt.calls, attempt.finished = row.Calls, row.Event == "utility_attempt_finished"
+				if attempt.finished && attempt.at.IsZero() {
+					attempt.at = j.started
+				}
 				(*attempts)[id] = attempt
 			}
 		case row.Event == "reviewed" && row.Verdict != "unclear":
@@ -595,7 +635,11 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		for _, attempt := range j.binding {
 			cost := apiCost{}
 			if attempt.finished {
-				cost = known(attempt.calls)
+				log := ""
+				if j.log != "" {
+					log = filepath.Join(filepath.Dir(j.log), "binding", "codex.log")
+				}
+				cost = known(attempt.calls, book, attempt.at, log)
 			}
 			research = sumCosts(research, cost)
 		}
@@ -605,7 +649,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			for _, attempt := range j.judging {
 				cost := apiCost{}
 				if attempt.finished {
-					cost = known(attempt.calls)
+					cost = known(attempt.calls, book, attempt.at, "")
 				}
 				total = sumCosts(total, cost)
 			}

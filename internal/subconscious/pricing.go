@@ -63,7 +63,8 @@ type priceBook struct {
 type pricedCall struct {
 	Model     string      `json:"model,omitempty"`
 	Requested string      `json:"requested_model,omitempty"`
-	Identity  string      `json:"identity,omitempty"` // "requested" when no model was reported
+	Identity  string      `json:"identity,omitempty"`
+	PricedAt  time.Time   `json:"priced_at,omitzero"`
 	Usage     *tokenUsage `json:"usage"`
 	Rate      *priceRate  `json:"rate"`
 	USD       *float64    `json:"usd"`
@@ -175,6 +176,36 @@ func priceCall(model string, usage *tokenUsage, rate *priceRate) pricedCall {
 	return bill
 }
 
+func repriceCall(bill pricedCall, book priceBook, at time.Time) pricedCall {
+	if bill.USD != nil {
+		return bill
+	}
+	if !bill.PricedAt.IsZero() {
+		at = bill.PricedAt
+	}
+	if at.IsZero() {
+		return bill
+	}
+	requested := book.rate(bill.Requested, at)
+	switch bill.Identity {
+	case "", "unreported", "requested":
+		if requested == nil || !requested.AcceptRequested || bill.Model != "" && bill.Model != bill.Requested {
+			return bill
+		}
+		bill.Model, bill.Identity = bill.Requested, "requested"
+	case "reported", "different":
+		if requested != nil && requested.AcceptRequested && (bill.Identity == "different" || bill.Model != bill.Requested) {
+			bill.Identity = "rejected"
+			return bill
+		}
+	default:
+		return bill
+	}
+	priced := priceCall(bill.Model, bill.Usage, book.rate(bill.Model, at))
+	bill.Rate, bill.USD = priced.Rate, priced.USD
+	return bill
+}
+
 // input_tokens includes cached reads and, when reported, cache writes; the
 // three classes are split so each takes its own rate.
 func codexUsage(usage map[string]json.RawMessage) *tokenUsage {
@@ -197,16 +228,13 @@ func codexUsage(usage map[string]json.RawMessage) *tokenUsage {
 
 func codexBill(path, requested string, usage map[string]json.RawMessage, book priceBook, at time.Time) pricedCall {
 	// The startup header reports the session model. JSON logs may instead identify it on the usage event.
-	// unreported: the whole log was read and no line named a model.
-	model, unreported := "", false
-	requestedRate := book.rate(requested, at)
-	acceptRequested := requestedRate != nil && requestedRate.AcceptRequested
+	model, identity := "", "rejected"
 	different := false
 	if file, err := os.Open(path); err == nil {
 		defer file.Close()
 		scanner := bufio.NewScanner(file)
 		scanner.Buffer(make([]byte, 4096), 256*1024)
-		header, seen := false, false
+		header, seen, conflict := false, false, false
 		var scanModels func(any)
 		scanModels = func(value any) {
 			switch value := value.(type) {
@@ -247,38 +275,36 @@ func codexBill(path, requested string, usage map[string]json.RawMessage, book pr
 				(event.Type == "turn.completed" || event.Type == "turn.failed") && event.Model != "" {
 				reported = event.Model
 			}
-			if acceptRequested {
-				var value any
-				if json.Unmarshal(scanner.Bytes(), &value) == nil {
-					scanModels(value)
-				}
+			var value any
+			if json.Unmarshal(scanner.Bytes(), &value) == nil {
+				scanModels(value)
 			}
 			if reported != "" {
 				seen = true
 				different = different || reported != requested
 				if model != "" && model != reported {
 					model = ""
+					conflict = true
 					break
 				}
 				model = reported
 			}
 		}
-		unreported = scanner.Err() == nil && !seen
 		if scanner.Err() != nil {
 			model = ""
+		} else if !conflict {
+			switch {
+			case !seen:
+				identity = "unreported"
+			case model != "" && different:
+				identity = "different"
+			case model != "":
+				identity = "reported"
+			}
 		}
 	}
-	identity := ""
-	if unreported && acceptRequested {
-		model, identity = requested, "requested"
-	}
-	rate := book.rate(model, at)
-	if acceptRequested && different {
-		rate = nil
-	}
-	bill := priceCall(model, codexUsage(usage), rate)
-	bill.Requested, bill.Identity = requested, identity
-	return bill
+	return repriceCall(pricedCall{Model: model, Requested: requested, Identity: identity,
+		PricedAt: at, Usage: codexUsage(usage)}, book, at)
 }
 
 func addBills(bills []pricedCall, basis string) (float64, int) {

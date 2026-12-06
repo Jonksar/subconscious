@@ -243,7 +243,7 @@ func TestCodexRequestedIdentityNeedsCardOptIn(t *testing.T) {
 	opted := priceBook{Schema: 1, Rates: []priceRate{rate}}
 
 	write(unreported)
-	if bill := codexBill(path, "luna", lastUsage(path), strict, time.Now()); bill.USD != nil || bill.Identity != "" {
+	if bill := codexBill(path, "luna", lastUsage(path), strict, time.Now()); bill.USD != nil || bill.Identity != "unreported" {
 		t.Fatalf("priced without the card's opt-in: %+v", bill)
 	}
 	bill := codexBill(path, "luna", lastUsage(path), opted, time.Now())
@@ -253,7 +253,7 @@ func TestCodexRequestedIdentityNeedsCardOptIn(t *testing.T) {
 		t.Fatalf("opted-in bill = %+v, want $%g as requested", bill, want)
 	}
 	write(strings.Replace(unreported, `"usage":`, `"model":"other","usage":`, 1))
-	if bill := codexBill(path, "luna", lastUsage(path), opted, time.Now()); bill.USD != nil || bill.Identity != "" {
+	if bill := codexBill(path, "luna", lastUsage(path), opted, time.Now()); bill.USD != nil || bill.Identity != "rejected" {
 		t.Fatalf("a reported different model was overridden: %+v", bill)
 	}
 	write(strings.Replace(unreported, `"cache_write_input_tokens":100`, `"cache_write_input_tokens":500`, 1))
@@ -328,6 +328,7 @@ printf '%s' '{"repeats":false,"useful":false,"sources":[]}' > "$2"`))
 					t.Fatal(err)
 				}
 				t.Setenv("SUBCONSCIOUS_PRICE_CARD", pricePath)
+				before := time.Now()
 				var out, stderr bytes.Buffer
 				if code := a.run([]string{"research", "Check cache expiry."}, nil, &out, &stderr); code != 0 || stderr.Len() != 0 {
 					t.Fatalf("research exited %d: stdout %s, stderr %s", code, &out, &stderr)
@@ -345,16 +346,19 @@ printf '%s' '{"repeats":false,"useful":false,"sources":[]}' > "$2"`))
 					t.Fatalf("priced calls = %s: %v", data, err)
 				}
 				bill := bills[0]
+				if bill.PricedAt.Before(before) || bill.PricedAt.After(time.Now()) {
+					t.Fatalf("call pricing time = %v, command started %v", bill.PricedAt, before)
+				}
 				priced := tc.strict
 				if opt {
 					priced = tc.opted
 				}
-				identity, model := "", tc.observed
+				model := tc.observed
 				if opt && tc.fallback {
-					identity, model = "requested", "luna"
+					model = "luna"
 				}
-				if (bill.USD != nil) != priced || bill.Identity != identity || bill.Requested != "luna" || bill.Model != model {
-					t.Fatalf("bill = %s, want priced=%v, model=%q, identity=%q", data, priced, model, identity)
+				if (bill.USD != nil) != priced || (bill.Identity == "requested") != (opt && tc.fallback) || bill.Requested != "luna" || bill.Model != model {
+					t.Fatalf("bill = %s, want priced=%v, model=%q, requested identity=%v", data, priced, model, opt && tc.fallback)
 				}
 				if bill.Usage == nil || *bill.Usage != (tokenUsage{Input: 300, CacheRead: 600, CacheWrite: 100, Output: 50}) {
 					t.Fatalf("usage = %+v", bill.Usage)
@@ -369,6 +373,17 @@ printf '%s' '{"repeats":false,"useful":false,"sources":[]}' > "$2"`))
 					}
 				} else if bill.Rate != nil {
 					t.Fatalf("unpriced call retained a rate: %s", data)
+				}
+				t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+				for _, phase := range []string{"research", "binding", "judge"} {
+					rule := valueBillingRule(t, phase, bills, before, time.Now(), false, "")
+					cost := rule.Research
+					if phase == "judge" {
+						cost = rule.Judging
+					}
+					if (cost != nil) != priced {
+						t.Fatalf("%s value cost = %v, runtime priced=%v, bill=%s", phase, cost, priced, data)
+					}
 				}
 			})
 		}
