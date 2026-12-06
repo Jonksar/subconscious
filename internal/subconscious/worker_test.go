@@ -441,7 +441,7 @@ printf '%s' '{}' > "$2"`))
 		t.Fatalf("MCP enumeration cwd = %q, want %q", cwd, wantCwd)
 	}
 	args := workerRead(t, filepath.Join(dir, "args"))
-	for _, flag := range []string{"mcp_servers.local-tools.enabled=false", "mcp_servers.other_server.enabled=false", "features.apps=false", "agents.enabled=false", "features.multi_agent=false", "features.goals=false", "features.sleep_tool=false", "features.view_image=false", "features.browser_use=false", "features.computer_use=false", "features.image_generation=false", "tools.update_plan=false", "tools.experimental_request_user_input=false"} {
+	for _, flag := range []string{"mcp_servers.local-tools.enabled=false", "mcp_servers.other_server.enabled=false", "features.apps=false", "agents.enabled=false", "features.multi_agent=false", "features.goals=false", "features.sleep_tool=false", "features.view_image=false", "features.browser_use=false", "features.computer_use=false", "features.image_generation=false", "tools.update_plan.enabled=false", "tools.experimental_request_user_input.enabled=false"} {
 		if !strings.Contains(args, flag+"\n") {
 			t.Errorf("missing tool restriction %q", flag)
 		}

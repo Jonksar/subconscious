@@ -347,7 +347,7 @@ func withoutCodexTools(ctx context.Context, command []string, cwd string) ([]str
 		"features.sleep_tool=false", "features.view_image=false", "features.browser_use=false",
 		"features.browser_use_external=false", "features.in_app_browser=false", "features.computer_use=false",
 		"features.image_generation=false", "features.code_mode=false", "features.skill_search=false",
-		"features.request_permissions_tool=false", "tools.update_plan=false", "tools.experimental_request_user_input=false",
+		"features.request_permissions_tool=false", "tools.update_plan.enabled=false", "tools.experimental_request_user_input.enabled=false",
 	} {
 		command = append(command[:len(command)-1], "-c", override, "-")
 	}
