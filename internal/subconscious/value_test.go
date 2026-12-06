@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -1595,24 +1596,165 @@ func valueCalls(t *testing.T, a app, calls map[string]string) {
 	}
 }
 
-func TestKnownRepricesRecordedUsageUnderTheCurrentCard(t *testing.T) {
-	at := valueT0
-	accept := valueBook.Rates[0]
-	accept.AcceptRequested = true
-	book := priceBook{Schema: 1, Rates: []priceRate{accept}}
+func valueBillingRule(t *testing.T, phase string, calls any, started, finished time.Time, missingStart bool, log string) *ruleValue {
+	t.Helper()
+	a := app{state: t.TempDir()}
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	checkinRows(t, ledger, map[string]any{"event": "started", "job": "job", "agent": "mind", "stimulus": "prompt", "at": started.Unix()})
+	row := map[string]any{"event": "finished", "job": "job", "at": finished.Unix(), "priced_calls": calls}
+	if phase == "research" {
+		if calls == nil {
+			row["model"], row["input_tokens"], row["cached_input_tokens"], row["output_tokens"] = "m", 2_000_000, 1_000_000, 1_000_000
+		}
+	} else {
+		checkinRows(t, ledger, map[string]any{"event": "finished", "job": "job", "at": finished.Unix(), "priced_calls": []map[string]any{{"usd": .25, "rate": valueBook.Rates[0]}}})
+		checkinRows(t, ledger, map[string]any{"event": "delivered", "job": "job", "at": finished.Unix()})
+		if !missingStart {
+			checkinRows(t, ledger, map[string]any{"event": "utility_attempt_started", "job": "job", "phase": phase, "attempt_id": "attempt", "at": started.Unix()})
+		}
+		row["event"], row["phase"], row["attempt_id"] = "utility_attempt_finished", phase, "attempt"
+	}
+	checkinRows(t, ledger, row)
+	if log != "" && phase != "judge" {
+		path := filepath.Join(a.state, "runs", "job")
+		if phase == "binding" {
+			path = filepath.Join(path, "binding")
+		}
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "codex.log"), []byte(log), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"value", "3"}, nil, &out, &stderr); code != 0 {
+		t.Fatalf("value exited %d: %s", code, &stderr)
+	}
+	var report valueReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.Rules) != 1 {
+		t.Fatalf("value report = %s, error = %v", &out, err)
+	}
+	return report.Rules[0]
+}
+
+func TestValueRepricingPreservesIdentityEvidence(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	rate := valueBook.Rates[0]
+	rate.AcceptRequested = true
+	other := rate
+	other.Model, other.Input, other.Output = "other", 10, 50
+	card := filepath.Join(t.TempDir(), "prices.json")
+	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{rate, other}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	at := time.Now().Add(-time.Hour)
 	usage := &tokenUsage{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}
-	if c := known([]pricedCall{{Requested: "m", Usage: usage}}, book, at); !c.known || c.usd != 1+.1+5 {
-		t.Fatalf("unpriced call with recorded usage = %+v", c)
+	const reported = `{"type":"turn.completed","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":0}}`
+	for _, tc := range []struct {
+		name, model, identity, log string
+		known                      bool
+	}{
+		{"reported", "m", "reported", "", true},
+		{"unreported", "", "unreported", "", true},
+		{"previously requested", "m", "requested", "", true},
+		{"different model", "other", "different", "", false},
+		{"nested different model", "m", "different", "", false},
+		{"conflicting models", "", "rejected", "", false},
+		{"failed scan", "", "rejected", "", false},
+		{"legacy ambiguous", "m", "", "", false},
+		{"legacy empty model", "", "", "", false},
+		{"legacy verified log", "m", "", reported, true},
+		{"legacy unreported log", "", "", `{"type":"turn.completed","usage":{}}`, true},
+		{"legacy nested conflict", "m", "", reported + "\n" + `{"model":"other"}`, false},
+		{"legacy serving conflict", "", "", reported + "\n" + strings.Replace(reported, `"m"`, `"other"`, 1), false},
+		{"legacy incomplete scan", "", "", reported + "\n" + strings.Repeat("x", 256*1024), false},
+	} {
+		for _, phase := range []string{"research", "binding", "judge"} {
+			t.Run(tc.name+"/"+phase, func(t *testing.T) {
+				calls := []pricedCall{{Model: tc.model, Requested: "m", Identity: tc.identity, Usage: usage}}
+				rule := valueBillingRule(t, phase, calls, at, at.Add(time.Minute), false, tc.log)
+				cost, want := rule.Research, 6.1
+				if phase == "binding" {
+					want = 6.35
+				} else if phase == "judge" {
+					cost = rule.Judging
+				}
+				known := tc.known && !(phase == "judge" && tc.log != "")
+				if (cost != nil) != known || cost != nil && !near(*cost, want) {
+					t.Fatalf("%s cost = %v, want known=%v, USD=%g", phase, cost, known, want)
+				}
+			})
+		}
 	}
-	// Without the card's consent to price the requested model, or without usage, it stays unknown.
-	if c := known([]pricedCall{{Requested: "m", Usage: usage}}, valueBook, at); c.known {
-		t.Fatalf("priced without consent: %+v", c)
-	}
-	if c := known([]pricedCall{{Requested: "m"}}, book, at); c.known {
-		t.Fatalf("priced without usage: %+v", c)
-	}
-	// A rate that takes effect after the call does not apply.
-	if c := known([]pricedCall{{Requested: "m", Usage: usage}}, book, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)); c.known {
-		t.Fatalf("priced before the rate took effect: %+v", c)
+}
+
+func TestValueRepricingUsesCallStartDate(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	midnight := time.Now().UTC().Truncate(24 * time.Hour)
+	started, finished := midnight.Add(-time.Minute), midnight.Add(time.Minute)
+	rate := priceRate{Model: "m", Version: "old", Effective: started.Format(time.DateOnly), Basis: "api", Input: 1, CacheRead: .1, Output: 5, AcceptRequested: true}
+	newRate := rate
+	newRate.Version, newRate.Effective, newRate.Input, newRate.CacheRead, newRate.Output = "new", midnight.Format(time.DateOnly), 10, 1, 50
+	usage := &tokenUsage{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}
+	for _, tc := range []struct {
+		name                  string
+		persisted, missing    bool
+		consent, usage, dated bool
+		rowOnly               bool
+	}{
+		{name: "legacy start", consent: true, usage: true, dated: true},
+		{name: "persisted call time", persisted: true, consent: true, usage: true, dated: true},
+		{name: "missing attempt start", missing: true, consent: true, usage: true, dated: true},
+		{name: "persisted without attempt start", persisted: true, missing: true, consent: true, usage: true, dated: true},
+		{name: "no consent at start", usage: true, dated: true},
+		{name: "missing usage", consent: true, dated: true},
+		{name: "no rate at start", consent: true, usage: true},
+		{name: "row only start", consent: true, usage: true, dated: true, rowOnly: true},
+		{name: "row only no consent", usage: true, dated: true, rowOnly: true},
+		{name: "row only no dated rate", consent: true, usage: true, rowOnly: true},
+	} {
+		for _, phase := range []string{"research", "binding", "judge"} {
+			if tc.rowOnly && phase != "research" || tc.missing && phase == "research" {
+				continue
+			}
+			t.Run(tc.name+"/"+phase, func(t *testing.T) {
+				old := rate
+				old.AcceptRequested = tc.consent
+				book := priceBook{Schema: 1, Rates: []priceRate{newRate}}
+				if tc.dated {
+					book.Rates = append(book.Rates, old)
+				}
+				card := filepath.Join(t.TempDir(), "prices.json")
+				if err := writeJSON(card, book); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+				call := pricedCall{Requested: "m", Identity: "unreported"}
+				if tc.usage {
+					call.Usage = usage
+				}
+				ledgerStart := started
+				if tc.persisted {
+					call.PricedAt, ledgerStart = started, midnight
+				}
+				var calls any = []pricedCall{call}
+				if tc.rowOnly {
+					calls = nil
+				}
+				rule := valueBillingRule(t, phase, calls, ledgerStart, finished, tc.missing, "")
+				cost, want := rule.Research, 6.1
+				if phase == "binding" {
+					want = 6.35
+				} else if phase == "judge" {
+					cost = rule.Judging
+				}
+				known := tc.consent && tc.usage && tc.dated && (!tc.missing || tc.persisted)
+				if (cost != nil) != known || cost != nil && !near(*cost, want) {
+					t.Fatalf("%s cost = %v, want known=%v, USD=%g", phase, cost, known, want)
+				}
+			})
+		}
 	}
 }

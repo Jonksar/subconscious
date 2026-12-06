@@ -399,22 +399,21 @@ type valueReport struct {
 	Unknown           []string             `json:"unknown,omitempty"`
 }
 
-// known sums calls on the API basis. A call stored without a price (no card
-// was found when it ran) is priced again from its recorded usage with the card
-// in force now, under the same rules as at run time; otherwise it stays unknown.
-func known(calls []pricedCall, book priceBook, at time.Time) apiCost {
+func known(calls []pricedCall, book priceBook, at time.Time, log string) apiCost {
 	if len(calls) == 0 {
 		return apiCost{}
 	}
 	total := sumCosts()
 	for _, c := range calls {
-		if c.USD == nil {
-			model := c.Model
-			if r := book.rate(c.Requested, at); model == "" && r != nil && r.AcceptRequested {
-				model = c.Requested
+		if c.USD == nil && c.Identity == "" && len(calls) == 1 && log != "" {
+			pricedAt := at
+			if !c.PricedAt.IsZero() {
+				pricedAt = c.PricedAt
 			}
-			c = priceCall(model, c.Usage, book.rate(model, at))
+			proof := codexBill(log, c.Requested, nil, book, pricedAt)
+			c.Model, c.Identity = proof.Model, proof.Identity
 		}
+		c = repriceCall(c, book, at)
 		if c.USD == nil || c.Rate == nil || c.Rate.Basis != "api" {
 			return apiCost{}
 		}
@@ -524,6 +523,8 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	type job struct {
 		rule       *ruleValue
 		transcript string
+		started    time.Time
+		log        string
 		research   []apiCost
 		tokens     float64
 		at         float64 // delivery, or expiry for a note that never arrived
@@ -547,7 +548,11 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 				rules[key] = &ruleValue{Agent: row.Agent, Stimulus: stimulus}
 			}
 			rules[key].Wakes++
-			jobs[row.Job] = &job{rule: rules[key], transcript: row.Transcript}
+			j := &job{rule: rules[key], transcript: row.Transcript, started: dashboardTime(row.At)}
+			if row.Job != "" && row.Job == safeSession(row.Job) {
+				j.log = filepath.Join(a.state, "runs", row.Job, "codex.log")
+			}
+			jobs[row.Job] = j
 		case j == nil:
 		case row.Event == "finished":
 			j.tokens = float64(len(row.Note)) / 4
@@ -555,10 +560,10 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			if len(calls) == 0 && row.InputTokens != nil && row.CachedTokens != nil && row.OutputTokens != nil &&
 				*row.CachedTokens >= 0 && *row.InputTokens >= *row.CachedTokens && *row.OutputTokens >= 0 {
 				// Runs logged before per-call bills carry their usage on the row.
-				calls = []pricedCall{{Requested: row.Model, Usage: &tokenUsage{Input: *row.InputTokens - *row.CachedTokens,
+				calls = []pricedCall{{Requested: row.Model, Identity: "unreported", Usage: &tokenUsage{Input: *row.InputTokens - *row.CachedTokens,
 					CacheRead: *row.CachedTokens, Output: *row.OutputTokens}}}
 			}
-			j.research = append(j.research, known(calls, book, dashboardTime(row.At)))
+			j.research = append(j.research, known(calls, book, j.started, j.log))
 		case row.Event == "delivered" && !j.delivered: // a note delivered again is still one note
 			j.rule.Notes++
 			j.at, j.delivered, j.held = row.At, true, row.WithholdP
@@ -584,7 +589,10 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			}
 			attempt := (*attempts)[id]
 			if !attempt.finished {
-				attempt.calls, attempt.finished, attempt.at = row.Calls, row.Event == "utility_attempt_finished", dashboardTime(row.At)
+				if row.Event == "utility_attempt_started" && row.At > 0 && attempt.at.IsZero() {
+					attempt.at = dashboardTime(row.At)
+				}
+				attempt.calls, attempt.finished = row.Calls, row.Event == "utility_attempt_finished"
 				(*attempts)[id] = attempt
 			}
 		case row.Event == "reviewed" && row.Verdict != "unclear":
@@ -613,7 +621,11 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		for _, attempt := range j.binding {
 			cost := apiCost{}
 			if attempt.finished {
-				cost = known(attempt.calls, book, attempt.at)
+				log := ""
+				if j.log != "" && len(j.binding) == 1 {
+					log = filepath.Join(filepath.Dir(j.log), "binding", "codex.log")
+				}
+				cost = known(attempt.calls, book, attempt.at, log)
 			}
 			research = sumCosts(research, cost)
 		}
@@ -623,7 +635,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			for _, attempt := range j.judging {
 				cost := apiCost{}
 				if attempt.finished {
-					cost = known(attempt.calls, book, attempt.at)
+					cost = known(attempt.calls, book, attempt.at, "")
 				}
 				total = sumCosts(total, cost)
 			}
