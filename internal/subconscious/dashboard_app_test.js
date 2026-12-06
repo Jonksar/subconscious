@@ -221,9 +221,9 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       ],
     },
     history: [
-      { at: "2026-12-01", utility_usd_per_wake: .01, valued_rules: 1, total_rules: 2, unknown: ["research cost unknown"] },
-      { at: "2026-12-02", utility_usd_per_wake: .02, valued_rules: 2, total_rules: 2 },
-      { at: "2026-12-03", utility_usd_per_wake: .03 },
+      { at: "2026-12-01", utility_usd_per_wake: .01, note_value_basis: "withheld", valued_rules: 1, total_rules: 2, unknown: ["research cost unknown"] },
+      { at: "2026-12-02", utility_usd_per_wake: .02, note_value_basis: "withheld", valued_rules: 2, total_rules: 2 },
+      { at: "2026-12-03", utility_usd_per_wake: .03, note_value_basis: "withheld" },
     ],
   };
   poll();
@@ -257,13 +257,21 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     value: {
       latest: { ...value.latest, note_value_basis: "randomised: withheld minus delivered" },
       history: [
+        { at: "2026-11-29", utility_usd_per_wake: 1000, unknown: ["missing basis history"] },
+        { at: "2026-11-30", utility_usd_per_wake: -1000, note_value_basis: "", unknown: ["empty basis history"] },
         { at: "2026-12-01", utility_usd_per_wake: .5, note_value_basis: "observational: used notes" },
-        { at: "2026-12-02", utility_usd_per_wake: .02, note_value_basis: "randomised: withheld minus delivered" },
+        { at: "2026-12-02", utility_usd_per_wake: .02, note_value_basis: "randomised: earlier contrast" },
         { at: "2026-12-03", utility_usd_per_wake: .01, note_value_basis: "randomised: withheld minus delivered" },
       ],
     },
   });
   assert.match($("value-summary").textContent, /down from \+\$20\.00 at the first of 2 randomised reports/);
+  const comparableValueDots = $("value-trend").children.filter((el) => el.tag === "circle");
+  assert.equal(comparableValueDots.length, 2);
+  const comparableValueTitles = comparableValueDots.map((el) => el.querySelector("title").textContent);
+  assert.match(comparableValueTitles[0], /\+\$20\.00 per 1,000 wakes/);
+  assert.match(comparableValueTitles[1], /\+\$10\.00 per 1,000 wakes/);
+  assert.doesNotMatch(comparableValueTitles.join("\n"), /missing basis history|empty basis history/);
   poll();
   await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, unknown: [] } } });
   assert.match($("value-summary").textContent, /1 of 2 rules valued, incomplete coverage/);

@@ -134,7 +134,7 @@
       basis = (p) => (p.note_value_basis || "").split(":")[0],
       // Reports on another note-value basis measure a different G, so the trend skips them.
       history = (value.history || []).filter(
-        (p) => p.utility_usd_per_wake != null && (!latest || !p.note_value_basis || basis(p) === basis(latest)),
+        (p) => p.utility_usd_per_wake != null && latest && basis(p) === basis(latest),
       ),
       chart = $("value-trend"),
       rows = $("value-rows");
