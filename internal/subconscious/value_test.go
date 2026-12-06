@@ -1596,7 +1596,7 @@ func valueCalls(t *testing.T, a app, calls map[string]string) {
 	}
 }
 
-func valueBillingRule(t *testing.T, phase string, calls any, started, finished time.Time, missingStart bool, log string) *ruleValue {
+func valueBillingRule(t *testing.T, phase string, calls any, started, finished time.Time, missingStart bool, log string, more ...map[string]any) *ruleValue {
 	t.Helper()
 	a := app{state: t.TempDir()}
 	ledger := filepath.Join(a.state, "ledger.jsonl")
@@ -1615,6 +1615,7 @@ func valueBillingRule(t *testing.T, phase string, calls any, started, finished t
 		row["event"], row["phase"], row["attempt_id"] = "utility_attempt_finished", phase, "attempt"
 	}
 	checkinRows(t, ledger, row)
+	checkinRows(t, ledger, more...)
 	if log != "" && phase != "judge" {
 		path := filepath.Join(a.state, "runs", "job")
 		if phase == "binding" {
@@ -1663,8 +1664,15 @@ func TestValueRepricingPreservesIdentityEvidence(t *testing.T) {
 		{"nested different model", "m", "different", "", false},
 		{"conflicting models", "", "rejected", "", false},
 		{"failed scan", "", "rejected", "", false},
-		{"legacy ambiguous", "m", "", "", false},
-		{"legacy empty model", "", "", "", false},
+		{"legacy matching model", "m", "", "", true},
+		{"legacy empty model", "", "", "", true},
+		{"legacy different stored model", "other", "", "", false},
+		{"legacy stored conflict with clean log", "other", "", reported, false},
+		{"rejected with clean log", "m", "rejected", reported, false},
+		{"different with clean log", "m", "different", reported, false},
+		{"reported with contrary log", "m", "reported", reported + "\n" + `{"model":"other"}`, false},
+		{"requested with contrary log", "m", "requested", reported + "\n" + `{"model":"other"}`, false},
+		{"unreported with incomplete log", "", "unreported", strings.Repeat("x", 256*1024), false},
 		{"legacy verified log", "m", "", reported, true},
 		{"legacy unreported log", "", "", `{"type":"turn.completed","usage":{}}`, true},
 		{"legacy nested conflict", "m", "", reported + "\n" + `{"model":"other"}`, false},
@@ -1681,7 +1689,10 @@ func TestValueRepricingPreservesIdentityEvidence(t *testing.T) {
 				} else if phase == "judge" {
 					cost = rule.Judging
 				}
-				known := tc.known && !(phase == "judge" && tc.log != "")
+				known := tc.known
+				if phase == "judge" && tc.log != "" {
+					known = tc.identity != "rejected" && tc.identity != "different" && tc.model != "other"
+				}
 				if (cost != nil) != known || cost != nil && !near(*cost, want) {
 					t.Fatalf("%s cost = %v, want known=%v, USD=%g", phase, cost, known, want)
 				}
@@ -1731,7 +1742,7 @@ func TestValueRepricingUsesCallStartDate(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
-				call := pricedCall{Requested: "m", Identity: "unreported"}
+				call := pricedCall{Requested: "m"}
 				if tc.usage {
 					call.Usage = usage
 				}
@@ -1752,7 +1763,7 @@ func TestValueRepricingUsesCallStartDate(t *testing.T) {
 				} else if phase == "judge" {
 					cost = rule.Judging
 				}
-				known := tc.consent && tc.usage && tc.dated && (!tc.missing || tc.persisted)
+				known := tc.consent && tc.usage && tc.dated
 				if (cost != nil) != known || cost != nil && !near(*cost, want) {
 					t.Fatalf("%s cost = %v, want known=%v, USD=%g", phase, cost, known, want)
 				}
@@ -1761,7 +1772,7 @@ func TestValueRepricingUsesCallStartDate(t *testing.T) {
 	}
 }
 
-func TestValueRowUsageRequiresIdentityEvidence(t *testing.T) {
+func TestValueRowUsageRespectsIdentityEvidence(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
 	rate := valueBook.Rates[0]
 	rate.AcceptRequested = true
@@ -1780,7 +1791,7 @@ func TestValueRowUsageRequiresIdentityEvidence(t *testing.T) {
 	}{
 		{"reported requested", reported, true},
 		{"verified unreported", `{"type":"turn.completed","usage":{}}`, true},
-		{"missing log", "", false},
+		{"missing log with consent", "", true},
 		{"reported other with rate", strings.Replace(reported, `"m"`, `"other"`, 1), false},
 		{"unverified model", `{"model":"m"}`, false},
 		{"nested conflict", reported + "\n" + `{"payload":{"model":"other"}}`, false},
@@ -1793,5 +1804,69 @@ func TestValueRowUsageRequiresIdentityEvidence(t *testing.T) {
 				t.Fatalf("row-only research = %v, want known=%v, USD=6.1", rule.Research, tc.known)
 			}
 		})
+	}
+}
+
+func TestValueRepricingLegacyBindingAttemptsUseJobStart(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	midnight := time.Now().UTC().Truncate(24 * time.Hour)
+	started, finished := midnight.Add(-time.Minute), midnight.Add(time.Minute)
+	rate := priceRate{Model: "m", Version: "old", Effective: started.Format(time.DateOnly), Basis: "api", Input: 1, CacheRead: .1, Output: 5, AcceptRequested: true}
+	newRate := rate
+	newRate.Version, newRate.Effective, newRate.Input, newRate.CacheRead, newRate.Output = "new", midnight.Format(time.DateOnly), 10, 1, 50
+	card := filepath.Join(t.TempDir(), "prices.json")
+	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{rate, newRate}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	call := pricedCall{Requested: "m", Usage: &tokenUsage{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}}
+	for _, tc := range []struct {
+		name, log string
+		known     bool
+	}{
+		{"missing log", "", true},
+		{"shared matching log", `{"type":"turn.completed","model":"m","usage":{}}`, true},
+		{"shared contrary log", `{"type":"turn.completed","model":"other","usage":{}}`, false},
+	} {
+		for _, count := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, count), func(t *testing.T) {
+				calls := []pricedCall{call}
+				want := 12.45
+				if count == 2 {
+					calls, want = append(calls, call), 24.65
+				}
+				rule := valueBillingRule(t, "binding", calls, started, finished, true, tc.log,
+					map[string]any{"event": "utility_attempt_finished", "job": "job", "phase": "binding", "attempt_id": "retry", "at": finished.Unix(), "priced_calls": calls})
+				if (rule.Research != nil) != tc.known || rule.Research != nil && !near(*rule.Research, want) {
+					t.Fatalf("binding research = %v, want known=%v, USD=%g", rule.Research, tc.known, want)
+				}
+			})
+		}
+	}
+}
+
+func TestValueRepricingRejectsUnreadableLog(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	rate := valueBook.Rates[0]
+	rate.AcceptRequested = true
+	card := filepath.Join(t.TempDir(), "prices.json")
+	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{rate}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	a := app{state: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(a.state, "runs", "job", "codex.log"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"event": "started", "job": "job", "agent": "mind", "at": time.Now().Add(-time.Hour).Unix()},
+		map[string]any{"event": "finished", "job": "job", "model": "m", "input_tokens": 2_000_000, "cached_input_tokens": 1_000_000, "output_tokens": 1_000_000})
+	var out, stderr bytes.Buffer
+	if code := a.run([]string{"value", "3"}, nil, &out, &stderr); code != 0 {
+		t.Fatalf("value exited %d: %s", code, &stderr)
+	}
+	var report valueReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.Rules) != 1 || report.Rules[0].Research != nil {
+		t.Fatalf("unreadable log was valued: %s, error = %v", &out, err)
 	}
 }

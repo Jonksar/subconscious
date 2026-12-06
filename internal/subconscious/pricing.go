@@ -188,8 +188,8 @@ func repriceCall(bill pricedCall, book priceBook, at time.Time) pricedCall {
 	}
 	requested := book.rate(bill.Requested, at)
 	switch bill.Identity {
-	case "unreported", "requested":
-		if requested == nil || !requested.AcceptRequested {
+	case "", "unreported", "requested":
+		if requested == nil || !requested.AcceptRequested || bill.Model != "" && bill.Model != bill.Requested {
 			return bill
 		}
 		bill.Model, bill.Identity = bill.Requested, "requested"

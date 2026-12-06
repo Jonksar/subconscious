@@ -405,13 +405,24 @@ func known(calls []pricedCall, book priceBook, at time.Time, log string) apiCost
 	}
 	total := sumCosts()
 	for _, c := range calls {
-		if c.USD == nil && c.Identity == "" && len(calls) == 1 && log != "" {
-			pricedAt := at
-			if !c.PricedAt.IsZero() {
-				pricedAt = c.PricedAt
+		if c.USD == nil {
+			if c.Identity == "rejected" || c.Identity == "different" || c.Model != "" && c.Model != c.Requested {
+				return apiCost{}
 			}
-			proof := codexBill(log, c.Requested, nil, book, pricedAt)
-			c.Model, c.Identity = proof.Model, proof.Identity
+			if log != "" {
+				if _, err := os.Stat(log); err == nil {
+					pricedAt := at
+					if !c.PricedAt.IsZero() {
+						pricedAt = c.PricedAt
+					}
+					proof := codexBill(log, c.Requested, nil, book, pricedAt)
+					if proof.Identity == "rejected" || proof.Identity == "different" {
+						return apiCost{}
+					}
+				} else if !os.IsNotExist(err) {
+					return apiCost{}
+				}
+			}
 		}
 		c = repriceCall(c, book, at)
 		if c.USD == nil || c.Rate == nil || c.Rate.Basis != "api" {
@@ -593,6 +604,9 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 					attempt.at = dashboardTime(row.At)
 				}
 				attempt.calls, attempt.finished = row.Calls, row.Event == "utility_attempt_finished"
+				if attempt.finished && attempt.at.IsZero() {
+					attempt.at = j.started
+				}
 				(*attempts)[id] = attempt
 			}
 		case row.Event == "reviewed" && row.Verdict != "unclear":
@@ -622,7 +636,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			cost := apiCost{}
 			if attempt.finished {
 				log := ""
-				if j.log != "" && len(j.binding) == 1 {
+				if j.log != "" {
 					log = filepath.Join(filepath.Dir(j.log), "binding", "codex.log")
 				}
 				cost = known(attempt.calls, book, attempt.at, log)
