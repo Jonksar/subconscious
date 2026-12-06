@@ -399,32 +399,36 @@ type valueReport struct {
 	Unknown           []string             `json:"unknown,omitempty"`
 }
 
+func repriceHistoricalCall(c pricedCall, book priceBook, at time.Time, log string) pricedCall {
+	if c.USD == nil {
+		if c.Identity == "rejected" || c.Identity == "different" || c.Model != "" && c.Model != c.Requested {
+			return c
+		}
+		if log != "" {
+			if _, err := os.Stat(log); err == nil {
+				pricedAt := at
+				if !c.PricedAt.IsZero() {
+					pricedAt = c.PricedAt
+				}
+				proof := codexBill(log, c.Requested, nil, book, pricedAt)
+				if proof.Identity == "rejected" || proof.Identity == "different" {
+					return c
+				}
+			} else if !os.IsNotExist(err) {
+				return c
+			}
+		}
+	}
+	return repriceCall(c, book, at)
+}
+
 func known(calls []pricedCall, book priceBook, at time.Time, log string) apiCost {
 	if len(calls) == 0 {
 		return apiCost{}
 	}
 	total := sumCosts()
 	for _, c := range calls {
-		if c.USD == nil {
-			if c.Identity == "rejected" || c.Identity == "different" || c.Model != "" && c.Model != c.Requested {
-				return apiCost{}
-			}
-			if log != "" {
-				if _, err := os.Stat(log); err == nil {
-					pricedAt := at
-					if !c.PricedAt.IsZero() {
-						pricedAt = c.PricedAt
-					}
-					proof := codexBill(log, c.Requested, nil, book, pricedAt)
-					if proof.Identity == "rejected" || proof.Identity == "different" {
-						return apiCost{}
-					}
-				} else if !os.IsNotExist(err) {
-					return apiCost{}
-				}
-			}
-		}
-		c = repriceCall(c, book, at)
+		c = repriceHistoricalCall(c, book, at, log)
 		if c.USD == nil || c.Rate == nil || c.Rate.Basis != "api" {
 			return apiCost{}
 		}

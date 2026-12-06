@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -440,7 +441,7 @@ printf '%s' '{}' > "$2"`))
 		t.Fatalf("MCP enumeration cwd = %q, want %q", cwd, wantCwd)
 	}
 	args := workerRead(t, filepath.Join(dir, "args"))
-	for _, flag := range []string{"mcp_servers.local-tools.enabled=false", "mcp_servers.other_server.enabled=false", "features.apps=false", "agents.enabled=false", "features.multi_agent=false", "features.goals=false", "features.sleep_tool=false", "features.view_image=false", "features.browser_use=false", "features.computer_use=false", "features.image_generation=false", "tools.update_plan=false", "tools.experimental_request_user_input=false"} {
+	for _, flag := range []string{"mcp_servers.local-tools.enabled=false", "mcp_servers.other_server.enabled=false", "features.apps=false", "agents.enabled=false", "features.multi_agent=false", "features.goals=false", "features.sleep_tool=false", "features.view_image=false", "features.browser_use=false", "features.computer_use=false", "features.image_generation=false", "tools.update_plan.enabled=false", "tools.experimental_request_user_input.enabled=false"} {
 		if !strings.Contains(args, flag+"\n") {
 			t.Errorf("missing tool restriction %q", flag)
 		}
@@ -464,5 +465,18 @@ func TestToolFreeCodexFailsClosedOnEnumerationFailure(t *testing.T) {
 				t.Fatalf("model called after enumeration failed: %v", err)
 			}
 		})
+	}
+}
+
+func TestWithoutCodexToolsLeavesDisabledServersAlone(t *testing.T) {
+	codex := workerScript(t, `printf '%s' '[{"name":"codex_app","enabled":false},{"name":"search","enabled":true},{"name":"legacy"}]'`)
+	command, err := withoutCodexTools(context.Background(), []string{codex, "exec", "-"}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(command, " ")
+	if strings.Contains(line, "codex_app") || !strings.Contains(line, "mcp_servers.search.enabled=false") ||
+		!strings.Contains(line, "mcp_servers.legacy.enabled=false") || command[len(command)-1] != "-" {
+		t.Fatalf("command = %q", line)
 	}
 }

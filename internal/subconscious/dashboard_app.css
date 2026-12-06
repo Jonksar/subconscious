@@ -270,47 +270,6 @@ td.name-cell {
   color: var(--muted);
   padding: 20px;
 }
-.coverage {
-  display: grid;
-  gap: 18px;
-  margin: 0 0 14px;
-}
-.coverage div {
-  border-left: 2px solid var(--grid);
-  padding-left: 12px;
-}
-.coverage dt {
-  font-size: 12px;
-  color: var(--muted);
-}
-.coverage dd {
-  font-size: 21px;
-  font-weight: 550;
-  margin: 5px 0 0;
-}
-.lineage {
-  margin-top: 24px;
-  padding-top: 1px;
-  border-top: 1px solid var(--grid);
-}
-.lineage p {
-  font-size: 13px;
-  margin: 7px 0;
-}
-.lineage .detail {
-  font-size: 12px;
-}
-.tag {
-  display: inline-block;
-  margin-left: 9px;
-  padding: 2px 6px;
-  border: 1px solid var(--axis);
-  border-radius: 3px;
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--muted);
-  vertical-align: 1px;
-}
 .notice {
   padding: 11px 14px;
   border-left: 3px solid var(--series-0);
@@ -388,15 +347,6 @@ footer {
   }
   .section {
     padding: 21px 0;
-  }
-  .coverage {
-    gap: 16px 10px;
-  }
-  .coverage dd {
-    font-size: 19px;
-  }
-  .coverage dt {
-    font-size: 11px;
   }
   footer {
     grid-template-columns: 1fr;
@@ -705,21 +655,12 @@ footer {
   stroke: var(--surface);
   stroke-width: 2;
 }
-.reference {
-  stroke: var(--muted);
-  stroke-width: 1;
-  stroke-dasharray: 5 4;
-}
 .threshold {
   stroke: var(--ink);
   stroke-width: 2;
 }
 .meter-track {
   fill: var(--track);
-}
-.waterfall-connector {
-  stroke: var(--axis);
-  stroke-width: 1;
 }
 .sparkline {
   height: 38px;
@@ -740,17 +681,6 @@ footer {
 }
 .tile .detail {
   min-height: 18px;
-}
-.utility-command {
-  display: block;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 12px;
-  padding: 12px;
-  border: 1px solid var(--grid);
-  border-radius: 4px;
-  background: var(--page);
-  margin-top: 12px;
 }
 .heat-legend {
   display: flex;
@@ -782,8 +712,7 @@ footer {
 .heat-key.heat-5 {
   background: var(--heat-5);
 }
-.refreshing .chart-grid,
-.refreshing #utility-chart {
+.refreshing .chart-grid {
   opacity: 0.65;
 }
 .page-header {
@@ -804,20 +733,6 @@ footer {
 #range-note {
   align-self: flex-end;
   margin-bottom: 8px;
-}
-.coverage {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-#utility-chart {
-  margin-top: 20px;
-}
-#utility-chart .chart-card {
-  border: 0;
-  padding: 0;
-  background: transparent;
-}
-#utility-chart svg {
-  background: var(--surface);
 }
 @media (max-width: 899px) {
   .chart-grid {
@@ -885,9 +800,6 @@ footer {
   }
   .chart-label {
     font-size: 11px;
-  }
-  .coverage {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .scope {
     white-space: normal;

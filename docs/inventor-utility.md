@@ -48,9 +48,9 @@ Research, manual research, binding, follow-up, manual review and tuning all reco
 declined runs are priced when model, usage and rates can be established. A dry run of `tune` records
 inference spend without applying the prompt.
 
-`subconscious value` can price stored unpriced research, binding and judging calls from retained usage
-and the current card. Older research rows can supply usage from valid input, cached-input and output
-totals. Requested-model fallback requires an opted-in rate effective at the call's start, an empty or
+`subconscious value` and dashboard spend can price stored unpriced research, binding and judging calls
+from retained usage and the current card. Older research rows can supply usage from valid input,
+cached-input and output totals. Requested-model fallback requires an opted-in rate effective at the call's start, an empty or
 matching stored model, and no rejected or differing identity evidence. Retained research and binding
 Codex logs must scan completely without a differing model or unverified identity. A missing log counts
 as unreported and is covered by the opt-in; an unreadable log leaves the cost unknown.
@@ -221,10 +221,7 @@ rule, and a revived sub-mind gets seven days before a new report can retire it a
 Automatic variation uses the same value report. See [Persistence](how-it-works.md#persistence) for
 writer models, eligibility, limits and settings.
 
-The dashboard's "Rule utility over time" section plots wake-weighted utility per 1,000 wakes among
-valued rules across the reports in the history. The summary and chart tooltips show how many rules
-can be valued and retain unknown-cost warnings. The table lists each rule with its break-even,
-utility interval, call, wake share and learning need.
+See [Dashboard](#dashboard) for the value report's headline, trend and rule table.
 
 ### Withheld notes
 
@@ -255,16 +252,20 @@ judge model. The markers are a lower bound on discarded work.
 Run `subconscious dashboard` and open the printed URL, normally `http://127.0.0.1:7843/`.
 Use `--addr HOST:PORT` to choose another loopback address or port. The dashboard is read-only
 and refreshes every five seconds while visible. Press Ctrl-C to stop it.
-Dollar totals use recorded costs and rates; changing a price card does not reprice recorded calls.
+Dollar totals keep recorded costs and rates. Stored unpriced calls can gain a price under the
+[stored-call pricing rules](#price-cards), without rewriting the ledger.
 When no selected call has a dollar price, spend charts use reported tokens, including older runs with
 usage but no confirmed model identity. Tokens do not establish dollar cost or savings. Calls without
-usage remain unknown. Configure a price card before future calls to record their prices.
+usage remain unknown.
 
 Choose a local calendar range (including today), sub-mind, project, and billing basis above the
 charts. Selections stay in the URL fragment. Project is the last component of the run's working
-directory, or `unknown` when absent. Each chart has a table view with its exact values.
+directory, or `unknown` when absent. The utility headline, trend and rule table use the saved value
+reports for the state directory, independent of these activity filters. Activity charts have table
+views with their exact values.
 
-- **Headline tiles** lead with utility net savings, followed by background spend, used notes, and cost per used note, with daily sparklines. Positive net amounts include `+`. The utility verdict and amount are green for `▲ Saving money`, red for `▼ Losing money`, and neutral for `Break-even` or `Not measured yet`. With partial coverage, the tile shows the known subtotal and an incomplete-coverage detail. Per-version net amounts use the same signs and colors and retain their coverage labels.
+- **Headline tiles** lead with the latest value report's wake-weighted utility per 1,000 wakes among valued rules and how many rules are valued. Background spend, used notes and cost per used note follow, each with a daily sparkline. Positive amounts include `+`. The utility verdict and amount are green for `▲ Saving money`, red for `▼ Costing money`, and neutral for `Break-even`, `No rule valued yet` or `Not measured yet`.
+- **Rule utility over time** plots that utility across reports on the latest report's note-value basis only, since a basis change measures a different note value. The summary and chart tooltips retain rule coverage and unknown-cost warnings. Its table lists every rule in the latest report with wakes, notes, break-even, utility interval, call, wake share and learning need. **Blocked by** names the missing research, attention or judging costs for an unvalued rule, or `note value` when those costs are known. Valued rules show `—`.
 - **Funnel** follows wakes through trigger fit, note writing, delivery, judgment, and use, with the conversion from each previous stage.
 - **Daily outcome trend** stacks declined, silent, unused-note, and used-note runs by finish date.
 - **Used rate over time** plots each sub-mind's cumulative share of settled verdicts.
@@ -276,13 +277,10 @@ directory, or `unknown` when absent. Each chart has a table view with its exact 
 - **Delivery lag** buckets time from research finish to delivery by used and unused notes, with a separate bucket for notes that expired undelivered.
 - **Research cost per run** compares median and interquartile cost by sub-mind in dollars or tokens, with a thinner range for declines.
 - **When research happens** shows runs by local weekday and hour, using wake time or finish time for older entries without a wake.
-- **Wake interval history** shows historical turns changes as steps, with reference lines at 25 and 1,000 turns. Current periodic intervals stay fixed at the configured value; learned wake shares control how often those stimuli run.
 - **Projects** ranks the top 10 by completed runs and splits them by the same four outcomes as the daily trend.
-- **Utility evidence** shows decision coverage and a waterfall of known benefit, costs, and net using frozen accounting.
 - **Sub-minds** is the sortable detail view for wakes, delivery, verdicts, configured intervals, and spend.
 
-Paired main-and-incumbent cost differences have their own waterfall step because those records
-store a single difference. The inventor lineage is already included in the population total.
+Paired replay evidence is reported by `subconscious utility`, not the dashboard.
 The footer shows ledger coverage, the latest event, and the state directory.
 
 ## Run the inventor

@@ -105,7 +105,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     checkUnits(index % 2 !== 0);
     assert.equal($("spend-chart-heading"), originalHeading);
     assert.equal($("net-verdict").textContent, "Not measured yet");
-    assert.equal($("net").textContent, "2 paired decisions");
+    assert.equal($("net").textContent, "—");
   }
   location.hash = "#days=30&mind=other&project=changed&basis=api";
   windowEvents.hashchange();
@@ -122,7 +122,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await flush();
   assert.equal($("connection").textContent, status);
   checkUnits(false);
-  assert.equal($("net").textContent, "1 paired decisions");
+  assert.equal($("net").textContent, "—");
 
   const unmetered = { priced_usd: null, unpriced_runs: 1, tokens: { metered_runs: 0, uncached_input: 0, cache_read: 0, output: 0 } };
   const days = (spend) => ["2026-12-01", "2026-12-02", "2026-12-03"].map((day) => ({ day, runs: 1, used: 0, spend }));
@@ -209,52 +209,10 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal(feedbackSVG.hidden, false);
   assert.equal(feedbackSVG.children.some((el) => /target|needed|persists|probation/i.test(el.textContent)), false);
 
-  // Utility leads the page: the verdict and amount carry the sign in words and color.
-  const scored = (net, known) => ({
-    utility: { scored: 3, paired: 3, eligible: 4, net_usd: net, known_net_usd: known,
-      per_100_usd: net == null ? null : net / 3 * 100,
-      inventor: { own_usd: 1, net_usd: net, known_net_usd: known },
-      versions: [{ id: "v1", name: "research", scored: 3, eligible: 4, net_usd: net, known_net_usd: known }] },
-  });
-  const tones = (id) => ["gain", "loss"].filter((name) => $(id).classList.contains(name));
-  const netCell = () => $("version-rows").children.find((row) => row.dataset.key === "v1" && !row.removed).children[4];
-  poll();
-  await succeed(requests.at(-1), true, 3, scored(null, -0.15));
-  assert.equal($("net-verdict").textContent, "▼ Losing money");
-  assert.match($("net").textContent, /^-\$0\.15/);
-  assert.deepEqual(tones("net-verdict"), ["loss"]);
-  assert.deepEqual(tones("net"), ["loss"]);
-  assert.match($("net-detail").textContent, /Known subtotal, incomplete coverage/);
-  assert.equal(netCell().textContent, "-$0.15 known subtotal");
-  assert.deepEqual(["gain", "loss"].filter((name) => netCell().classList.contains(name)), ["loss"]);
-  poll();
-  await succeed(requests.at(-1), true, 3, scored(0.42, 0.42));
-  assert.equal($("net-verdict").textContent, "▲ Saving money");
-  assert.equal($("net").textContent, "+$0.42");
-  assert.equal(netCell().textContent, "+$0.42");
-  assert.match($("net-detail").textContent, /\+\$14\.00 per 100 decisions/);
-  assert.match($("inventor-summary").textContent, /\$1\.00 inventor spend.*\+\$0\.42 net rollup/);
-  assert.equal($("total-spend").textContent, "$1.00");
-  assert.deepEqual(tones("net"), ["gain"]);
-  poll();
-  await succeed(requests.at(-1), true, 3, scored(null, 0.42));
-  assert.equal($("net").textContent, "+$0.42");
-  assert.equal(netCell().textContent, "+$0.42 known subtotal");
-  assert.match($("net-detail").textContent, /Known subtotal, incomplete coverage/);
-  assert.match($("inventor-summary").textContent, /\+\$0\.42 known subtotal net rollup/);
-  poll();
-  await succeed(requests.at(-1), true, 3, scored(-0.15, -0.15));
-  assert.equal($("net").textContent, "-$0.15");
-  assert.equal(netCell().textContent, "-$0.15");
-  poll();
-  await succeed(requests.at(-1), true, 3, scored(-0, -0));
-  assert.equal($("net-verdict").textContent, "Break-even");
-  assert.equal($("net").textContent, "$0.00");
-  assert.equal(netCell().textContent, "$0.00");
-  assert.deepEqual(tones("net"), []);
 
   const value = {
     latest: {
+      generated: "2026-12-03T10:00:00Z",
       utility_usd_per_wake: .01, note_value_usd: { mean: .1, lo: 0, hi: .2 }, note_value_basis: "withheld",
       unknown: ["research cost unknown"],
       rules: [
@@ -263,9 +221,9 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       ],
     },
     history: [
-      { at: "2026-12-01", utility_usd_per_wake: .01, valued_rules: 1, total_rules: 2, unknown: ["research cost unknown"] },
-      { at: "2026-12-02", utility_usd_per_wake: .02, valued_rules: 2, total_rules: 2 },
-      { at: "2026-12-03", utility_usd_per_wake: .03 },
+      { at: "2026-12-01", utility_usd_per_wake: .01, note_value_basis: "withheld", valued_rules: 1, total_rules: 2, unknown: ["research cost unknown"] },
+      { at: "2026-12-02", utility_usd_per_wake: .02, note_value_basis: "withheld", valued_rules: 2, total_rules: 2 },
+      { at: "2026-12-03", utility_usd_per_wake: .03, note_value_basis: "withheld" },
     ],
   };
   poll();
@@ -279,6 +237,41 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.doesNotMatch(valueTitles[1], /incomplete|Unknown/);
   assert.match(valueTitles[2], /among valued rules.*Rule coverage unavailable/);
   assert.equal($("value-rows").children[1].children[4].textContent, "Unknown");
+  assert.equal($("value-rows").children[0].children[8].textContent, "—");
+  assert.equal($("value-rows").children[1].children[8].textContent, "research, attention, judging cost");
+  // The headline is the latest report's utility per 1,000 wakes, sign in words and color.
+  const tones = (id) => ["gain", "loss"].filter((name) => $(id).classList.contains(name));
+  assert.equal($("net-verdict").textContent, "▲ Saving money");
+  assert.equal($("net").textContent, "+$10.00");
+  assert.deepEqual(tones("net"), ["gain"]);
+  assert.match($("net-detail").textContent, /^1 of 2 rules valued · Report /);
+  assert.doesNotMatch($("net-detail").textContent, /Invalid Date/);
+  poll();
+  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, utility_usd_per_wake: -.005 } } });
+  assert.equal($("net-verdict").textContent, "▼ Costing money");
+  assert.equal($("net").textContent, "-$5.00");
+  assert.deepEqual(tones("net-verdict"), ["loss"]);
+  // A note-value basis change starts a new trend: older reports measured a different G.
+  poll();
+  await succeed(requests.at(-1), true, 0, {
+    value: {
+      latest: { ...value.latest, note_value_basis: "randomised: withheld minus delivered" },
+      history: [
+        { at: "2026-11-29", utility_usd_per_wake: 1000, unknown: ["missing basis history"] },
+        { at: "2026-11-30", utility_usd_per_wake: -1000, note_value_basis: "", unknown: ["empty basis history"] },
+        { at: "2026-12-01", utility_usd_per_wake: .5, note_value_basis: "observational: used notes" },
+        { at: "2026-12-02", utility_usd_per_wake: .02, note_value_basis: "randomised: earlier contrast" },
+        { at: "2026-12-03", utility_usd_per_wake: .01, note_value_basis: "randomised: withheld minus delivered" },
+      ],
+    },
+  });
+  assert.match($("value-summary").textContent, /down from \+\$20\.00 at the first of 2 randomised reports/);
+  const comparableValueDots = $("value-trend").children.filter((el) => el.tag === "circle");
+  assert.equal(comparableValueDots.length, 2);
+  const comparableValueTitles = comparableValueDots.map((el) => el.querySelector("title").textContent);
+  assert.match(comparableValueTitles[0], /\+\$20\.00 per 1,000 wakes/);
+  assert.match(comparableValueTitles[1], /\+\$10\.00 per 1,000 wakes/);
+  assert.doesNotMatch(comparableValueTitles.join("\n"), /missing basis history|empty basis history/);
   poll();
   await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, unknown: [] } } });
   assert.match($("value-summary").textContent, /1 of 2 rules valued, incomplete coverage/);

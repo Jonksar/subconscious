@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
 
 	"slices"
 	"time"
@@ -160,8 +161,9 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 		LedgerRows: len(rows), UnreadableLines: unreadable, StateDir: a.state,
 		PriceCard: priceCard,
 	}
+	var book priceBook
 	if priceError == nil {
-		_, priceError = readPrices()
+		book, priceError = readPrices()
 	}
 	if priceError != nil {
 		data.PriceError = priceError.Error()
@@ -187,8 +189,24 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 		return minds[name]
 	}
 	models, rated := map[string]int{}, map[string]bool{}
-	addSpend := func(row *ledgerRow, day *dashboardDay, name string) (*float64, *int64) {
-		bills := dashboardBills(row)
+	jobs, jobIndex, names, projects := dashboardJobs(rows)
+	addSpend := func(row *ledgerRow, day *dashboardDay, name string, started time.Time) (*float64, *int64) {
+		if job := jobIndex[row.Job]; started.IsZero() && job.Start != nil {
+			started = dashboardTime(job.Start.At)
+		}
+		log := ""
+		if row.Job != "" && row.Job == safeSession(row.Job) {
+			switch {
+			case row.Event == "finished":
+				log = filepath.Join(a.state, "runs", row.Job, "codex.log")
+			case row.Event == "utility_attempt_finished" && row.Phase == "binding":
+				log = filepath.Join(a.state, "runs", row.Job, "binding", "codex.log")
+			}
+		}
+		bills := slices.Clone(dashboardBills(row))
+		for i := range bills {
+			bills[i] = repriceHistoricalCall(bills[i], book, started, log)
+		}
 		var tokens dashboardTokens
 		for _, bill := range bills {
 			if u := bill.Usage; u != nil {
@@ -220,10 +238,9 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 		return price, used
 	}
 
-	jobs, jobIndex, names, projects := dashboardJobs(rows)
 	attempts := dashboardAttempts(rows)
 	for _, attempt := range attempts {
-		name, project := dashboardOwner(attempt, jobIndex)
+		name, project := dashboardOwner(attempt.row, jobIndex)
 		names[name], projects[project] = true, true
 	}
 	data.MindOptions = slices.Sorted(maps.Keys(names))
@@ -252,7 +269,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 		if day := dayFor(job.Finished); day != nil {
 			inRange.Finished = job.Finished
 			day.addRun(job.recordJob)
-			price, tokens := addSpend(job.Finished, day, job.Name)
+			price, tokens := addSpend(job.Finished, day, job.Name, time.Time{})
 			analytics.addRun(job, price, tokens)
 			if job.Start == nil {
 				analytics.addHeat(job.Finished)
@@ -279,19 +296,12 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	for i := range rows {
 		row := &rows[i]
 		latest = max(latest, row.At)
-		if row.Interval < 25 || row.Interval > 1000 || dashboardTime(row.At).Local().Format(time.DateOnly) > data.Trend[days-1].Day {
-			continue
-		}
-		name, project := dashboardOwner(row, jobIndex)
-		if filter.matches(name, project) {
-			analytics.addInterval(name, row)
-		}
 	}
 	for _, attempt := range attempts {
-		day := dayFor(attempt)
-		name, project := dashboardOwner(attempt, jobIndex)
+		day := dayFor(attempt.row)
+		name, project := dashboardOwner(attempt.row, jobIndex)
 		if day != nil && filter.matches(name, project) {
-			addSpend(attempt, day, name)
+			addSpend(attempt.row, day, name, attempt.started)
 		}
 	}
 	for i := range data.Trend {
@@ -398,8 +408,13 @@ func dashboardBills(row *ledgerRow) []pricedCall {
 	return row.Calls
 }
 
-func dashboardAttempts(rows []ledgerRow) []*ledgerRow {
-	var attempts []*ledgerRow
+type dashboardAttempt struct {
+	row     *ledgerRow
+	started time.Time
+}
+
+func dashboardAttempts(rows []ledgerRow) []dashboardAttempt {
+	var attempts []dashboardAttempt
 	index := map[[2]string]int{}
 	for i := range rows {
 		row := &rows[i]
@@ -414,14 +429,22 @@ func dashboardAttempts(rows []ledgerRow) []*ledgerRow {
 		}
 		key := [2]string{family, row.Attempt}
 		if n, ok := index[key]; row.Attempt != "" && ok {
-			if row.Event != attempts[n].Event && (row.Event == "utility_attempt_finished" || row.Event == "inventor_call_finished") {
-				attempts[n] = row
+			if row.Event == attempts[n].row.Event {
+				if attempts[n].started.IsZero() && row.At > 0 && (row.Event == "utility_attempt_started" || row.Event == "inventor_call_started") {
+					attempts[n].started = dashboardTime(row.At)
+				}
+			} else if row.Event == "utility_attempt_finished" || row.Event == "inventor_call_finished" {
+				attempts[n].row = row
 			}
 		} else {
 			if row.Attempt != "" {
 				index[key] = len(attempts)
 			}
-			attempts = append(attempts, row)
+			attempt := dashboardAttempt{row: row}
+			if (row.Event == "utility_attempt_started" || row.Event == "inventor_call_started") && row.At > 0 {
+				attempt.started = dashboardTime(row.At)
+			}
+			attempts = append(attempts, attempt)
 		}
 	}
 	return attempts

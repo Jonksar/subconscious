@@ -21,7 +21,6 @@ type dashboardAnalytics struct {
 	Lag          []dashboardLag       `json:"lag"`
 	Cost         []dashboardCost      `json:"cost"`
 	Heatmap      []dashboardHeatCell  `json:"heatmap"`
-	Intervals    []dashboardSeries    `json:"intervals"`
 	Projects     []dashboardProject   `json:"projects"`
 	Takeaways    map[string]string    `json:"takeaways"`
 }
@@ -206,7 +205,6 @@ type dashboardSamples struct {
 	words        map[string]*dashboardWord
 	projects     map[string]*dashboardProject
 	rates        map[string][]dashboardPoint
-	intervals    map[string][]dashboardPoint
 	prices       map[string][2][]float64
 	tokens       map[string][2][]float64
 }
@@ -215,7 +213,7 @@ func newDashboardAnalytics(colors map[string]int, mind string) *dashboardSamples
 	s := &dashboardSamples{
 		colors: colors, selectedMind: mind, words: map[string]*dashboardWord{},
 		projects: map[string]*dashboardProject{}, rates: map[string][]dashboardPoint{},
-		intervals: map[string][]dashboardPoint{}, prices: map[string][2][]float64{}, tokens: map[string][2][]float64{},
+		prices: map[string][2][]float64{}, tokens: map[string][2][]float64{},
 	}
 	for _, name := range []string{"Wakes", "Researched", "Note written", "Delivered", "Judged", "Used"} {
 		s.Funnel = append(s.Funnel, dashboardStage{Name: name})
@@ -353,12 +351,6 @@ func (s *dashboardSamples) addLag(job dashboardJob, dayFor func(*ledgerRow) *das
 	}
 }
 
-func (s *dashboardSamples) addInterval(name string, row *ledgerRow) {
-	s.intervals[name] = append(s.intervals[name], dashboardPoint{
-		Day: dashboardTime(row.At).Local().Format(time.DateOnly), At: row.At, Value: float64(row.Interval),
-	})
-}
-
 func dashboardQuartiles(values []float64) *dashboardQuartile {
 	if len(values) == 0 {
 		return nil
@@ -441,7 +433,7 @@ func (s *dashboardSamples) finish(data *dashboardPayload) {
 			cell.Level = (5*cell.Count + heatMax - 1) / heatMax
 		}
 	}
-	s.finishIntervals(data.Trend[0].Day)
+
 	for _, project := range s.projects {
 		s.Projects = append(s.Projects, *project)
 	}
@@ -474,57 +466,6 @@ func (s *dashboardSamples) finishMinds(minds []dashboardMind) {
 		spend := spends[name]
 		spend.Spend.perUsed(spend.Used)
 		s.SpendPerUsed = append(s.SpendPerUsed, *spend)
-	}
-}
-
-func (s *dashboardSamples) finishIntervals(firstDay string) {
-	type intervalEvent struct {
-		point dashboardPoint
-		name  string
-	}
-	grouped := map[string][]intervalEvent{}
-	for _, name := range slices.Sorted(maps.Keys(s.intervals)) {
-		for _, point := range s.intervals[name] {
-			key := s.key(name)
-			grouped[key] = append(grouped[key], intervalEvent{point, name})
-		}
-	}
-	start, _ := time.ParseInLocation(time.DateOnly, firstDay, time.Local)
-	for _, key := range slices.Sorted(maps.Keys(grouped)) {
-		events := grouped[key]
-		slices.SortStableFunc(events, func(a, b intervalEvent) int { return compareDashboardPoints(a.point, b.point) })
-		current := map[string]float64{}
-		var sum float64
-		var points []dashboardPoint
-		moved := false
-		for _, event := range events {
-			point := event.point
-			old, seen := current[event.name]
-			if !seen {
-				old = float64(defaultInterval())
-				current[event.name] = old
-				sum += old
-			}
-			previous := sum / float64(len(current))
-			sum += point.Value - old
-			current[event.name] = point.Value
-			if point.Day < firstDay {
-				continue
-			}
-			if !moved && point.Value != old {
-				if len(points) == 0 && point.At > float64(start.Unix()) {
-					points = append(points, dashboardPoint{Day: firstDay, At: float64(start.Unix()), Value: previous})
-				}
-				moved = true
-			}
-			point.Value = sum / float64(len(current))
-			if len(points) == 0 || points[len(points)-1].Value != point.Value {
-				points = append(points, point)
-			}
-		}
-		if moved {
-			s.Intervals = append(s.Intervals, dashboardSeries{key, s.seriesColor(key), points})
-		}
 	}
 }
 
@@ -623,7 +564,7 @@ func (s *dashboardSamples) addTakeaways(data *dashboardPayload) {
 		}
 	}
 	var busiest dashboardHeatCell
-	var heatRuns, changes int
+	var heatRuns int
 	for _, cell := range s.Heatmap {
 		heatRuns += cell.Count
 		if cell.Count > busiest.Count {
@@ -631,10 +572,7 @@ func (s *dashboardSamples) addTakeaways(data *dashboardPayload) {
 		}
 	}
 	add("heatmap", heatRuns, "The busiest local slot was %s at %02d:00 (%d runs).", time.Weekday((busiest.Weekday+1)%7), busiest.Hour, busiest.Count)
-	for _, series := range s.Intervals {
-		changes += len(series.Points) - 1
-	}
-	add("intervals", changes, "Turns intervals changed %d times across %d series.", changes, len(s.Intervals))
+
 	if len(s.Projects) > 0 {
 		project := s.Projects[0]
 		add("projects", runs, "%q had %d of %d completed runs.", project.Name, project.Runs, runs)
