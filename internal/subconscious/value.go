@@ -399,12 +399,22 @@ type valueReport struct {
 	Unknown           []string             `json:"unknown,omitempty"`
 }
 
-func known(calls []pricedCall) apiCost {
+// known sums calls on the API basis. A call stored without a price (no card
+// was found when it ran) is priced again from its recorded usage with the card
+// in force now, under the same rules as at run time; otherwise it stays unknown.
+func known(calls []pricedCall, book priceBook, at time.Time) apiCost {
 	if len(calls) == 0 {
 		return apiCost{}
 	}
 	total := sumCosts()
 	for _, c := range calls {
+		if c.USD == nil {
+			model := c.Model
+			if r := book.rate(c.Requested, at); model == "" && r != nil && r.AcceptRequested {
+				model = c.Requested
+			}
+			c = priceCall(model, c.Usage, book.rate(model, at))
+		}
 		if c.USD == nil || c.Rate == nil || c.Rate.Basis != "api" {
 			return apiCost{}
 		}
@@ -509,6 +519,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	type costAttempt struct {
 		calls    []pricedCall
 		finished bool
+		at       time.Time
 	}
 	type job struct {
 		rule       *ruleValue
@@ -540,7 +551,14 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		case j == nil:
 		case row.Event == "finished":
 			j.tokens = float64(len(row.Note)) / 4
-			j.research = append(j.research, known(row.Calls))
+			calls := row.Calls
+			if len(calls) == 0 && row.InputTokens != nil && row.CachedTokens != nil && row.OutputTokens != nil &&
+				*row.CachedTokens >= 0 && *row.InputTokens >= *row.CachedTokens && *row.OutputTokens >= 0 {
+				// Runs logged before per-call bills carry their usage on the row.
+				calls = []pricedCall{{Requested: row.Model, Usage: &tokenUsage{Input: *row.InputTokens - *row.CachedTokens,
+					CacheRead: *row.CachedTokens, Output: *row.OutputTokens}}}
+			}
+			j.research = append(j.research, known(calls, book, dashboardTime(row.At)))
 		case row.Event == "delivered" && !j.delivered: // a note delivered again is still one note
 			j.rule.Notes++
 			j.at, j.delivered, j.held = row.At, true, row.WithholdP
@@ -566,7 +584,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			}
 			attempt := (*attempts)[id]
 			if !attempt.finished {
-				attempt.calls, attempt.finished = row.Calls, row.Event == "utility_attempt_finished"
+				attempt.calls, attempt.finished, attempt.at = row.Calls, row.Event == "utility_attempt_finished", dashboardTime(row.At)
 				(*attempts)[id] = attempt
 			}
 		case row.Event == "reviewed" && row.Verdict != "unclear":
@@ -595,7 +613,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 		for _, attempt := range j.binding {
 			cost := apiCost{}
 			if attempt.finished {
-				cost = known(attempt.calls)
+				cost = known(attempt.calls, book, attempt.at)
 			}
 			research = sumCosts(research, cost)
 		}
@@ -605,7 +623,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			for _, attempt := range j.judging {
 				cost := apiCost{}
 				if attempt.finished {
-					cost = known(attempt.calls)
+					cost = known(attempt.calls, book, attempt.at)
 				}
 				total = sumCosts(total, cost)
 			}

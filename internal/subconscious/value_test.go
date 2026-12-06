@@ -1594,3 +1594,25 @@ func valueCalls(t *testing.T, a app, calls map[string]string) {
 		t.Fatal(err)
 	}
 }
+
+func TestKnownRepricesRecordedUsageUnderTheCurrentCard(t *testing.T) {
+	at := valueT0
+	accept := valueBook.Rates[0]
+	accept.AcceptRequested = true
+	book := priceBook{Schema: 1, Rates: []priceRate{accept}}
+	usage := &tokenUsage{Input: 1_000_000, CacheRead: 1_000_000, Output: 1_000_000}
+	if c := known([]pricedCall{{Requested: "m", Usage: usage}}, book, at); !c.known || c.usd != 1+.1+5 {
+		t.Fatalf("unpriced call with recorded usage = %+v", c)
+	}
+	// Without the card's consent to price the requested model, or without usage, it stays unknown.
+	if c := known([]pricedCall{{Requested: "m", Usage: usage}}, valueBook, at); c.known {
+		t.Fatalf("priced without consent: %+v", c)
+	}
+	if c := known([]pricedCall{{Requested: "m"}}, book, at); c.known {
+		t.Fatalf("priced without usage: %+v", c)
+	}
+	// A rate that takes effect after the call does not apply.
+	if c := known([]pricedCall{{Requested: "m", Usage: usage}}, book, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)); c.known {
+		t.Fatalf("priced before the rate took effect: %+v", c)
+	}
+}
