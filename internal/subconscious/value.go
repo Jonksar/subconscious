@@ -560,7 +560,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			if len(calls) == 0 && row.InputTokens != nil && row.CachedTokens != nil && row.OutputTokens != nil &&
 				*row.CachedTokens >= 0 && *row.InputTokens >= *row.CachedTokens && *row.OutputTokens >= 0 {
 				// Runs logged before per-call bills carry their usage on the row.
-				calls = []pricedCall{{Requested: row.Model, Identity: "unreported", Usage: &tokenUsage{Input: *row.InputTokens - *row.CachedTokens,
+				calls = []pricedCall{{Requested: row.Model, Usage: &tokenUsage{Input: *row.InputTokens - *row.CachedTokens,
 					CacheRead: *row.CachedTokens, Output: *row.OutputTokens}}}
 			}
 			j.research = append(j.research, known(calls, book, j.started, j.log))

@@ -1740,10 +1740,12 @@ func TestValueRepricingUsesCallStartDate(t *testing.T) {
 					call.PricedAt, ledgerStart = started, midnight
 				}
 				var calls any = []pricedCall{call}
+				log := ""
 				if tc.rowOnly {
 					calls = nil
+					log = `{"type":"turn.completed","usage":{}}`
 				}
-				rule := valueBillingRule(t, phase, calls, ledgerStart, finished, tc.missing, "")
+				rule := valueBillingRule(t, phase, calls, ledgerStart, finished, tc.missing, log)
 				cost, want := rule.Research, 6.1
 				if phase == "binding" {
 					want = 6.35
@@ -1756,5 +1758,40 @@ func TestValueRepricingUsesCallStartDate(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestValueRowUsageRequiresIdentityEvidence(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	rate := valueBook.Rates[0]
+	rate.AcceptRequested = true
+	other := rate
+	other.Model = "other"
+	card := filepath.Join(t.TempDir(), "prices.json")
+	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{rate, other}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	at := time.Now().Add(-time.Hour)
+	const reported = `{"type":"turn.completed","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":0}}`
+	for _, tc := range []struct {
+		name, log string
+		known     bool
+	}{
+		{"reported requested", reported, true},
+		{"verified unreported", `{"type":"turn.completed","usage":{}}`, true},
+		{"missing log", "", false},
+		{"reported other with rate", strings.Replace(reported, `"m"`, `"other"`, 1), false},
+		{"unverified model", `{"model":"m"}`, false},
+		{"nested conflict", reported + "\n" + `{"payload":{"model":"other"}}`, false},
+		{"conflicting serving models", reported + "\n" + strings.Replace(reported, `"m"`, `"other"`, 1), false},
+		{"incomplete scan", reported + "\n" + strings.Repeat("x", 256*1024), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := valueBillingRule(t, "research", nil, at, at.Add(time.Minute), false, tc.log)
+			if (rule.Research != nil) != tc.known || rule.Research != nil && !near(*rule.Research, 6.1) {
+				t.Fatalf("row-only research = %v, want known=%v, USD=6.1", rule.Research, tc.known)
+			}
+		})
 	}
 }
