@@ -264,7 +264,8 @@ Choose a local calendar range (including today), sub-mind, project, and billing 
 charts. Selections stay in the URL fragment. Project is the last component of the run's working
 directory, or `unknown` when absent. Each chart has a table view with its exact values.
 
-- **Headline tiles** lead with utility net savings, followed by background spend, used notes, and cost per used note, with daily sparklines. Positive net amounts include `+`. The utility verdict and amount are green for `▲ Saving money`, red for `▼ Losing money`, and neutral for `Break-even` or `Not measured yet`. With partial coverage, the tile shows the known subtotal and an incomplete-coverage detail. Per-version net amounts use the same signs and colors and retain their coverage labels.
+- **Headline tiles** lead with the latest value report's utility per 1,000 wakes among valued rules and how many rules are valued, followed by background spend, used notes, and cost per used note, with daily sparklines. Positive amounts include `+`. The verdict and amount are green for `▲ Saving money`, red for `▼ Costing money`, and neutral for `Break-even`, `No rule valued yet` or `Not measured yet`. Spend prices runs stored without a price the same way the value report does.
+- **Rule utility over time** plots that utility across reports on the current note-value basis only, since a basis change measures a different note value. Its table lists every rule with its call, wake share, learning need, and the cost terms (research, attention, judging) that are still unknown and keep it unvalued.
 - **Funnel** follows wakes through trigger fit, note writing, delivery, judgment, and use, with the conversion from each previous stage.
 - **Daily outcome trend** stacks declined, silent, unused-note, and used-note runs by finish date.
 - **Used rate over time** plots each sub-mind's cumulative share of settled verdicts.
@@ -276,13 +277,10 @@ directory, or `unknown` when absent. Each chart has a table view with its exact 
 - **Delivery lag** buckets time from research finish to delivery by used and unused notes, with a separate bucket for notes that expired undelivered.
 - **Research cost per run** compares median and interquartile cost by sub-mind in dollars or tokens, with a thinner range for declines.
 - **When research happens** shows runs by local weekday and hour, using wake time or finish time for older entries without a wake.
-- **Wake interval history** shows historical turns changes as steps, with reference lines at 25 and 1,000 turns. Current periodic intervals stay fixed at the configured value; learned wake shares control how often those stimuli run.
 - **Projects** ranks the top 10 by completed runs and splits them by the same four outcomes as the daily trend.
-- **Utility evidence** shows decision coverage and a waterfall of known benefit, costs, and net using frozen accounting.
 - **Sub-minds** is the sortable detail view for wakes, delivery, verdicts, configured intervals, and spend.
 
-Paired main-and-incumbent cost differences have their own waterfall step because those records
-store a single difference. The inventor lineage is already included in the population total.
+Paired replay evidence is reported by `subconscious utility`, not the dashboard.
 The footer shows ledger coverage, the latest event, and the state directory.
 
 ## Run the inventor
