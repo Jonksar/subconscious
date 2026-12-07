@@ -1,9 +1,12 @@
 package subconscious
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -170,6 +173,8 @@ func TestSettleOrphanAttemptsKeepMissingResearchUnknownAndJudgingKnown(t *testin
 }
 
 func TestSettleOrphanQueuedNoteWaitsForLaterJudgingSpend(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	f, c := ruleFixture(t)
 	j := job{ID: "orphan", Session: "s1", Agent: "research", Stimulus: "prompt", Cluster: c, Created: settleT + 200}
 	if err := f.a.writeState(filepath.Join(f.a.state, "runs", j.ID, "job.json"), j); err != nil {
@@ -219,37 +224,33 @@ func TestSettleOrphanQueuedNoteWaitsForLaterJudgingSpend(t *testing.T) {
 	settleNear(t, "learning after judging", got["rule_cost research"]["learning_usd"], .05)
 }
 
-func TestSettlePersistedJobWithoutLedgerEvidenceKeepsResearchUnknown(t *testing.T) {
-	for _, live := range []bool{false, true} {
-		t.Run(map[bool]string{false: "abandoned", true: "live"}[live], func(t *testing.T) {
+func TestSettleUnrecordedRunDirectoriesDoNotChangeSpend(t *testing.T) {
+	for _, metadata := range []string{"valid", "empty", "malformed"} {
+		t.Run(metadata, func(t *testing.T) {
 			f, c := ruleFixture(t)
 			j := job{ID: "orphan", Session: "s1", Agent: "research", Stimulus: "prompt", Cluster: c, Created: settleT + 200}
-			if err := f.a.writeState(filepath.Join(f.a.state, "runs", j.ID, "job.json"), j); err != nil {
-				t.Fatal(err)
-			}
-			if live {
-				if err := f.a.writeState(filepath.Join(f.a.state, "running", agentLock(j.Session, j.Agent)), runningLock{PID: os.Getpid(), Job: j.ID}); err != nil {
+			path := filepath.Join(f.a.state, "runs", j.ID, "job.json")
+			switch metadata {
+			case "valid":
+				if err := f.a.writeState(path, j); err != nil {
 					t.Fatal(err)
 				}
-			}
-			run, _ := f.settle(false, &fakeRunner{})
-			got := outcomesBy(run.rows)
-			if live {
-				if got["system_cost "] != nil || got["rule_cost research"] != nil || len(run.waiting) != 4 {
-					t.Fatalf("live persisted job settled: %v, waiting %v", got, run.waiting)
+			case "empty":
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
 				}
-			} else {
-				if got["system_cost "] == nil || got["rule_cost research"] == nil || got["system_cost "]["spend_usd"] != nil || got["rule_cost research"]["operating_usd"] != nil {
-					t.Fatalf("abandoned persisted research was priced: %v", got)
-				}
-				settleNear(t, "known judging", got["rule_cost research"]["learning_usd"], .02)
-				settleNear(t, "unaffected operating", got["rule_cost third"]["operating_usd"], .07)
+			case "malformed":
+				contractFile(t, path, "{")
 			}
+			got := outcomesBy(settlementCLI(t, f, false))
+			settleNear(t, "system spend", got["system_cost "]["spend_usd"], .39)
+			settleNear(t, "research operating", got["rule_cost research"]["operating_usd"], .22)
+			settleNear(t, "research learning", got["rule_cost research"]["learning_usd"], .02)
 			var report reconcileReport
 			if err := json.Unmarshal([]byte(hookRun(t, f.a, []string{"settle", "--reconcile", "10"}, nil)), &report); err != nil {
 				t.Fatal(err)
 			}
-			if report.SpendTotal.Calls != 8 || report.SpendTotal.UnknownCalls != 1 || !near(report.SpendTotal.USD, .39) {
+			if report.SpendTotal.Calls != 7 || report.SpendTotal.UnknownCalls != 0 || !near(report.SpendTotal.USD, .39) {
 				t.Fatalf("unrecorded job reconciliation = %+v", report.SpendTotal)
 			}
 		})
@@ -314,7 +315,184 @@ func TestHookDoesNotSpawnResearchWhenStartCannotBePublished(t *testing.T) {
 		t.Fatalf("worker spawned after failed start publication: %v", h.calls)
 	}
 	entries, err := os.ReadDir(filepath.Join(h.a.state, "runs"))
-	if err != nil || len(entries) != 1 {
+	if err != nil || len(entries) != 0 {
 		t.Fatalf("persisted job before failed publication = %v, %v", entries, err)
 	}
+	if err := os.Chmod(ledger, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.a.recoverContract(); err != nil {
+		t.Fatal(err)
+	}
+	if out := hookRun(t, h.a, []string{"stats"}, nil); !strings.Contains(out, "Runs: 0\n") {
+		t.Fatalf("failed publication recovered a wake: %s", out)
+	}
+}
+
+func TestHookFailedLaunchIsZeroSpendWithoutAWake(t *testing.T) {
+	h := newHookHarness(t)
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	h.a.spawn = func(string) (int, error) { return 0, errors.New("worker launch refused") }
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+	finished := hookEvents(t, h.a.state, "finished")
+	if len(finished) != 1 || finished[0]["cause"] != "launch_failed" || finished[0]["woke"] != false {
+		t.Fatalf("failed launch completion = %v", finished)
+	}
+	if out := hookRun(t, h.a, []string{"record", "research"}, nil); !strings.Contains(out, "wakes 0, declines 0") {
+		t.Fatalf("failed launch counted in record: %s", out)
+	}
+	if out := hookRun(t, h.a, []string{"stats"}, nil); !strings.Contains(out, "Runs: 0\n") || !strings.Contains(out, "Wakes: 0 prompt, 0 word, 0 turns") {
+		t.Fatalf("failed launch counted in stats: %s", out)
+	}
+	var utility utilityReport
+	if err := json.Unmarshal([]byte(hookRun(t, h.a, []string{"utility", "show"}, nil)), &utility); err != nil {
+		t.Fatal(err)
+	}
+	if utility.Population.Calls != 0 || utility.Population.UnknownCalls != 0 || utility.Population.PricedUSD != 0 {
+		t.Fatalf("failed launch utility spend = %+v", utility.Population)
+	}
+	f, _ := ruleFixture(t)
+	for _, event := range []string{"started", "finished"} {
+		for _, row := range hookEvents(t, h.a.state, event) {
+			row["at"] = settleT + 200
+			delete(row, "cluster")
+			f.rows(row)
+		}
+	}
+	got := outcomesBy(settlementCLI(t, f, false))
+	settleNear(t, "failed launch system spend", got["system_cost "]["spend_usd"], .39)
+	settleNear(t, "failed launch operating", got["rule_cost research"]["operating_usd"], .22)
+	var report reconcileReport
+	if err := json.Unmarshal([]byte(hookRun(t, f.a, []string{"settle", "--reconcile", "10"}, nil)), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.SpendTotal.Calls != 7 || report.SpendTotal.UnknownCalls != 0 || !near(report.SpendTotal.USD, .39) {
+		t.Fatalf("failed launch reconciliation = %+v", report.SpendTotal)
+	}
+}
+
+func TestSettleLearningOffQueuedJudgingSettlesUnknownAndLiveAttemptWaits(t *testing.T) {
+	for _, switchAt := range []string{"environment", "experiment"} {
+		for _, state := range []string{"queued", "reserved", "interrupted", "live", "unreadable"} {
+			t.Run(switchAt+"-"+state, func(t *testing.T) {
+				t.Setenv("SUBCONSCIOUS_LEARNING", "")
+				t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+				f, _ := ruleFixtureWith(t, false)
+				f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 180},
+					map[string]any{"event": "learning_switched", "on": false, "at": settleT + 300})
+				if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 180}}); err != nil {
+					t.Fatal(err)
+				}
+				if switchAt == "environment" {
+					t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+				} else if err := f.a.writeState(filepath.Join(f.a.state, experimentFile), experiment{Period: 1, Learning: false}); err != nil {
+					t.Fatal(err)
+				}
+				if state == "interrupted" || state == "live" || state == "unreadable" {
+					f.rows(map[string]any{"event": "utility_attempt_started", "phase": "judge", "job": "j1", "attempt_id": "active", "at": settleT + 250})
+				}
+				if state == "reserved" || state == "live" {
+					lock, err := f.a.lockReview("j1")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer lock.Close()
+				}
+				if state == "unreadable" {
+					if err := os.MkdirAll(filepath.Join(f.a.state, "review-locks", "j1.lock"), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got := outcomesBy(settlementCLI(t, f, false))
+				if state == "live" || state == "unreadable" {
+					if got["system_cost "] != nil || got["rule_cost research"] != nil {
+						t.Fatalf("live metered judging settled: %v", got)
+					}
+					return
+				}
+				if row := got["system_cost "]; row == nil || row["status"] != statusCensored || row["spend_usd"] != nil {
+					t.Fatalf("paused system spend = %v", row)
+				}
+				if row := got["rule_cost research"]; row == nil || row["status"] != statusCensored || row["learning_usd"] != nil {
+					t.Fatalf("paused learning spend = %v", row)
+				}
+				settleNear(t, "known operating", got["rule_cost research"]["operating_usd"], .22)
+				settleNear(t, "withheld operating", got["rule_cost other"]["operating_usd"], 0)
+				settleNear(t, "withheld learning", got["rule_cost other"]["learning_usd"], .08)
+				settleNear(t, "other operating", got["rule_cost third"]["operating_usd"], .07)
+			})
+		}
+	}
+}
+
+func TestSettleResumedLearningWaitsAndIncludesFinishedJudging(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	f, _ := ruleFixtureWith(t, false)
+	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 180},
+		map[string]any{"event": "learning_switched", "on": false, "at": settleT + 300})
+	if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 180}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := outcomesBy(settlementCLI(t, f, true))["rule_cost research"]; got == nil || got["learning_usd"] != nil {
+		t.Fatalf("off learning amount = %v", got)
+	}
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	if got := outcomesBy(settlementCLI(t, f, true)); got["system_cost "] != nil || got["rule_cost research"] != nil {
+		t.Fatalf("resumed pending judge settled: %v", got)
+	}
+	f.rows(attempt("judge", "j1", "resumed", settleT+400, .02)...)
+	f.rows(map[string]any{"event": "reviewed", "job": "j1", "agent": "research", "verdict": "used", "at": settleT + 420})
+	if err := f.a.writeFollowups("s1", nil); err != nil {
+		t.Fatal(err)
+	}
+	got := outcomesBy(settlementCLI(t, f, false))
+	settleNear(t, "resumed system spend", got["system_cost "]["spend_usd"], .39)
+	settleNear(t, "resumed learning", got["rule_cost research"]["learning_usd"], .02)
+}
+
+func TestSettlementAndAuditRefuseMalformedExperiment(t *testing.T) {
+	for _, args := range [][]string{{"settle", "--dry-run"}, {"settle"}, {"settle", "--reconcile", "10"}, {"experiment", "show", "--audit"}} {
+		t.Run(strings.Join(args, "-"), func(t *testing.T) {
+			f, _ := ruleFixture(t)
+			f.flush()
+			contractFile(t, filepath.Join(f.a.state, experimentFile), "{")
+			before, err := os.ReadFile(filepath.Join(f.a.state, "ledger.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			if code := f.a.run(args, strings.NewReader(""), &out, &stderr); code == 0 || out.Len() != 0 || stderr.Len() == 0 {
+				t.Fatalf("invalid experiment accepted: exit %d, out %q, err %q", code, &out, &stderr)
+			}
+			after, err := os.ReadFile(filepath.Join(f.a.state, "ledger.jsonl"))
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("invalid experiment changed ledger: %v", err)
+			}
+		})
+	}
+}
+
+func TestSettleLearningOnManualLiveJudgeWaitsWithoutFollowupQueue(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	f, _ := ruleFixtureWith(t, false)
+	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 180},
+		map[string]any{"event": "utility_attempt_started", "phase": "judge", "job": "j1", "attempt_id": "manual", "at": settleT + 250})
+	lock, err := f.a.lockReview("j1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if got := outcomesBy(settlementCLI(t, f, false)); got["system_cost "] != nil || got["rule_cost research"] != nil {
+		t.Fatalf("live manual judge settled: %v", got)
+	}
+	f.rows(map[string]any{"event": "utility_attempt_finished", "phase": "judge", "job": "j1", "attempt_id": "manual", "priced_calls": bill(.02), "at": settleT + 400},
+		map[string]any{"event": "reviewed", "job": "j1", "agent": "research", "verdict": "used", "at": settleT + 420})
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := outcomesBy(settlementCLI(t, f, false))
+	settleNear(t, "manual judge system spend", got["system_cost "]["spend_usd"], .39)
+	settleNear(t, "manual judge learning", got["rule_cost research"]["learning_usd"], .02)
 }

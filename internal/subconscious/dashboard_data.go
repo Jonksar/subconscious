@@ -249,6 +249,9 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	analytics := newDashboardAnalytics(colors, filter.Mind)
 	windowed := map[string][]recordJob{}
 	for _, job := range jobs {
+		if job.Finished != nil && job.Finished.launchFailed() {
+			continue
+		}
 		if !filter.matches(job.Name, job.Project) {
 			continue
 		}

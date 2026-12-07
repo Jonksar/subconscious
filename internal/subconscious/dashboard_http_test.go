@@ -579,6 +579,11 @@ func TestDashboardInvalidatesEstimateBodyForPersistedWakeCount(t *testing.T) {
 	if err := f.a.writeState(path, saved); err != nil {
 		t.Fatal(err)
 	}
+	orphan := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", first.Header().Get("ETag"))
+	if orphan.Code != http.StatusNotModified {
+		t.Fatalf("unlaunched saved job changed dashboard: %d %s", orphan.Code, orphan.Body)
+	}
+	f.rows(map[string]any{"event": "utility_attempt_started", "phase": "judge", "job": saved.ID, "attempt_id": saved.ID, "at": f.clock + 10})
 	second := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", first.Header().Get("ETag"))
 	if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
 		body.Estimate.Report == nil || body.Estimate.Report.Rules[0].UtilityPerWake.Status != statusUnknown {
@@ -592,5 +597,40 @@ func TestDashboardInvalidatesEstimateBodyForPersistedWakeCount(t *testing.T) {
 	if third.Code != http.StatusOK || json.Unmarshal(third.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" ||
 		body.Estimate.Report == nil || body.Estimate.Report.Rules[0].UtilityPerWake.Status != statusTrusted {
 		t.Fatalf("corrected saved metadata retained stale response: %d %s", third.Code, third.Body)
+	}
+}
+
+func TestDashboardServesEstimateDuringOutsideWindowTranscriptAppends(t *testing.T) {
+	testAgentsDir(t)
+	a := reportState(t, nil, 1.7e9)
+	root := stepsRoot(t, []string{stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)}, nil)
+	if _, err := a.refreshEstimate(quickReportOptions()); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(root, "p", "s1.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	appends := 0
+	a.now = func() float64 {
+		appends++
+		if _, err := file.WriteString(stepLine(fmt.Sprintf("append-%d", appends), "m", time.Unix(1_700_000_060, 0), nil) + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		return 1.7e9
+	}
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+	var body dashboardPayload
+	if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
+		t.Fatalf("active outside-window transcript prevented response: %d %s", first.Code, first.Body)
+	}
+	for _, added := range []string{filepath.Join(root, "p", "later.jsonl"), filepath.Join(root, "p", "s1", "subagents", "agent-later.jsonl")} {
+		contractFile(t, added, stepLine(added, "m", time.Unix(1_700_000_060, 0), nil)+"\n")
+	}
+	second := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", first.Header().Get("ETag"))
+	if second.Code != http.StatusNotModified || appends < 3 {
+		t.Fatalf("active transcript cache = %d, appends %d", second.Code, appends)
 	}
 }

@@ -196,9 +196,23 @@
   };
   const evidenceNumber = (v) => (Math.abs(v) >= 100 || Number.isInteger(v) ? number(Math.round(v)) : round3.format(v));
   const round3 = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 3 });
+  function quantityDetails(n) {
+    const detail = node("span", null, "quantity-detail");
+    detail.append(chip(n.status || "unknown"));
+    if (n.reason) detail.append(node("span", n.reason, "status"));
+    if (n.blocked_by?.length) detail.append(node("span", "Blocked by " + n.blocked_by.join("; "), "status"));
+    return detail;
+  }
+  function showQuantity(id, value, format = interval) {
+    const n = value || { mean: null, status: "unknown", reason: "no estimate yet" },
+      target = $(id);
+    target.replaceChildren();
+    target.textContent = format(n);
+    target.append(quantityDetails(n));
+  }
   function numberCell(n) {
     const cell = node("td", interval(n));
-    if (n.mean == null && n.reason) cell.append(node("span", n.reason, "status"));
+    cell.append(quantityDetails(n));
     return cell;
   }
   function tableRows(id, items, columns, fill, empty) {
@@ -237,17 +251,16 @@
       n = system?.n || { mean: null, reason: "no estimate yet" };
     write("system-status", system?.status || "unknown");
     $("system-status").className = chip(system?.status || "unknown").className;
-    write("system-n", interval(n));
+    showQuantity("system-n", n);
+    showQuantity("system-gross", system?.gross);
     write("system-detail", n.mean == null ? "Unknown: " + n.reason : "Per cluster, 90% interval · h " + system.h);
     write(
       "system-blocked",
       system && system.status !== "trusted" && system.blocked_by.length ? "Not trusted. Blocked by " + system.blocked_by.join("; ") : "",
     );
-    write(
-      "system-arms",
-      system ? interval(system.holdout_mean) + " vs " + interval(system.non_holdout_mean) : "Unknown",
-    );
-    write("system-spend", system ? interval(system.mean_spend) : "Unknown");
+    showQuantity("system-holdout", system?.holdout_mean);
+    showQuantity("system-non-holdout", system?.non_holdout_mean);
+    showQuantity("system-spend", system?.mean_spend);
     write("system-spend-detail", system?.mean_spend.mean == null && system ? "Unknown: " + system.mean_spend.reason : "Per cluster, holdouts at zero");
     const c = system?.clusters || {};
     write("system-clusters", system ? number(c.complete) + " · " + number(c.censored) + " · " + number(c.missing) : "None");
@@ -404,7 +417,7 @@
     // only when the estimate is trusted; otherwise it says what blocks it.
     const report = data.estimate?.report,
       n = report?.system.n,
-      trustedN = report?.system.status === "trusted" && n.mean != null;
+      trustedN = n?.status === "trusted" && n.mean != null;
     const call =
       !report ? { tone: "", text: "Not measured yet" }
       : !trustedN ? { tone: "", text: "Not trusted yet" }
@@ -413,7 +426,11 @@
       : { tone: "", text: "Break-even" };
     write("net-verdict", call.text);
     tone($("net-verdict"), call.tone);
-    write("net", !report ? "—" : n.mean == null ? "Unknown" : signedMoney(n.mean));
+    if (report) showQuantity("net", n, (value) => value.mean == null ? "Unknown" : signedMoney(value.mean));
+    else {
+      $("net").replaceChildren();
+      write("net", "—");
+    }
     tone($("net"), call.tone);
     $("net").classList.toggle("words", !report || n.mean == null);
     write(

@@ -657,3 +657,28 @@ func TestDashboardFallsBackToTokensWithoutPriceCard(t *testing.T) {
 		t.Fatalf("projects = %v", data.ProjectOptions)
 	}
 }
+
+func TestDashboardExcludesFailedLaunchFromWakesAndSpend(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	a := app{state: t.TempDir()}
+	now := time.Now().Unix()
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"event": "started", "job": "failed", "agent": "alpha", "stimulus": "prompt", "at": now},
+		map[string]any{"event": "finished", "job": "failed", "agent": "alpha", "cause": "launch_failed", "woke": false,
+			"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "at": now})
+	data := dashboardJSON(t, a, "")
+	if data.Funnel[0].Count != 0 || data.Spend.UnpricedRuns != 0 || data.Spend.Tokens.Runs != 0 {
+		t.Fatalf("failed launch counted as research: funnel %+v, spend %+v", data.Funnel, data.Spend)
+	}
+	for _, mind := range data.Minds {
+		if mind.Prompt != 0 || mind.Declined != 0 {
+			t.Fatalf("failed launch counted as a wake or decline: %+v", mind)
+		}
+	}
+	for _, day := range data.Trend {
+		if day.Runs != 0 {
+			t.Fatalf("failed launch counted as run: %+v", day)
+		}
+	}
+}

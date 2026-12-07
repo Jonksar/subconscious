@@ -706,6 +706,8 @@ func TestHookRecordsTheSightingStep(t *testing.T) {
 }
 
 func TestSettleHoldsSpendOutcomesUntilJudged(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	f, _ := ruleFixtureWith(t, false)
 	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "via": "prompt", "at": settleT + 130})
 	if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130, TurnsLeft: 3}}); err != nil {

@@ -256,15 +256,6 @@ func (e experiment) clusterSettings() clusterSettings {
 	return set
 }
 
-// clusterSettings reads experiment.json, else the defaults with learning off.
-func (a app) clusterSettings() clusterSettings {
-	e, err := a.readExperiment()
-	if err != nil {
-		return defaultClusterSettings
-	}
-	return e.clusterSettings()
-}
-
 // fileClusters is the hook's store: state files read on first use, written by flush.
 type fileClusters struct {
 	a        app
@@ -645,11 +636,15 @@ func clusterAudit(rows []ledgerRow, set clusterSettings) ([]string, []clusterCov
 }
 
 func (a app) experimentAudit(out io.Writer) error {
+	exp, err := a.readExperiment()
+	if err != nil {
+		return err
+	}
 	rows, err := a.readLedger()
 	if err != nil {
 		return err
 	}
-	diffs, coverage := clusterAudit(rows, a.clusterSettings())
+	diffs, coverage := clusterAudit(rows, exp.clusterSettings())
 	fmt.Fprintf(out, "%-24s %8s %8s\n", "coverage", "sessions", "segments")
 	for _, item := range coverage {
 		fmt.Fprintf(out, "%-24s %8d %8d\n", item.Bucket, item.Sessions, item.Segments)

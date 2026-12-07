@@ -410,6 +410,20 @@ func TestChecksCLI(t *testing.T) {
 	}
 }
 
+func TestChecksCLIRejectsUnreadableExperiment(t *testing.T) {
+	state := t.TempDir()
+	if err := os.WriteFile(filepath.Join(state, experimentFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := (app{state: state}).checksCLI([]string{"--checks"}, &out); err == nil {
+		t.Fatal("checks accepted an unreadable experiment")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("checks printed results without experiment settings: %s", &out)
+	}
+}
+
 // TestCalibrationWithTheModel replays the stage-2 call (keep 0.90, retire
 // 0.95) on the simulated deployment with the cost model itself as the fitter,
 // period by period with the recorded withholding probability, resampling

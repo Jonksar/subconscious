@@ -254,7 +254,7 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 		t.Error("no checks")
 	}
 
-	x := newSettleIndex(settleInput{rows: rows, set: a.clusterSettings()})
+	x := newSettleIndex(settleInput{rows: rows, set: exp.clusterSettings()})
 	passing := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
 	failing := append(slices.Clone(passing), checkResult{Name: "placebo", Scope: rule.Rule, Status: checkFail,
 		Blocks: []string{"G/" + rule.Rule, "U/" + rule.Rule}})
@@ -360,7 +360,11 @@ func TestEstimatePayloadEmptyStates(t *testing.T) {
 				t.Fatalf("waiting %+v, want %q", rep.Waiting, c.reason)
 			}
 			if c.rows != nil {
-				set := a.clusterSettings()
+				exp, err := a.readExperiment()
+				if err != nil {
+					t.Fatal(err)
+				}
+				set := exp.clusterSettings()
 				want := time.Unix(int64(start+set.Admission+set.Horizon), 0).UTC()
 				if rep.Waiting.ClustersStarted != 2 || rep.Waiting.FirstCanClose == nil || !rep.Waiting.FirstCanClose.Equal(want) {
 					t.Errorf("waiting %+v, first close want %v", rep.Waiting, want)
@@ -901,9 +905,20 @@ func TestEstimateCacheTracksUtilityPerWakeInputs(t *testing.T) {
 				t.Helper()
 				if source == "ledger" {
 					f.rows(map[string]any{"event": "started", "job": id, "cluster": c, "session": "s1", "agent": agent, "stimulus": "prompt", "at": f.clock + 10})
-				} else if err := f.a.writeState(filepath.Join(f.a.state, "runs", id, "job.json"), job{ID: id, Session: "s1", Agent: agent, Stimulus: "prompt", Cluster: c, Created: f.clock + 10}); err != nil {
-					t.Fatal(err)
+				} else {
+					if err := f.a.writeState(filepath.Join(f.a.state, "runs", id, "job.json"), job{ID: id, Session: "s1", Agent: agent, Stimulus: "prompt", Cluster: c, Created: f.clock + 10}); err != nil {
+						t.Fatal(err)
+					}
+					if cached := f.a.cachedEstimate(); cached.Cache != "current" {
+						t.Fatalf("unlaunched saved job changed wake inputs: %+v", cached)
+					}
+					f.rows(map[string]any{"event": "utility_attempt_started", "phase": "judge", "job": id, "attempt_id": id, "at": f.clock + 10})
 				}
+			}
+			f.rows(map[string]any{"event": "started", "job": "failed", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": f.clock + 10},
+				map[string]any{"event": "finished", "job": "failed", "cause": "launch_failed", "woke": false, "at": f.clock + 10})
+			if got := rule(); got.Wakes != 1 {
+				t.Fatalf("failed launch counted as a wake: %+v", got)
 			}
 			add("unrelated", "other")
 			if cached := f.a.cachedEstimate(); cached.Cache != "current" {
@@ -923,7 +938,7 @@ func TestEstimateCacheTracksUtilityPerWakeInputs(t *testing.T) {
 }
 
 func TestEstimateCacheTracksTranscriptAndPriceSources(t *testing.T) {
-	for _, name := range []string{"main mtime", "subagent added", "transcript removed", "transcript directory unreadable", "price mtime", "price removed", "price selection"} {
+	for _, name := range []string{"main contents", "subagent added", "transcript removed", "transcript directory unreadable", "price mtime", "price removed", "price selection"} {
 		t.Run(name, func(t *testing.T) {
 			a := reportState(t, nil, 1.7e9)
 			root := stepsRoot(t, []string{stepLine("main", "m", time.Unix(1_700_000_000, 0), nil)}, nil)
@@ -936,11 +951,10 @@ func TestEstimateCacheTracksTranscriptAndPriceSources(t *testing.T) {
 			}
 			main := filepath.Join(root, "p", "s1.jsonl")
 			switch name {
-			case "main mtime", "price mtime":
-				path := main
-				if name == "price mtime" {
-					path = os.Getenv("SUBCONSCIOUS_PRICE_CARD")
-				}
+			case "main contents":
+				contractFile(t, main, stepLine("changed", "unlisted", time.Unix(1_699_999_999, 0), nil)+"\n")
+			case "price mtime":
+				path := os.Getenv("SUBCONSCIOUS_PRICE_CARD")
 				info, err := os.Stat(path)
 				if err != nil {
 					t.Fatal(err)
@@ -1030,5 +1044,64 @@ func TestEstimateAccuracyRequiresIndependentVerification(t *testing.T) {
 		if item := items[name]; item.Status != itemOK {
 			t.Errorf("priced coverage counter %s = %+v, want ok", name, item)
 		}
+	}
+}
+
+func TestEstimateCacheIgnoresTranscriptAppendsOutsideReadWindow(t *testing.T) {
+	a := reportState(t, nil, 1.7e9)
+	root := stepsRoot(t, []string{stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)}, nil)
+	if _, err := a.refreshEstimate(quickReportOptions()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "p", "s1.jsonl")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime().Add(time.Second), info.ModTime().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	for _, at := range []time.Time{time.Unix(1_700_000_060, 0), time.Unix(1_600_000_000, 0)} {
+		if _, err := file.WriteString(stepLine(at.String(), "m", at, nil) + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		if cached := a.cachedEstimate(); cached.Cache != "current" {
+			t.Fatalf("outside-window append invalidated stored report: %+v", cached)
+		}
+	}
+	for _, added := range []string{filepath.Join(root, "p", "later.jsonl"), filepath.Join(root, "p", "s1", "subagents", "agent-later.jsonl")} {
+		contractFile(t, added, stepLine(added, "m", time.Unix(1_700_000_060, 0), nil)+"\n")
+		if cached := a.cachedEstimate(); cached.Cache != "current" {
+			t.Fatalf("outside-window file invalidated stored report: %+v", cached)
+		}
+	}
+}
+
+func TestEstimateCacheTracksWindowReconciliationSpend(t *testing.T) {
+	for _, event := range []string{"finished", "utility_attempt_finished", "inventor_call_finished"} {
+		t.Run(event, func(t *testing.T) {
+			a := reportState(t, nil, 1.7e9)
+			before, err := a.refreshEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{
+				"event": event, "job": "job", "attempt_id": "attempt", "phase": "judge", "at": a.clock() - 10, "priced_calls": bill(.25)})
+			if cached := a.cachedEstimate(); cached.Cache != "stale" {
+				t.Fatalf("new window spend retained current report: %+v", cached)
+			}
+			after, err := a.buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Model.InputsHash != before.Model.InputsHash || after.Acceptance.Coverage.SpendTotal.Count != 1 || after.Acceptance.Coverage.SpendTotal.USD != .25 {
+				t.Fatalf("spend did not change independently of model: before %+v, after %+v", before.Acceptance.Coverage, after.Acceptance.Coverage)
+			}
+		})
 	}
 }

@@ -152,7 +152,12 @@ type settleRun struct {
 }
 
 func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
-	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state}
+	in := settleInput{rows: rows, now: now, state: a.state}
+	exp, err := a.readExperiment()
+	if err != nil {
+		return in, err
+	}
+	in.set = exp.clusterSettings()
 	book, err := readPrices()
 	if err != nil {
 		return in, err
@@ -258,6 +263,7 @@ func (x *settleIndex) settledCluster(c *settleCluster) bool {
 }
 
 func (a app) pendingSpend(x *settleIndex) map[string]string {
+	learning := a.learningEnabled()
 	session, agent, done := map[string]string{}, map[string]string{}, map[string]bool{}
 	terminal := map[string]bool{}
 	for _, id := range x.jobOrder {
@@ -316,6 +322,22 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 	for _, job := range delivered {
 		s := safeSession(session[job])
 		if done[job] || s == "" {
+			continue
+		}
+		if slices.ContainsFunc(x.attempts, func(at settleAttempt) bool { return at.job == job && at.phase == "judge" && !at.finished }) {
+			if lock, err := os.OpenFile(filepath.Join(a.state, "review-locks", job+".lock"), os.O_RDWR, 0); err == nil {
+				if locked, err := tryLockExclusive(lock); err != nil || !locked {
+					pending[job] = "judging"
+				}
+				lock.Close()
+			} else if !errors.Is(err, os.ErrNotExist) {
+				pending[job] = "judging"
+			}
+			if pending[job] == "judging" {
+				continue
+			}
+		}
+		if !learning {
 			continue
 		}
 		queue, ok := queues[s]
@@ -707,6 +729,9 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 		switch row.Event {
 		case "finished":
 			j := x.jobs[row.Job]
+			if row.launchFailed() {
+				continue
+			}
 			if j == nil {
 				addCalls("no cluster: research of an unknown job", row.Calls, dashboardTime(row.At), "")
 				continue
@@ -776,10 +801,10 @@ func (a app) settleCLI(args []string, out io.Writer) error {
 			return fmt.Errorf("usage: subconscious settle --reconcile DAYS")
 		}
 		report, err := a.reconcileDays(days)
-		if printErr := printJSON(out, report, "  "); printErr != nil {
-			return printErr
+		if err != nil {
+			return err
 		}
-		return err
+		return printJSON(out, report, "  ")
 	}
 	return fmt.Errorf("usage: subconscious settle [--dry-run | --reconcile DAYS]")
 }
@@ -808,7 +833,11 @@ func (a app) reconcileDaysCoverage(days int) (reconcileReport, stepCoverage, err
 	}
 	now := a.clock()
 	from := now - float64(days)*24*3600
-	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state}
+	exp, err := a.readExperiment()
+	if err != nil {
+		return reconcileReport{}, stepCoverage{}, err
+	}
+	in := settleInput{rows: rows, set: exp.clusterSettings(), now: now, state: a.state}
 	if in.book, err = readPrices(); err != nil {
 		return reconcileReport{}, stepCoverage{}, err
 	}

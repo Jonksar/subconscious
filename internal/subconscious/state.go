@@ -376,6 +376,8 @@ type ledgerRow struct {
 	TaskCount   int                 `json:"-"` // outcome_settled's tasks, a count; see UnmarshalJSON
 }
 
+func (r ledgerRow) launchFailed() bool { return r.Event == "finished" && r.Cause == "launch_failed" }
+
 // UnmarshalJSON reads the three fields the ledger holds in two shapes each:
 // cohort is an inventor cohort name (Cohort) or rule_eligible's task ids
 // (CohortTasks); tasks is a list of task ids (Tasks) or outcome_settled's count

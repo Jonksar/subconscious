@@ -44,11 +44,20 @@ func (a app) showStats(out io.Writer) error {
 	delivered, reviewed := map[string]string{}, map[string]ledgerRow{}
 	wakes := map[string]int{}
 	started := map[string]bool{}
+	failed := map[string]bool{}
+	for _, row := range rows {
+		if row.launchFailed() {
+			failed[row.Job] = true
+		}
+	}
 	var runs, expired, measured, finishedRuns, declined int
 	var bound, merged, conflicts, bindFailed int
 	var input, cached int64
 	var seconds []float64
 	for _, row := range rows {
+		if failed[row.Job] {
+			continue
+		}
 		if row.Event == "reviewed" {
 			reviewed[row.Job] = row
 		}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -113,6 +112,7 @@ type settleJob struct {
 	research                          []apiCost
 	note, withheld                    bool
 	finished                          bool
+	launchFailed, pausedJudge         bool
 	binding, judging                  []apiCost
 	lines                             []int
 }
@@ -139,7 +139,6 @@ type settleIndex struct {
 	bindings      []settleBinding
 	attempts      []settleAttempt
 	orphanJobs    []settleRow
-	unreadJobs    bool
 }
 
 type settleBinding struct {
@@ -273,11 +272,7 @@ type settleAttempt struct {
 
 func (x *settleIndex) readJobs() {
 	sessions := map[string]string{}
-	recorded := map[string]bool{}
 	for _, row := range x.in.rows {
-		if row.Job != "" {
-			recorded[row.Job] = true
-		}
 		if row.Job != "" && row.Session != "" {
 			sessions[row.Job] = row.Session
 		}
@@ -292,22 +287,6 @@ func (x *settleIndex) readJobs() {
 			rule: row.Agent + "\x00" + ruleStimulus(row.Stimulus, row.Word), lines: []int{row.line}}
 		x.jobOrder = append(x.jobOrder, row.Job)
 	}
-	if x.in.state != "" {
-		entries, err := os.ReadDir(filepath.Join(x.in.state, "runs"))
-		x.unreadJobs = err != nil && !os.IsNotExist(err)
-		for _, entry := range entries {
-			if !entry.IsDir() || strings.HasSuffix(entry.Name(), "-manual") || entry.Name() != safeSession(entry.Name()) || x.jobs[entry.Name()] != nil {
-				continue
-			}
-			j := x.savedJob(entry.Name(), sessions[entry.Name()])
-			if j == nil {
-				x.unreadJobs = x.unreadJobs || !recorded[entry.Name()]
-				continue
-			}
-			x.jobs[j.id] = j
-			x.jobOrder = append(x.jobOrder, j.id)
-		}
-	}
 	for _, row := range x.in.rows {
 		if row.Event != "finished" && !((row.Event == "utility_attempt_started" || row.Event == "utility_attempt_finished") &&
 			(row.Phase == "binding" || row.Phase == "judge")) {
@@ -315,6 +294,16 @@ func (x *settleIndex) readJobs() {
 		}
 		j := x.jobs[row.Job]
 		if j == nil {
+			j = x.savedJob(row.Job, sessions[row.Job])
+			if j != nil {
+				x.jobs[j.id] = j
+				x.jobOrder = append(x.jobOrder, j.id)
+			}
+		}
+		if j == nil {
+			if row.launchFailed() {
+				continue
+			}
 			if row.Session == "" {
 				row.Session = sessions[row.Job]
 			}
@@ -323,6 +312,7 @@ func (x *settleIndex) readJobs() {
 		}
 		if row.Event == "finished" {
 			j.finished = true
+			j.launchFailed = row.launchFailed()
 			j.research = append(j.research, x.researchCost(row, j))
 			j.note = j.note || strings.TrimSpace(row.Note) != ""
 			j.lines = append(j.lines, row.line)
@@ -350,6 +340,20 @@ func (x *settleIndex) readJobs() {
 		} else {
 			j.binding = append(j.binding, at.cost)
 			x.bindings = append(x.bindings, settleBinding{waker: at.job, cost: at.cost, line: at.line})
+		}
+	}
+	if !(app{state: x.in.state}).learningEnabled() {
+		for _, row := range x.in.rows {
+			if j := x.jobs[row.Job]; j != nil {
+				switch row.Event {
+				case "delivered":
+					j.pausedJudge = true
+					j.lines = append(j.lines, row.line)
+				case "reviewed", "checked", "withheld", "merged", "expired":
+					j.pausedJudge = false
+					j.lines = append(j.lines, row.line)
+				}
+			}
 		}
 	}
 	// The binder handled the notes of the waker's group that were not withheld.
@@ -439,6 +443,9 @@ func (x *settleIndex) readAttempts() {
 }
 
 func (x *settleIndex) researchCost(row settleRow, j *settleJob) apiCost {
+	if row.launchFailed() {
+		return sumCosts()
+	}
 	calls := row.Calls
 	if len(calls) == 0 && row.InputTokens != nil && row.CachedTokens != nil && row.OutputTokens != nil &&
 		*row.CachedTokens >= 0 && *row.InputTokens >= *row.CachedTokens && *row.OutputTokens >= 0 {
@@ -652,9 +659,6 @@ type spendSplit struct {
 
 func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spendSplit {
 	s := spendSplit{research: sumCosts(), binding: sumCosts(), judging: sumCosts()}
-	if x.unreadJobs {
-		s.research, s.binding, s.judging = apiCost{}, apiCost{}, apiCost{}
-	}
 	for _, row := range x.orphanJobs {
 		if (row.Session == "" || slices.Contains(c.Sessions, row.Session)) && (row.At <= 0 || row.At >= from) {
 			s.research, s.binding, s.judging = apiCost{}, apiCost{}, apiCost{}
@@ -672,6 +676,9 @@ func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spe
 			s.lines = append(s.lines, j.lines...)
 			s.research = sumCosts(append([]apiCost{s.research}, j.research...)...)
 			s.judging = sumCosts(append([]apiCost{s.judging}, j.judging...)...)
+			if j.pausedJudge {
+				s.judging = apiCost{}
+			}
 		}
 	}
 	for _, b := range x.bindings {

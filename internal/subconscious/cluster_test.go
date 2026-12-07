@@ -81,7 +81,11 @@ func clusterAgree(t *testing.T, a app) []cluster {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replayed := clusterReplay(rows, a.clusterSettings())
+	exp, err := a.readExperiment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := clusterReplay(rows, exp.clusterSettings())
 	files := clusterFiles(t, a.state)
 	if len(replayed) != len(files) {
 		t.Fatalf("replay has %d clusters, hook wrote %d: %+v vs %+v", len(replayed), len(files), replayed, files)
@@ -91,7 +95,7 @@ func clusterAgree(t *testing.T, a app) []cluster {
 			t.Fatalf("cluster %s: replay %+v, hook %+v", c.ID, c, got)
 		}
 	}
-	if diffs, _ := clusterAudit(rows, a.clusterSettings()); len(diffs) != 0 {
+	if diffs, _ := clusterAudit(rows, exp.clusterSettings()); len(diffs) != 0 {
 		t.Fatalf("audit differences: %v", diffs)
 	}
 	return replayed

@@ -420,6 +420,7 @@ func (a app) startAgent(j job) (bool, string, error) {
 		return false, "", err
 	}
 	if err := writeJSON(filepath.Join(runDir, "job.json"), j); err != nil {
+		_ = os.RemoveAll(runDir)
 		return false, "", err
 	}
 	// The contract clock: settlement places the job in its cluster's windows by this time.
@@ -446,12 +447,30 @@ func (a app) startAgent(j job) (bool, string, error) {
 	if j.TranscriptPath != nil && *j.TranscriptPath != "" {
 		row["transcript"] = *j.TranscriptPath
 	}
+	failed := func(err error) map[string]any {
+		return map[string]any{"event": "finished", "job": j.ID, "session": j.Session, "agent": j.Agent,
+			"cause": "launch_failed", "exit": fmt.Sprint(err), "woke": false, "useful": false,
+			"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "agent_version": j.Version, "at": roundSeconds(a.clock())}
+	}
 	if err := a.publishContract(contractPublication{Rows: []map[string]any{row}}); err != nil {
+		var pending contractPublication
+		path := filepath.Join(a.state, "contract-pending.json")
+		if pendingErr := readJSON(path, &pending); pendingErr == nil {
+			if slices.ContainsFunc(pending.Rows, func(row map[string]any) bool { return row["event"] == "started" && row["job"] == j.ID }) {
+				pending.Rows = append(pending.Rows, failed(err))
+				err = errors.Join(err, a.writeState(path, pending))
+			}
+		} else if errors.Is(pendingErr, os.ErrNotExist) {
+			err = errors.Join(err, a.publishContract(contractPublication{Rows: []map[string]any{failed(err)}}))
+		}
+		_ = os.RemoveAll(runDir)
 		return false, "", err
 	}
 	started, err := a.startDetached("worker", runDir, agentLock(j.Session, j.Agent), a.spawn, runningLock{Job: j.ID, Group: j.Group})
 	if !started {
-		return false, "", err
+		finishErr := a.publishContract(contractPublication{Rows: []map[string]any{failed(err)}})
+		_ = os.RemoveAll(runDir)
+		return false, "", errors.Join(err, finishErr)
 	}
 	return true, j.ID, err
 }

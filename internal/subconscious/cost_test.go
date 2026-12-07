@@ -164,7 +164,11 @@ func valueBillingRule(t *testing.T, phase string, calls any, started, finished t
 	if err != nil {
 		t.Fatal(err)
 	}
-	j := newSettleIndex(settleInput{rows: rows, set: a.clusterSettings(), book: book, state: a.state}).jobs["job"]
+	exp, err := a.readExperiment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := newSettleIndex(settleInput{rows: rows, set: exp.clusterSettings(), book: book, state: a.state}).jobs["job"]
 	if j == nil {
 		t.Fatal("no job")
 	}
@@ -398,7 +402,11 @@ func TestRepricingRejectsUnreadableLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	book, _ := readPrices()
-	j := newSettleIndex(settleInput{rows: rows, set: a.clusterSettings(), book: book, state: a.state}).jobs["job"]
+	exp, err := a.readExperiment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := newSettleIndex(settleInput{rows: rows, set: exp.clusterSettings(), book: book, state: a.state}).jobs["job"]
 	if j == nil || sumCosts(j.research...).known {
 		t.Fatalf("unreadable log was priced: %+v", j)
 	}

@@ -516,6 +516,9 @@ func measureUtilityScope(rows []ledgerRow, basis string, scope utilityScope) uti
 		seen[key] = true
 		if r.Event == "finished" {
 			terminal[r.Job] = true
+			if r.launchFailed() {
+				continue
+			}
 		}
 		v := x.jobs[r.Job].Version
 		if v == nil {

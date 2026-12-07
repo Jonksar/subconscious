@@ -190,7 +190,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	now := a.clock()
 	rep := estimateReport{Generated: dashboardTime(now).UTC(), Rules: []reportRule{}, Checks: []checkResult{}}
 	from := now - float64(opts.Days)*24*3600
-	rep.Window = [2]time.Time{time.Unix(int64(from), 0).UTC(), rep.Generated}
+	rep.Window = [2]time.Time{dashboardTime(from).UTC(), rep.Generated}
 	exp, err := a.readExperiment()
 	if err != nil {
 		return rep, err
@@ -204,8 +204,6 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	if err != nil {
 		return rep, err
 	}
-	sources, sessions := estimateSources()
-	rep.Inputs = a.reportInputs(rows, exp, sources, sessions, rep.Window)
 	in := settleInput{rows: rows, set: exp.clusterSettings(), now: now, state: a.state}
 	book, bookErr := readPrices()
 	in.book = book
@@ -219,6 +217,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	in.coverage = &coverage
 	x := newSettleIndex(in)
 	recon, reconErr := reconcile(x, from, now)
+	rep.Inputs = a.reportInputs(exp, x, coverage, recon, rep.Window, bookErr, reconErr)
 	rep.Acceptance.Coverage = reportCoverageOf(coverage, recon, reconErr)
 	rep.Acceptance.Accuracy.Models = modelTable(steps)
 	rep.Acceptance.Accuracy.Rows, rep.Acceptance.Accuracy.NoRow = priceRowsInUse(steps, book)
@@ -360,7 +359,7 @@ func reportWakeCounts(outcomes []clusterOutcome, x *settleIndex) map[string]int 
 	}
 	counts := map[string]int{}
 	for _, j := range x.jobs {
-		if settled[j.rule][j.cluster] {
+		if !j.launchFailed && settled[j.rule][j.cluster] {
 			counts[j.rule]++
 		}
 	}
@@ -605,91 +604,37 @@ func acceptanceItems(acc reportAcceptance, reconErr error, contract bool) []repo
 
 func (a app) estimatePath() string { return filepath.Join(a.state, estimateFile) }
 
-func estimateSources() (string, map[string]bool) {
-	root := transcriptRoot()
-	var coverage stepCoverage
-	mains, subagents := discoverTranscripts(root, &coverage)
-	paths := slices.Clone(mains)
-	sessions := map[string]bool{}
-	for _, path := range mains {
-		sessions[strings.TrimSuffix(filepath.Base(path), ".jsonl")] = true
-	}
-	for transcript, files := range subagents {
-		paths = append(paths, files...)
-		sessions[strings.TrimSuffix(filepath.Base(transcript), ".jsonl")] = true
-	}
-	card, _, err := priceCardPath()
-	var key strings.Builder
-	fmt.Fprintf(&key, "transcripts %q unreadable %q\nprice %q %v\n", root, coverage.Unreadable, card, err)
-	if card != "" {
-		paths = append(paths, card)
-	}
-	slices.Sort(paths)
-	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err != nil {
-			fmt.Fprintf(&key, "%q %v\n", path, err)
-			continue
-		}
-		fmt.Fprintf(&key, "%q %d %d %v\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
-	}
-	return key.String(), sessions
-}
-
-func (a app) reportInputs(rows []settleRow, exp experiment, sources string, sessions map[string]bool, window [2]time.Time) string {
+func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage, recon reconcileReport, window [2]time.Time, bookErr, reconErr error) string {
+	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
 	_ = enc.Encode(exp)
-	_ = enc.Encode(sources)
 	_ = enc.Encode(window)
-	var inputRows []settleRow
 	for _, row := range rows {
 		switch row.Event {
 		case "outcome_settled", "cluster_started", "rule_eligible":
 			_ = enc.Encode(json.RawMessage(row.raw))
 		}
-		switch row.Event {
-		case "period_started", "learning_switched", "task_started", "acceptance_checked", "segment_started", "task_seen", "started",
-			"cluster_started", "cluster_joined", "task_admitted", "cluster_closed", "cluster_collided", "rule_eligible":
-			inputRows = append(inputRows, row)
-		default:
-			if row.Job != "" {
-				inputRows = append(inputRows, settleRow{ledgerRow: ledgerRow{Job: row.Job, Session: row.Session, At: row.At}})
-			}
+	}
+	_ = enc.Encode(reportWakeCounts(settledOutcomes(rows), x))
+	_ = enc.Encode(recon)
+	_ = enc.Encode(modelTable(x.in.steps))
+	used, missing := priceRowsInUse(x.in.steps, x.in.book)
+	_ = enc.Encode([]any{used, missing, coverage.Unreadable, fmt.Sprint(bookErr), fmt.Sprint(reconErr)})
+	for _, gap := range coverage.gaps {
+		if gap.at.IsZero() || !gap.at.Before(coverage.from) && gap.at.Before(coverage.to) {
+			_ = enc.Encode([]any{gap.session, gap.at, gap.reason})
 		}
 	}
-	x := newSettleIndex(settleInput{rows: inputRows, set: exp.clusterSettings(), state: a.state})
-	_ = enc.Encode(reportWakeCounts(settledOutcomes(rows), x))
-	if len(sessions) > 0 {
-		segments := map[string][]any{}
-		covered := map[segKey]bool{}
-		for session, starts := range x.segStarts {
-			if !sessions[session] {
-				continue
-			}
-			for _, row := range starts {
-				if row.At < float64(window[1].Unix()+1) {
-					segments[session] = append(segments[session], []any{row.At, row.Segment})
-					covered[segKey{session, row.Segment}] = true
-				}
-			}
+	card, _, err := priceCardPath()
+	_ = enc.Encode([]any{card, fmt.Sprint(err)})
+	if card != "" {
+		info, err := os.Stat(card)
+		if err != nil {
+			_ = enc.Encode(err.Error())
+		} else {
+			_ = enc.Encode([]any{info.Size(), info.ModTime().UnixNano(), info.Mode()})
 		}
-		owners := map[string]string{}
-		clusters := map[string][]any{}
-		for segment, cluster := range x.owner {
-			if !covered[segment] {
-				continue
-			}
-			owners[fmt.Sprintf("%s\x00%d", segment.session, segment.segment)] = cluster
-			if c := x.byID[cluster]; c != nil {
-				censorAt := c.censorAt
-				if censorAt >= float64(window[1].Unix()+1) {
-					censorAt = 0
-				}
-				clusters[cluster] = []any{c.Started, c.unmeasured, censorAt}
-			}
-		}
-		_ = enc.Encode([]any{owners, clusters, segments})
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -730,8 +675,11 @@ func (a app) cachedEstimate() cachedEstimate {
 	} else if rows, err := a.settleLedger(); err != nil {
 		c.Reason = "cannot read current estimate inputs: " + err.Error()
 	} else {
-		sources, sessions := estimateSources()
-		if a.reportInputs(rows, exp, sources, sessions, rep.Window) != rep.Inputs {
+		book, bookErr := readPrices()
+		steps, coverage := readStepsWith(transcriptRoot(), rep.Window[0], rep.Window[1].Truncate(time.Second).Add(time.Second), book)
+		x := newSettleIndex(settleInput{rows: rows, set: exp.clusterSettings(), now: seconds(rep.Window[1]), state: a.state, book: book, steps: steps, coverage: &coverage})
+		recon, reconErr := reconcile(x, seconds(rep.Window[0]), seconds(rep.Window[1]))
+		if a.reportInputs(exp, x, coverage, recon, rep.Window, bookErr, reconErr) != rep.Inputs {
 			c.Reason = "report inputs changed since this estimate was generated"
 		} else if rep.expired(dashboardTime(a.clock())) {
 			c.Reason = "estimate generation falls outside the report window"

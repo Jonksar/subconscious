@@ -264,19 +264,8 @@ func (a app) dashboardSnapshot(now time.Time) (string, error) {
 	}
 	var key strings.Builder
 	fmt.Fprintf(&key, "%s\nprice %q\n", now.Local().Format(time.DateOnly), priceCard)
-	runs, runErr := os.ReadDir(filepath.Join(a.state, "runs"))
-	fmt.Fprintf(&key, "runs read %v\n", runErr)
-	for _, run := range runs {
-		if run.IsDir() && !strings.HasSuffix(run.Name(), "-manual") && run.Name() == safeSession(run.Name()) {
-			paths = append(paths, filepath.Join(a.state, "runs", run.Name(), "job.json"))
-		}
-	}
-	sources, _ := estimateSources()
-	key.WriteString(sources)
-	var rep estimateReport
-	if readJSON(a.estimatePath(), &rep) == nil {
-		fmt.Fprintf(&key, "estimate expired %t\n", rep.expired(dashboardTime(a.clock())))
-	}
+	estimate := a.cachedEstimate()
+	fmt.Fprintf(&key, "estimate %q %q\n", estimate.Cache, estimate.Reason)
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if errors.Is(err, os.ErrNotExist) {

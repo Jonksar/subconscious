@@ -1474,6 +1474,10 @@ func (a app) checksCLI(args []string, out io.Writer) error {
 			return errors.New(use)
 		}
 	}
+	experiment, err := a.readExperiment()
+	if err != nil {
+		return err
+	}
 	rows, err := a.settleLedger()
 	if err != nil {
 		return err
@@ -1482,9 +1486,7 @@ func (a app) checksCLI(args []string, out io.Writer) error {
 	report, coverage, reconcileErr := a.reconcileDaysCoverage(14)
 	s.UnmeasuredShare = unmeasuredShare(coverage, report, reconcileErr)
 	s.Model.Seed = s.Seed
-	if experiment, err := a.readExperiment(); err == nil {
-		s.Model.TargetPeriod, s.Model.Holdout = experiment.Period, experiment.Settings.HoldoutP
-	}
+	s.Model.TargetPeriod, s.Model.Holdout = experiment.Period, experiment.Settings.HoldoutP
 	if enoughToFit(outcomes, s.MinPerArm) {
 		if fit, err := fitModel(outcomes, s.Model); err == nil {
 			s.Fit = fit

@@ -299,7 +299,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.match(ruleRows[0].attributes.title, /estimate cache is stale/);
   assert.match(ruleRows[1].children[0].textContent, /estimate cache is stale/);
   assert.equal(ruleRows[2].children[2].textContent, "Unknown");
-  assert.equal(ruleRows[2].children[2].children[0].textContent, "an operating cost is unknown");
+  assert.equal(ruleRows[2].children[2].children[0].children[1].textContent, "an operating cost is unknown");
   assert.doesNotMatch(texts(ruleRows[2]).join(" "), /\$0\.00/);
   assert.equal(ruleRows[2].children[7].children[0].className, "chip unknown");
   assert.equal(ruleRows[2].attributes.title, "Blocked by placebo (mb/turns): fail");
@@ -319,6 +319,45 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("tab-activity").attributes["aria-selected"], "true");
   $("tab-activity").events.keydown({ key: "ArrowRight" });
   assert.equal($("panel-estimate").hidden, false);
+  poll();
+  const mixedReport = report({});
+  const blockedNumber = (mean, reason, blocker) => ({ ...known(mean, "unknown", [blocker]), reason });
+  mixedReport.system = {
+    ...mixedReport.system,
+    n: blockedNumber(2, "N is not ready", "balance (system): not shown"),
+    gross: known(3, "trusted"),
+    holdout_mean: blockedNumber(4, "holdout is descriptive", "holdout coverage: gap"),
+    non_holdout_mean: { ...unknown("no complete non-holdout outcome"), blocked_by: ["non-holdout coverage: gap"] },
+    mean_spend: blockedNumber(1, "spend is incomplete", "spend coverage: gap"),
+    status: "trusted", blocked_by: [],
+  };
+  mixedReport.rules = [{
+    rule: "ma/prompt", g: known(3, "trusted"), c: blockedNumber(1, "C is incomplete", "cost coverage: gap"),
+    u: blockedNumber(2, "U is not ready", "acceptance (ma/prompt): fail"),
+    learning_cost: { ...unknown("learning cost missing"), blocked_by: ["learning coverage: gap"] },
+    utility_per_wake: blockedNumber(0.5, "wake count is incomplete", "wake coverage: gap"),
+    clusters_per_arm: { delivered: 30, withheld: 31 }, status: "unknown", blocked_by: [],
+  }];
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "current", report: mixedReport } });
+  function quantityShown(element, value) {
+    assert.match(element.textContent, value.mean == null ? /^Unknown$/ : /\$/);
+    const detail = element.children[0];
+    assert.equal(detail.className, "quantity-detail");
+    assert.equal(detail.children[0].textContent, value.status);
+    assert.equal(detail.children[0].className, "chip " + value.status);
+    assert.deepEqual(detail.children.slice(1).map((child) => child.textContent), [
+      ...(value.reason ? [value.reason] : []),
+      ...(value.blocked_by.length ? ["Blocked by " + value.blocked_by.join("; ")] : []),
+    ]);
+  }
+  for (const [id, key] of [["system-n", "n"], ["system-gross", "gross"], ["system-holdout", "holdout_mean"],
+    ["system-non-holdout", "non_holdout_mean"], ["system-spend", "mean_spend"], ["net", "n"]])
+    quantityShown($(id), mixedReport.system[key]);
+  const mixedRule = $("rule-rows").children[0];
+  for (const [index, key] of ["g", "c", "u", "learning_cost", "utility_per_wake"].entries())
+    quantityShown(mixedRule.children[index + 1], mixedReport.rules[0][key]);
+  assert.equal($("net-verdict").textContent, "Not trusted yet");
+  assert.equal($("net").classList.contains("gain"), false);
   poll();
   const trustedReport = report({});
   trustedReport.system = { ...trustedReport.system, n: known(-0.5, "trusted"), status: "trusted" };
