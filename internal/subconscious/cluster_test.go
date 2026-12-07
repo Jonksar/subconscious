@@ -322,3 +322,82 @@ func TestExperimentAuditReplaysClusters(t *testing.T) {
 		t.Fatalf("audit after removal exited %d:\n%s", code, text)
 	}
 }
+
+// A hook interrupted between the ledger append and the state writes of a
+// cluster-starting sighting is finished by the next hook: the cluster rows are
+// logged once and the cluster, task and context files match the ledger.
+func TestClusterInterruptedPublicationRecovers(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs directory write permissions")
+	}
+	for _, phase := range []string{"after-append", "partial-append", "before-append"} {
+		t.Run(phase, func(t *testing.T) {
+			h, clock := clusterHarness(t)
+			x := clusterWorktree(t, contractRepo(t, "main"), "x", "feat/x")
+			ledger := filepath.Join(h.a.state, "ledger.jsonl")
+			prefix := "{\"event\":\"existing\"}\n"
+			contractFile(t, ledger, prefix)
+			blocked := filepath.Join(h.a.state, "clusters")
+			if err := os.MkdirAll(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+			if err := os.Chmod(blocked, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			clusterStep(t, h, "s1", x)
+			pending := filepath.Join(h.a.state, "contract-pending.json")
+			if _, err := os.Stat(pending); err != nil {
+				t.Fatalf("interrupted publication left no pending record: %v", err)
+			}
+			if started := hookEvents(t, h.a.state, "cluster_started"); len(started) != 1 {
+				t.Fatalf("rows were not appended before the state write: %v", started)
+			}
+			if len(clusterFiles(t, h.a.state)) != 0 {
+				t.Fatal("cluster file written ahead of a failed publication")
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, "contexts", "s1.json")); !os.IsNotExist(err) {
+				t.Fatalf("context written ahead of the cluster file: %v", err)
+			}
+			appended, err := os.ReadFile(ledger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch phase {
+			case "partial-append":
+				contractFile(t, ledger, string(appended[:len(appended)-10]))
+			case "before-append":
+				contractFile(t, ledger, prefix)
+			}
+			if err := os.Chmod(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			clock.advance(time.Minute)
+			clusterStep(t, h, "s1", x)
+			got, err := os.ReadFile(ledger)
+			if err != nil || !bytes.HasPrefix(got, appended) {
+				t.Fatalf("recovery did not restore the published rows: %q, %v", got, err)
+			}
+			if _, err := os.Stat(pending); !os.IsNotExist(err) {
+				t.Fatalf("pending publication remains: %v", err)
+			}
+			started := hookEvents(t, h.a.state, "cluster_started")
+			if len(started) != 1 || len(hookEvents(t, h.a.state, "task_started")) != 1 ||
+				len(hookEvents(t, h.a.state, "task_admitted")) != 1 || len(hookEvents(t, h.a.state, "task_seen")) != 1 {
+				t.Fatalf("cluster rows duplicated or lost: %s", got)
+			}
+			clusters := clusterAgree(t, h.a)
+			id := started[0]["cluster"]
+			if len(clusters) != 1 || clusters[0].ID != id {
+				t.Fatalf("clusters = %+v, started %v", clusters, started)
+			}
+			if ctx := clusterContext(t, h.a, "s1"); ctx.Cluster != id || len(ctx.Tasks) != 1 || ctx.Segment != 1 {
+				t.Fatalf("context = %+v", ctx)
+			}
+			var task taskState
+			if err := readJSON(h.a.taskPath(clusters[0].Tasks[0].Task), &task); err != nil || task.Cluster != id {
+				t.Fatalf("task = %+v, %v", task, err)
+			}
+		})
+	}
+}

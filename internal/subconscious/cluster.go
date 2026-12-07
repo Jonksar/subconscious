@@ -3,6 +3,7 @@ package subconscious
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -320,21 +321,37 @@ func (f *fileClusters) openTasks() int {
 	return count
 }
 
-func (f *fileClusters) flush() error {
+// publish logs rows and writes the changed state files through one contract
+// publication, so an interrupted hook leaves neither a row twice nor a state
+// file ahead of or behind the ledger. With no rows and no changes it writes nothing.
+func (f *fileClusters) publish(rows []map[string]any, session string) error {
 	if f.err != nil {
 		return f.err
 	}
+	if len(rows) == 0 && len(f.dirty) == 0 {
+		return nil
+	}
+	publication := contractPublication{Rows: rows, Session: session, Context: f.context(session)}
+	own := f.a.contextPath(session)
 	paths := make([]string, 0, len(f.dirty))
 	for path := range f.dirty {
-		paths = append(paths, path)
+		if path != own {
+			paths = append(paths, path)
+		}
 	}
 	slices.Sort(paths)
 	for _, path := range paths {
-		if err := f.a.writeState(path, f.dirty[path]); err != nil {
+		rel, err := filepath.Rel(f.a.state, path)
+		if err != nil {
 			return err
 		}
+		value, err := json.Marshal(f.dirty[path])
+		if err != nil {
+			return err
+		}
+		publication.States = append(publication.States, stateWrite{Path: rel, Value: value})
 	}
-	return nil
+	return f.a.publishContract(publication)
 }
 
 // memClusters is the replay's store, built from ledger rows alone.

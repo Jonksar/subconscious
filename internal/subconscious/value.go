@@ -14,6 +14,7 @@ package subconscious
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -100,19 +101,6 @@ type session struct {
 	discards []discard
 }
 
-type transcriptLine struct {
-	Type        string    `json:"type"`
-	Timestamp   time.Time `json:"timestamp"`
-	IsMeta      bool      `json:"isMeta"`
-	IsSidechain bool      `json:"isSidechain"`
-	Message     struct {
-		ID      string          `json:"id"`
-		Model   string          `json:"model"`
-		Content json.RawMessage `json:"content"`
-		Usage   json.RawMessage `json:"usage"`
-	} `json:"message"`
-}
-
 type contentBlock struct {
 	Type      string          `json:"type"`
 	ID        string          `json:"id"`
@@ -123,23 +111,81 @@ type contentBlock struct {
 	IsError   bool            `json:"is_error"`
 }
 
+// tokenCounts is the token usage of one billed model call.
+type tokenCounts struct {
+	Input   *int64 `json:"input_tokens"`
+	Read    int64  `json:"cache_read_input_tokens"`
+	Created *int64 `json:"cache_creation_input_tokens"`
+	Split   *struct {
+		W5  int64 `json:"ephemeral_5m_input_tokens"`
+		W60 int64 `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation"`
+	Output *int64 `json:"output_tokens"`
+	Tier   string `json:"service_tier"`
+	Geo    string `json:"inference_geo"`
+	Speed  string `json:"speed"`
+}
+
+// usageIteration is one billed call inside a step: a "message" iteration on
+// the step's model, or an "advisor_message" on its own model.
+type usageIteration struct {
+	tokenCounts
+	Type  string `json:"type"`
+	Model string `json:"model"`
+}
+
+// stepPart is the share of a step billed to one model.
+type stepPart struct {
+	model string
+	cost  apiCost
+}
+
 // priceStep prices one message from its own usage, or returns unknown when any
-// part of the price cannot be established.
-func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) (apiCost, apiCost, apiCost) {
+// part of the price cannot be established. When the usage lists iterations,
+// the cost is the sum over them, each at its own model; the "message"
+// iterations must add up to the top-level usage. read and write stay the
+// step's own model's rates, from the top-level usage.
+func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) (apiCost, apiCost, apiCost, []stepPart) {
 	var u struct {
-		Input   *int64 `json:"input_tokens"`
-		Read    int64  `json:"cache_read_input_tokens"`
-		Created *int64 `json:"cache_creation_input_tokens"`
-		Split   *struct {
-			W5  int64 `json:"ephemeral_5m_input_tokens"`
-			W60 int64 `json:"ephemeral_1h_input_tokens"`
-		} `json:"cache_creation"`
-		Output *int64 `json:"output_tokens"`
-		Tier   string `json:"service_tier"`
-		Geo    string `json:"inference_geo"`
-		Speed  string `json:"speed"`
+		tokenCounts
+		Iterations []usageIteration `json:"iterations"`
 	}
-	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil || u.Input == nil || u.Output == nil {
+	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil {
+		return apiCost{}, apiCost{}, apiCost{}, []stepPart{{model: model}}
+	}
+	cost, read, write := priceTokens(model, at, u.tokenCounts, book)
+	if len(u.Iterations) == 0 {
+		return cost, read, write, []stepPart{{model: model, cost: cost}}
+	}
+	parts := make([]stepPart, len(u.Iterations))
+	var input, output, cacheRead, created int64
+	for i, it := range u.Iterations {
+		parts[i].model = cmp.Or(it.Model, model)
+		if it.Type == "message" {
+			if it.Input == nil || it.Output == nil || it.Created == nil {
+				cost = apiCost{}
+				continue
+			}
+			input, output, cacheRead, created = input+*it.Input, output+*it.Output, cacheRead+it.Read, created+*it.Created
+		}
+	}
+	if u.Input == nil || u.Output == nil || input != *u.Input || output != *u.Output || cacheRead != u.Read || u.Created == nil || created != *u.Created {
+		cost = apiCost{} // the iterations do not account for the usage: never guess
+	}
+	if !cost.known {
+		return apiCost{}, read, write, parts
+	}
+	total := sumCosts()
+	for i, it := range u.Iterations {
+		parts[i].cost, _, _ = priceTokens(parts[i].model, at, it.tokenCounts, book)
+		total = sumCosts(total, parts[i].cost)
+	}
+	return total, read, write, parts
+}
+
+// priceTokens prices one billed call at model, or returns unknown.
+func priceTokens(model string, at time.Time, u tokenCounts, book priceBook) (apiCost, apiCost, apiCost) {
+	if u.Input == nil || u.Output == nil {
 		return apiCost{}, apiCost{}, apiCost{}
 	}
 	standard := func(v string, ok ...string) bool { return v == "" || slices.Contains(ok, v) }
@@ -193,13 +239,12 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 				_ = json.Unmarshal(l.Message.Content, &text)
 			}
 			switch {
-			// The host writes "<synthetic>" messages itself (limit notices, errors); no call was made.
-			case l.Type == "assistant" && l.Message.ID != "" && l.Message.Model != "<synthetic>":
+			case l.call():
 				i, seen := stepOf[l.Message.ID]
 				if !seen { // the host writes one line per content block
 					i = len(s.steps)
 					stepOf[l.Message.ID] = i
-					cost, read, write := priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
+					cost, read, write, _ := priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
 					s.steps = append(s.steps, step{at: l.Timestamp, cost: cost, read: read, write: write})
 				}
 				for _, b := range blocks {
@@ -386,6 +431,8 @@ type valueReport struct {
 	Sessions          int                  `json:"sessions_scanned"`
 	PricedSessions    int                  `json:"sessions_fully_priced"`
 	SessionUSD        estimate             `json:"session_usd"`
+	Models            []modelSpend         `json:"models"`
+	Coverage          stepCoverage         `json:"coverage"`
 	Discards          map[string]*estimate `json:"discarded_work_usd"`
 	DiscardedShare    *float64             `json:"discarded_share_of_spend"`
 	Basis             string               `json:"note_value_basis"`
@@ -437,14 +484,6 @@ func known(calls []pricedCall, book priceBook, at time.Time, log string) apiCost
 	return total
 }
 
-func transcriptRoot() string {
-	if root := os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"); root != "" {
-		return root
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".claude", "projects")
-}
-
 func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	report := valueReport{Generated: now.UTC(), Days: days, CreditMinutes: creditWindow.Minutes(), Discards: map[string]*estimate{}}
 	book, err := readPrices()
@@ -455,24 +494,47 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	if err != nil {
 		return report, err
 	}
-	// 1. Discarded work in every recent session.
-	paths, _ := filepath.Glob(filepath.Join(transcriptRoot(), "*", "*.jsonl"))
+	// 1. Spend and discarded work in every recent session. Spend counts every
+	// main-agent step, subagents included; discards and attention follow the
+	// main thread, which is the one that reads a note.
+	start := now.Add(-time.Duration(days) * 24 * time.Hour)
+	inWindow, coverage, err := readStepsWith(transcriptRoot(), start, now.Add(time.Nanosecond), book)
+	if err != nil {
+		return report, err
+	}
+	report.Models, report.Coverage = modelTable(inWindow), coverage
+	bySession := map[string][]mainStep{}
+	for _, st := range inWindow {
+		if !st.boundary {
+			bySession[st.transcript] = append(bySession[st.transcript], st)
+		}
+	}
+	paths := make([]string, 0, len(bySession))
+	for path := range bySession {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
 	sessions, byClass := map[string]session{}, map[string][]float64{}
 	var sessionUSD []float64
 	spend, discarded := sumCosts(), sumCosts()
-	start := now.Add(-time.Duration(days) * 24 * time.Hour)
 	for _, path := range paths {
-		file, err := os.Open(path)
-		if err != nil {
-			continue
+		total, fullyTimed := sumCosts(), !coverage.untimed[path] // an untimed step may fall in the window
+		for _, st := range bySession[path] {
+			total = sumCosts(total, st.cost)
 		}
-		s, err := scanSession(file, book)
-		file.Close()
-		if err != nil || len(s.steps) == 0 {
-			continue
+		report.Sessions++
+		var s session
+		if file, err := os.Open(path); err == nil {
+			s, err = scanSession(file, book)
+			file.Close()
+			if err != nil { // a session read only in part is not priced
+				s, fullyTimed = session{}, false
+			}
 		}
-		sessions[path] = s
-		window, fullyTimed := session{}, true
+		if len(s.steps) > 0 {
+			sessions[path] = s
+		}
+		window := session{}
 		positions := make([]int, len(s.steps))
 		for i, st := range s.steps {
 			positions[i] = -1
@@ -486,10 +548,6 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			positions[i] = len(window.steps)
 			window.steps = append(window.steps, st)
 		}
-		if len(window.steps) == 0 {
-			continue
-		}
-		report.Sessions++
 		for _, d := range s.discards {
 			if end := s.steps[d.to].at; end.IsZero() || end.Before(start) || end.After(now) {
 				continue
@@ -511,7 +569,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 				byClass[d.Class] = append(byClass[d.Class], cost.usd)
 			}
 		}
-		if total := window.cost(0, len(window.steps), nil); fullyTimed && total.known {
+		if fullyTimed && total.known {
 			sessionUSD = append(sessionUSD, total.usd)
 			spend = sumCosts(spend, total)
 			seen := map[int]bool{}
@@ -770,7 +828,8 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	return report, nil
 }
 
-func (a app) valueCLI(args []string, out io.Writer) error {
+// valueCLI prints the JSON report to out and the per-model spend table to table.
+func (a app) valueCLI(args []string, out, table io.Writer) error {
 	var days int
 	if len(args) > 1 {
 		return fmt.Errorf("usage: subconscious value [DAYS]")
@@ -785,12 +844,14 @@ func (a app) valueCLI(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		printModelTable(table, report.Models, report.Coverage)
 		return printJSON(out, report, "  ")
 	}
 	report, err := a.measureValue(days, time.Now()) // any other window is read-only
 	if err != nil {
 		return err
 	}
+	printModelTable(table, report.Models, report.Coverage)
 	return printJSON(out, report, "  ")
 }
 

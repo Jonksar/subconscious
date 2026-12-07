@@ -118,6 +118,9 @@ func durableEvent(event any) bool {
 
 // The state lock serializes appends from hooks and workers.
 func (a app) ledgerBatch(records []map[string]any) error {
+	if _, err := a.recoverContractRows(); err != nil {
+		return err
+	}
 	if len(records) == 0 {
 		return nil
 	}

@@ -59,7 +59,9 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 		case "hook":
 			if len(args) == 2 && (args[1] == "prompt" || args[1] == "tool" || args[1] == "session") {
 				a.runHook(args[1], in, out, stderr)
-				a.scheduleUpdateCheck()
+				if args[1] != "session" {
+					a.scheduleUpdateCheck()
+				}
 			}
 			return 0
 		case "auto-update":
@@ -130,7 +132,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 		case "utility":
 			return reportError(stderr, a.utilityCLI(args[1:], out))
 		case "value":
-			return reportError(stderr, a.valueCLI(args[1:], out))
+			return reportError(stderr, a.valueCLI(args[1:], out, stderr))
 		case "experiment":
 			return reportError(stderr, a.experimentCLI(args[1:], out))
 		case "inventor":

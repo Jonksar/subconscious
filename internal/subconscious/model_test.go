@@ -1,0 +1,567 @@
+package subconscious
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gonum.org/v1/gonum/stat/distuv"
+)
+
+func slowModelTests() bool { return os.Getenv("SUBCONSCIOUS_SLOW_TESTS") == "1" }
+
+// testRules is n rules spread over sub-minds "m0", "m1", ... three to a sub-mind.
+func testRules(n int, rate float64) []simRule {
+	rules := make([]simRule, n)
+	for i := range rules {
+		rules[i] = simRule{Agent: "m" + string(rune('a'+i/3)), Stimulus: "s" + string(rune('a'+i%26)) + string(rune('a'+i/26)), Rate: rate}
+	}
+	return rules
+}
+
+// fixedSim is a design with known parameters: every rule effect equal to
+// effect (a log ratio), no scale effects, moderate noise.
+func fixedSim(clusters, periods int, rules []simRule, effect float64) simParams {
+	names := simParams{Rules: rules}.ruleNames()
+	P, R := periods, len(rules)
+	ct := costTruth{Rules: names, Periods: simParams{Periods: P}.periodList(),
+		Alpha: 0.5, AlphaSys: 1.2, Sigma: 0.9, SigmaSys: 0.9,
+		Period: make([]float64, P), Base: make([]float64, R), Effect: make([]float64, R*P),
+		Lambda: make([]float64, R), SysEffect: make([]float64, P), ClusterSD: 0.3, WPSD: 0.2,
+		Beta: []float64{0.3, -0.2}}
+	for i := range ct.Effect {
+		ct.Effect[i] = effect
+	}
+	for p := range ct.SysEffect {
+		ct.SysEffect[p] = effect
+	}
+	for r := range ct.Base {
+		ct.Base[r] = 0.1 * float64(r%3-1)
+	}
+	at := acceptTruth{Rules: names, Periods: ct.Periods, Intercept: 1.4, InterceptSys: 1.4,
+		Period: make([]float64, P), Base: make([]float64, R), Effect: make([]float64, R),
+		ClusterSD: 0.3, Beta: []float64{0.2, 0}}
+	return simParams{Clusters: clusters, Periods: P, Workspaces: 6, Rules: rules, Holdout: 0.1,
+		Withhold: 0.3, Features: 2, Cost: ct, Accept: at, TailCut: 0.9, TailFactor: 1, TasksMean: 2}
+}
+
+func testModelOptions(seed uint64) modelOptions {
+	o := defaultModelOptions()
+	o.Seed = seed
+	o.Warmup, o.Draws = 300, 250
+	return o
+}
+
+func TestModelGradientsMatchFiniteDifferences(t *testing.T) {
+	p := fixedSim(40, 3, testRules(5, 0.6), 0.2)
+	p.Censor = [2]float64{0.2, 0.2}
+	p.Missing = [2]float64{0.1, 0.1}
+	rows := simulate(p, 7)
+	d, err := newModelDesign(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var censored, missing int
+	for _, r := range d.rows {
+		censored += boolInt(r.status == statusCensored)
+		missing += boolInt(r.status == statusMissing)
+	}
+	if censored == 0 || missing == 0 {
+		t.Fatalf("fixture lacks censored (%d) or missing (%d) rows", censored, missing)
+	}
+	for _, ignore := range []bool{false, true} {
+		cost := newCostTarget(d, defaultModelPriors(), ignore)
+		if ignore == (cost.lay.size["zCluster"] > 0) {
+			t.Fatalf("ignoreCensoring %v: %d explicit cluster terms", ignore, cost.lay.size["zCluster"])
+		}
+		checkGradients(t, "cost", cost, &cost.lay)
+	}
+	accept := newAcceptTarget(d, defaultModelPriors(), defaultModelPriors().scepticalCentre())
+	checkGradients(t, "acceptance", accept, &accept.lay)
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func checkGradients(t *testing.T, label string, target logDensity, lay *paramLayout) {
+	t.Helper()
+	rng := rand.New(rand.NewPCG(3, 4))
+	n := target.dim()
+	q := make([]float64, n)
+	for i := range q {
+		q[i] = 0.8 * (2*rng.Float64() - 1)
+	}
+	g := make([]float64, n)
+	target.logp(q, g)
+	scratch := make([]float64, n)
+	for _, name := range lay.names {
+		if lay.size[name] == 0 {
+			continue
+		}
+		worst := 0.0
+		for i := lay.off[name]; i < lay.off[name]+lay.size[name]; i++ {
+			const h = 1e-5
+			old := q[i]
+			q[i] = old + h
+			up := target.logp(q, scratch)
+			q[i] = old - h
+			down := target.logp(q, scratch)
+			q[i] = old
+			fd := (up - down) / (2 * h)
+			worst = math.Max(worst, math.Abs(fd-g[i])/math.Max(1, math.Abs(fd)))
+		}
+		if worst > 1e-6 {
+			t.Errorf("%s block %s: gradient differs from finite differences by %.2g", label, name, worst)
+		}
+	}
+}
+
+// correlatedNormal is a 2-d normal with sds 1 and 10 and correlation 0.9.
+type correlatedNormal struct{}
+
+func (correlatedNormal) dim() int { return 2 }
+
+func (correlatedNormal) logp(q, g []float64) float64 {
+	const rho = 0.9
+	a, b := q[0], q[1]/10
+	det := 1 - rho*rho
+	g[0] = -(a - rho*b) / det
+	g[1] = -(b - rho*a) / det / 10
+	return -0.5 * (a*a - 2*rho*a*b + b*b) / det
+}
+
+func TestSamplerRecoversCorrelatedNormal(t *testing.T) {
+	opt := samplerOptions{chains: 4, warmup: 500, draws: 1000, targetAccept: 0.8, maxDepth: 10, seed: 11}
+	res, err := sampleChains(func() logDensity { return correlatedNormal{} },
+		func(rng *rand.Rand, q []float64) { q[0], q[1] = rng.Float64(), rng.Float64() }, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var xs, ys [][]float64
+	for _, ch := range res {
+		if ch.divergences > 0 {
+			t.Fatalf("%d divergences", ch.divergences)
+		}
+		var x, y []float64
+		for _, q := range ch.draws {
+			x, y = append(x, q[0]), append(y, q[1])
+		}
+		xs, ys = append(xs, x), append(ys, y)
+	}
+	all := func(cs [][]float64) []float64 { return slices.Concat(cs...) }
+	mx, vx := meanVar(all(xs))
+	my, vy := meanVar(all(ys))
+	if math.Abs(mx) > 0.1 || math.Abs(my) > 1 || math.Abs(vx-1) > 0.15 || math.Abs(vy-100) > 15 {
+		t.Fatalf("moments mean (%.3f, %.3f) var (%.3f, %.3f), want (0, 0) and (1, 100)", mx, my, vx, vy)
+	}
+	if r := splitRhat(xs); r > 1.01 {
+		t.Fatalf("R-hat %.4f", r)
+	}
+}
+
+func meanVar(x []float64) (float64, float64) {
+	m := 0.0
+	for _, v := range x {
+		m += v
+	}
+	m /= float64(len(x))
+	s := 0.0
+	for _, v := range x {
+		s += (v - m) * (v - m)
+	}
+	return m, s / float64(len(x)-1)
+}
+
+func TestSamplerFailsOnDivergencesAndRhat(t *testing.T) {
+	q := func(_ logDensity, q []float64) map[string]float64 { return map[string]float64{"x": q[0]} }
+	init := func(rng *rand.Rand, q []float64) { q[0], q[1] = rng.Float64(), rng.Float64() }
+	opt := samplerOptions{chains: 4, warmup: 0, draws: 50, targetAccept: 0.8, maxDepth: 5, seed: 1, fixedStep: 30}
+	res, err := sampleChains(func() logDensity { return correlatedNormal{} }, init, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fit := &modelFit{Draws: map[string][]float64{}}
+	if err := collectDraws(res, correlatedNormal{}, q, fit); err == nil || !strings.Contains(err.Error(), "divergent") {
+		t.Fatalf("got %v, want a divergence failure", err)
+	}
+	// Chains that never move from different starting points: R-hat fails.
+	stuck := []chainResult{}
+	for c := range 4 {
+		ch := chainResult{}
+		for range 50 {
+			ch.draws = append(ch.draws, []float64{float64(c), 0})
+		}
+		stuck = append(stuck, ch)
+	}
+	fit = &modelFit{Draws: map[string][]float64{}}
+	if err := collectDraws(stuck, correlatedNormal{}, q, fit); err == nil || !strings.Contains(err.Error(), "R-hat") {
+		t.Fatalf("got %v, want an R-hat failure", err)
+	}
+}
+
+func TestModelSameSeedSameDraws(t *testing.T) {
+	t.Parallel()
+	p := fixedSim(60, 2, testRules(3, 0.7), 0.1)
+	p.Censor = [2]float64{0.1, 0.1}
+	rows := simulate(p, 5)
+	if !reflect.DeepEqual(rows, simulate(p, 5)) {
+		t.Fatal("simulate is not deterministic")
+	}
+	o := testModelOptions(42)
+	a, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Draws) == 0 || !reflect.DeepEqual(a.Draws, b.Draws) {
+		t.Fatal("same data and seed gave different draws")
+	}
+	if a.Seed != 42 || len(a.InputHash) != 64 || a.InputHash != hashOutcomes(rows) {
+		t.Fatalf("seed %d hash %q not recorded", a.Seed, a.InputHash)
+	}
+	o.Seed = 43
+	c, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.DeepEqual(a.Draws["G/"+p.ruleNames()[0]], c.Draws["G/"+p.ruleNames()[0]]) {
+		t.Fatal("a different seed gave the same draws")
+	}
+}
+
+func TestModelUnknownOperatingCostLeavesUtilityUnknown(t *testing.T) {
+	p := fixedSim(60, 2, testRules(2, 0.8), 0.1)
+	p.OperatingUSD, p.SpendUSD = 0.05, 0.1
+	rows := simulate(p, 9)
+	names := p.ruleNames()
+	for i := range rows {
+		if rows[i].rule() == names[0] {
+			rows[i].Operating = apiCost{}
+			break
+		}
+	}
+	fit, err := fitModel(rows, testModelOptions(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, known := fit.summary("G/" + names[0]); !known {
+		t.Fatal("G is unknown")
+	}
+	if _, _, _, known := fit.summary("U/" + names[0]); known || fit.Unknown["U/"+names[0]] == "" {
+		t.Fatal("U is known despite an unknown operating cost")
+	}
+	if _, _, _, known := fit.summary("U/" + names[1]); !known {
+		t.Fatal("U of a fully priced rule is unknown")
+	}
+	for _, name := range []string{"N", "S", "A/system/neutral", "A/system/sceptical", "A/" + names[1] + "/sceptical"} {
+		if _, _, _, known := fit.summary(name); !known {
+			t.Fatalf("%s is unknown", name)
+		}
+	}
+	if _, known := fit.probability("G/"+names[0], 0); !known {
+		t.Fatal("probability unknown")
+	}
+}
+
+func TestModelZeroEffectSmallEvidenceStaysCentred(t *testing.T) {
+	p := fixedSim(30, 1, testRules(1, 1), 0)
+	rows := simulate(p, 21)
+	fit, err := fitModel(rows, testModelOptions(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mean, lo, hi, _ := fit.summary("G/" + p.ruleNames()[0])
+	if !(lo < 0 && 0 < hi) || math.Abs(mean) > 0.25*(hi-lo) {
+		t.Fatalf("G mean %.4f interval [%.4f, %.4f], want centred on zero", mean, lo, hi)
+	}
+	prob, _ := fit.probability("G/"+p.ruleNames()[0], 0)
+	if prob < 0.2 || prob > 0.8 {
+		t.Fatalf("P(G > 0) = %.2f, want neither call", prob)
+	}
+}
+
+// recoveryCheck fits one large data set and checks that the true G lies in the
+// 90% interval and that the posterior is sure G > 0.
+func recoveryCheck(t *testing.T, p simParams, seed uint64) {
+	t.Helper()
+	rows := simulate(p, seed)
+	d, _ := newModelDesign(rows)
+	o := testModelOptions(seed)
+	o.SkipAcceptance = true
+	fit, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truth := p.trueGains(d)
+	for _, name := range p.ruleNames() {
+		g := truth[name]
+		mean, lo, hi, _ := fit.summary("G/" + name)
+		prob, _ := fit.probability("G/"+name, 0)
+		t.Logf("%s true G %.4f posterior %.4f [%.4f, %.4f] P(G>0) %.3f", name, g, mean, lo, hi, prob)
+		if g < lo || g > hi || prob < 0.95 {
+			t.Errorf("%s: true G %.4f, posterior %.4f [%.4f, %.4f], P(G>0) %.3f", name, g, mean, lo, hi, prob)
+		}
+	}
+}
+
+func TestModelRecoversShiftEffect(t *testing.T) {
+	t.Parallel()
+	p := fixedSim(600, 2, testRules(2, 0.9), 0.3)
+	recoveryCheck(t, p, 31)
+}
+
+func TestModelRecoversTopDecileEffect(t *testing.T) {
+	t.Parallel()
+	p := fixedSim(1200, 2, testRules(2, 0.9), 0)
+	p.TailOnly, p.TailCut, p.TailFactor = true, 0.9, 0.3
+	recoveryCheck(t, p, 32)
+}
+
+func TestModelCensoringIsModelledNotDropped(t *testing.T) {
+	t.Parallel()
+	p := fixedSim(1000, 2, testRules(1, 1), 0.2)
+	p.Censor = [2]float64{0.4, 0.05} // the withheld arm is cut short far more often
+	rows := simulate(p, 41)
+	d, _ := newModelDesign(rows)
+	truth := p.trueGains(d)[p.ruleNames()[0]]
+	o := testModelOptions(41)
+	o.SkipAcceptance = true
+	modelled, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.IgnoreCensoring = true
+	dropped, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "G/" + p.ruleNames()[0]
+	m, mlo, mhi, _ := modelled.summary(name)
+	dm, dlo, dhi, _ := dropped.summary(name)
+	t.Logf("true G %.4f; modelled %.4f [%.4f, %.4f]; dropped %.4f [%.4f, %.4f]", truth, m, mlo, mhi, dm, dlo, dhi)
+	if truth < mlo || truth > mhi {
+		t.Errorf("modelling censored rows: true G %.4f outside [%.4f, %.4f]", truth, mlo, mhi)
+	}
+	// Dropping removes the withheld arm's long windows, so G is biased down.
+	if !(dhi < truth) {
+		t.Errorf("dropping censored rows: interval [%.4f, %.4f] does not lie below the true G %.4f", dlo, dhi, truth)
+	}
+}
+
+// calibrationRun fits n data sets drawn from the prior and returns the rank of
+// each true quantity among L thinned posterior draws, and whether each G 90%
+// interval covered its truth.
+type calibrationResult struct {
+	ranks    map[string][]int
+	covered  int
+	fits     int
+	failures int
+	elapsed  time.Duration
+}
+
+const calibrationDraws = 99
+
+func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
+	t.Helper()
+	pr := defaultModelPriors()
+	rules := testRules(4, 0.5)
+	res := calibrationResult{ranks: map[string][]int{}}
+	start := time.Now()
+	type repResult struct {
+		err     error
+		ranks   map[string]int
+		covered bool
+	}
+	results := make([]repResult, n)
+	one := func(rep int) repResult {
+		rng := rand.New(rand.NewPCG(uint64(rep), 77))
+		ct, at := drawPriorTruth(pr, rules, 2, 1, 0, rng)
+		p := simParams{Clusters: clusters, Periods: 2, Workspaces: 4, Rules: rules, Holdout: 0.3, Withhold: 0.4,
+			Features: 1, Cost: ct, Accept: at, TasksMean: 2,
+			Censor: [2]float64{0.15, 0.05}, Missing: [2]float64{0.05, 0.1}}
+		rows := simulate(p, uint64(rep)+1000)
+		d, err := newModelDesign(rows)
+		if err != nil {
+			panic(err)
+		}
+		name := p.ruleNames()[0]
+		if len(d.byRule[slices.Index(d.rules, name)]) == 0 || len(d.system) == 0 {
+			panic(fmt.Sprintf("rep %d lacks rows for %s or the system", rep, name))
+		}
+		o := testModelOptions(uint64(rep) + 1)
+		if slowModelTests() {
+			o = defaultModelOptions() // production chain lengths
+			o.Seed = uint64(rep) + 1
+		}
+		o.Holdout = p.Holdout
+		o.NeutralOnly = true
+		fit, err := fitModel(rows, o)
+		if err != nil {
+			return repResult{err: err}
+		}
+		out := repResult{ranks: map[string]int{}}
+		gains := p.trueGains(d)
+		truths := map[string]float64{
+			"G": gains[name],
+			"N": (1 - p.Holdout) * gains[""],
+			"A": acceptEffects(d, at)[name],
+		}
+		draws := map[string][]float64{"G": fit.Draws["G/"+name], "N": fit.Draws["N"], "A": fit.Draws["A/"+name+"/neutral"]}
+		for q, truth := range truths {
+			all := draws[q]
+			stride := len(all) / calibrationDraws
+			rank := 0
+			for i := range calibrationDraws {
+				if all[i*stride] < truth {
+					rank++
+				}
+			}
+			out.ranks[q] = rank
+		}
+		_, lo, hi, _ := fit.summary("G/" + name)
+		out.covered = lo <= truths["G"] && truths["G"] <= hi
+		return out
+	}
+	// Three replicates at a time, four chains each; results are kept in
+	// replicate order so the run is deterministic.
+	sem := make(chan struct{}, 3)
+	var wait sync.WaitGroup
+	for rep := range n {
+		wait.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wait.Done() }()
+			results[rep] = one(rep)
+		}()
+	}
+	wait.Wait()
+	for rep, r := range results {
+		if r.err != nil {
+			res.failures++
+			t.Logf("rep %d: %v", rep, r.err)
+			continue
+		}
+		res.fits++
+		for _, q := range []string{"G", "N", "A"} {
+			res.ranks[q] = append(res.ranks[q], r.ranks[q])
+		}
+		if r.covered {
+			res.covered++
+		}
+	}
+	res.elapsed = time.Since(start)
+	return res
+}
+
+// chiSquareUniformP is the p-value of a chi-square test that ranks in
+// 0..calibrationDraws are uniform over 10 bins.
+func chiSquareUniformP(ranks []int) float64 {
+	const bins = 10
+	counts := make([]float64, bins)
+	for _, r := range ranks {
+		counts[r*bins/(calibrationDraws+1)]++
+	}
+	want := float64(len(ranks)) / bins
+	chi := 0.0
+	for _, c := range counts {
+		chi += (c - want) * (c - want) / want
+	}
+	return distuv.ChiSquared{K: bins - 1}.Survival(chi)
+}
+
+func TestModelSimulationBasedCalibration(t *testing.T) {
+	t.Parallel()
+	// Full size: 500 prior draws give the simulation-based calibration (at
+	// least 200) and the 500-data-set coverage check. The default run keeps
+	// make test fast with 100 small data sets, which is too few for the
+	// 86-94% coverage band, so it checks coverage against a 99% binomial band.
+	n, clusters := 100, 60
+	if v := os.Getenv("SBC_N"); v != "" {
+		n, _ = strconv.Atoi(v)
+	}
+	if slowModelTests() {
+		n, clusters = 500, 120
+	}
+	if testing.Short() && !slowModelTests() {
+		n = 40
+	}
+	res := calibrationRun(t, n, clusters)
+	t.Logf("%d fits, %d failures, %.1fs", res.fits, res.failures, res.elapsed.Seconds())
+	if res.failures > n/50 {
+		t.Errorf("%d of %d fits failed", res.failures, n)
+	}
+	for _, q := range []string{"G", "N", "A"} {
+		p := chiSquareUniformP(res.ranks[q])
+		t.Logf("%s rank uniformity p = %.3f", q, p)
+		if p < 0.01 {
+			t.Errorf("%s ranks are not uniform: chi-square p = %.4f", q, p)
+		}
+	}
+	coverage := float64(res.covered) / float64(res.fits)
+	t.Logf("G 90%% interval coverage %.1f%% over %d data sets", 100*coverage, res.fits)
+	lo, hi := 0.86, 0.94
+	if !slowModelTests() {
+		sd := math.Sqrt(0.9 * 0.1 / float64(res.fits))
+		lo, hi = 0.9-2.58*sd, 0.9+2.58*sd
+	}
+	if coverage < lo || coverage > hi {
+		t.Errorf("G 90%% interval coverage %.3f outside [%.3f, %.3f]", coverage, lo, hi)
+	}
+}
+
+func TestModelDeploymentSizeFitTime(t *testing.T) {
+	if !slowModelTests() {
+		t.Skip("set SUBCONSCIOUS_SLOW_TESTS=1")
+	}
+	rules := testRules(38, 0.2)
+	p := fixedSim(500, 2, rules, 0.1)
+	p.Censor, p.Missing = [2]float64{0.05, 0.05}, [2]float64{0.03, 0.03}
+	p.OperatingUSD, p.SpendUSD = 0.02, 0.2
+	rows := simulate(p, 99)
+	start := time.Now()
+	fit, err := fitModel(rows, defaultModelOptions())
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("fit after %s: %v", elapsed, err)
+	}
+	t.Logf("%d rows, %d clusters, %d rules: fit in %s, max R-hat %.4f", len(rows), p.Clusters, len(rules), elapsed, fit.MaxRhat)
+	var widths []float64
+	for _, name := range p.ruleNames() {
+		_, lo, hi, _ := fit.summary("G/" + name)
+		widths = append(widths, (hi-lo)/2)
+	}
+	slices.Sort(widths)
+	_, nlo, nhi, _ := fit.summary("N")
+	// A G or N is distinguishable from zero at 95% one-sided when it exceeds about the 90% half-width.
+	t.Logf("smallest distinguishable G_r ≈ %.4f USD (median rule %.4f), N ≈ %.4f USD; mean cluster cost %.3f USD",
+		widths[0], widths[len(widths)/2], (nhi-nlo)/2, meanUSD(rows))
+	if elapsed > 5*time.Minute {
+		t.Errorf("fit took %s, want under 5 minutes", elapsed)
+	}
+}
+
+func meanUSD(rows []clusterOutcome) float64 {
+	s, n := 0.0, 0
+	for _, r := range rows {
+		if r.system() && r.Status == statusComplete {
+			s += r.USD
+			n++
+		}
+	}
+	return s / float64(n)
+}

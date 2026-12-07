@@ -1,0 +1,303 @@
+package subconscious
+
+// A simulator of settled cluster outcomes from known parameters, for the model's
+// calibration tests and the later calibration checks (S8). By default it draws
+// from the model's own generative process, so simulation-based calibration is
+// exact. TailOnly instead injects the delivery effect into the top of each
+// outcome's cost distribution only, a case the model does not assume.
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"slices"
+
+	"gonum.org/v1/gonum/stat/distuv"
+)
+
+type simRule struct {
+	Agent, Stimulus string
+	Rate            float64 // probability the rule becomes eligible in a non-holdout cluster
+}
+
+type simParams struct {
+	Clusters, Periods, Workspaces int
+	Rules                         []simRule
+	Holdout                       float64 // h
+	Withhold                      float64 // probability an eligible cluster gets the withheld arm
+	Features                      int
+	Cost                          costTruth   // Rules as "agent/stimulus", Periods 0..Periods-1
+	Accept                        acceptTruth // same indexing
+	// TailOnly: delivery leaves the location alone and multiplies cost by
+	// TailFactor when the outcome's own noise is above its TailCut quantile.
+	TailOnly            bool
+	TailCut, TailFactor float64
+	// Rates indexed by arm: [0] withheld rule outcomes and holdout system
+	// outcomes, [1] delivered rule outcomes and non-holdout system outcomes.
+	Censor, Missing [2]float64
+	TasksMean       float64 // cohort size is 1 + Poisson(TasksMean)
+	OperatingUSD    float64 // mean operating cost per rule outcome; 0 gives a known zero
+	SpendUSD        float64 // mean sub-mind spend per non-holdout cluster; 0 gives a known zero
+}
+
+func (p simParams) ruleNames() []string {
+	names := make([]string, len(p.Rules))
+	for i, r := range p.Rules {
+		names[i] = r.Agent + "/" + r.Stimulus
+	}
+	return names
+}
+
+func (p simParams) periodList() []int {
+	out := make([]int, p.Periods)
+	for i := range out {
+		out[i] = i
+	}
+	return out
+}
+
+// simulate draws one data set. The same params and seed give the same rows.
+func simulate(p simParams, seed uint64) []clusterOutcome {
+	rng := rand.New(rand.NewPCG(seed, 0x51a1))
+	ct, at := p.Cost, p.Accept
+	P := p.Periods
+	wpTerm := make([]float64, p.Workspaces*P)
+	for i := range wpTerm {
+		wpTerm[i] = ct.WPSD * rng.NormFloat64()
+	}
+	cut := distuv.UnitNormal.Quantile(p.TailCut)
+	var rows []clusterOutcome
+	for c := range p.Clusters {
+		period := c * P / p.Clusters
+		ws := c % p.Workspaces
+		holdout := rng.Float64() < p.Holdout
+		x := make([]float64, p.Features)
+		for k := range x {
+			x[k] = rng.NormFloat64()
+		}
+		u := ct.ClusterSD * rng.NormFloat64()
+		v := at.ClusterSD * rng.NormFloat64()
+		xb, xa := 0.0, 0.0
+		for k := range x {
+			xb += x[k] * ct.Beta[k]
+			xa += x[k] * at.Beta[k]
+		}
+		common := ct.Period[period] + u + wpTerm[ws*P+period] + xb
+		base := clusterOutcome{Cluster: fmt.Sprintf("c%04d", c), Workspace: fmt.Sprintf("w%02d", ws),
+			Period: period, Holdout: holdout, Features: x}
+
+		sys := base
+		arm := 0
+		loc, scale, effect, lam := ct.AlphaSys+common, ct.SigmaSys, 0.0, 0.0
+		if !holdout {
+			arm, effect, lam = 1, ct.SysEffect[period], ct.LambdaSys
+		}
+		p.drawCost(rng, &sys, arm, loc, scale, effect, lam, cut)
+		p.drawAcceptance(rng, &sys, arm, at.InterceptSys+at.Period[period]+v+xa, at.SysEffect)
+		sys.Operating = apiCost{known: true}
+		sys.Spend = apiCost{known: true}
+		if !holdout && p.SpendUSD > 0 {
+			sys.Spend.usd = p.SpendUSD * math.Exp(0.5*rng.NormFloat64()-0.125)
+		}
+		rows = append(rows, sys)
+		if holdout {
+			continue
+		}
+		for r, rule := range p.Rules {
+			if rng.Float64() >= rule.Rate {
+				continue
+			}
+			o := base
+			o.Agent, o.Stimulus, o.Arm = rule.Agent, rule.Stimulus, armDelivered
+			arm := 1
+			if rng.Float64() < p.Withhold {
+				o.Arm, arm = armWithheld, 0
+			}
+			effect, lam := 0.0, 0.0
+			if arm == 1 {
+				effect, lam = ct.Effect[r*P+period], ct.Lambda[r]
+			}
+			p.drawCost(rng, &o, arm, ct.Alpha+ct.Base[r]+common, ct.Sigma, effect, lam, cut)
+			effA := 0.0
+			if arm == 1 {
+				effA = at.Effect[r]
+			}
+			p.drawAcceptance(rng, &o, arm, at.Intercept+at.Period[period]+at.Base[r]+v+xa, effA)
+			o.Operating = apiCost{known: true}
+			if p.OperatingUSD > 0 {
+				o.Operating.usd = p.OperatingUSD * math.Exp(0.5*rng.NormFloat64()-0.125)
+			}
+			o.Spend = apiCost{known: true}
+			rows = append(rows, o)
+		}
+	}
+	return rows
+}
+
+// drawCost sets USD and Status. loc and scale are the withheld arm's; arm 1 is treated.
+func (p simParams) drawCost(rng *rand.Rand, o *clusterOutcome, arm int, loc, scale, effect, lam, cut float64) {
+	z := rng.NormFloat64()
+	var logY, cLoc, cScale float64
+	if p.TailOnly {
+		logY, cLoc, cScale = loc+scale*z, loc, scale
+		if arm == 1 && z > cut {
+			logY += math.Log(p.TailFactor)
+		}
+	} else {
+		cLoc, cScale = loc-effect, scale*math.Exp(lam)
+		logY = cLoc + cScale*z
+	}
+	o.Status, o.USD = statusComplete, math.Exp(logY)
+	// Censoring independent of the cost given the parameters: a censoring point
+	// from the same distribution falls below the cost half the time.
+	censorDraw, missingDraw := rng.Float64(), rng.Float64()
+	censorAt := cLoc + cScale*rng.NormFloat64()
+	if censorDraw < 2*p.Censor[arm] && censorAt < logY {
+		o.Status, o.USD = statusCensored, math.Exp(censorAt)
+	}
+	if missingDraw < p.Missing[arm] {
+		o.Status, o.USD = statusMissing, 0
+	}
+}
+
+func (p simParams) drawAcceptance(rng *rand.Rand, o *clusterOutcome, arm int, eta, effect float64) {
+	if arm == 1 {
+		eta += effect
+	}
+	tasks := 1 + int(distuv.Poisson{Lambda: p.TasksMean, Src: rng}.Rand())
+	accepted := int(distuv.Binomial{N: float64(tasks), P: sigmoid(eta), Src: rng}.Rand())
+	missing := rng.Float64() < p.Missing[arm]
+	if missing {
+		tasks, accepted = 0, 0
+	}
+	o.Tasks, o.Accepted = tasks, accepted
+}
+
+// trueGains gives the true G_r (and the gross system saving under "") as the
+// model defines them, over the design of the simulated rows.
+func (p simParams) trueGains(d *modelDesign) map[string]float64 {
+	if !p.TailOnly {
+		return costGains(d, p.Cost)
+	}
+	// Tail-only: the delivered mean loses (1-f)·E[Y; noise above the cut].
+	ct := p.Cost
+	cur := d.periods[d.current()]
+	v := 0.5 * (ct.ClusterSD*ct.ClusterSD + ct.WPSD*ct.WPSD)
+	cut := distuv.UnitNormal.Quantile(p.TailCut)
+	gain := func(level, s float64, rows []int) float64 {
+		tail := distuv.UnitNormal.Survival(cut - s)
+		return math.Exp(level+v+s*s/2) * (1 - p.TailFactor) * tail * meanExpFeatures(d, rows, ct.Beta)
+	}
+	out := map[string]float64{}
+	names := p.ruleNames()
+	for r, name := range d.rules {
+		i := slices.Index(names, name)
+		if i >= 0 && len(d.byRule[r]) > 0 {
+			out[name] = gain(ct.Alpha+ct.Period[cur]+ct.Base[i], ct.Sigma, d.byRule[r])
+		}
+	}
+	if len(d.system) > 0 {
+		out[""] = gain(ct.AlphaSys+ct.Period[cur], ct.SigmaSys, d.system)
+	}
+	return out
+}
+
+// drawPriorTruth draws cost and acceptance parameters from the model's priors,
+// the acceptance effects from the prior centred on acceptCentre. Used by
+// simulation-based calibration.
+func drawPriorTruth(pr modelPriors, rules []simRule, periods, features int, acceptCentre float64, rng *rand.Rand) (costTruth, acceptTruth) {
+	hn := func(scale float64) float64 { return math.Abs(scale * rng.NormFloat64()) }
+	n := func(mean, sd float64) float64 { return mean + sd*rng.NormFloat64() }
+	minds := map[string]int{}
+	ruleMind := make([]int, len(rules))
+	for i, r := range rules {
+		if _, ok := minds[r.Agent]; !ok {
+			minds[r.Agent] = len(minds)
+		}
+		ruleMind[i] = minds[r.Agent]
+	}
+	M, R, P := len(minds), len(rules), periods
+	names := simParams{Rules: rules}.ruleNames()
+	periodList := simParams{Periods: periods}.periodList()
+
+	ct := costTruth{Rules: names, Periods: periodList}
+	ct.Alpha, ct.AlphaSys = n(0, pr.Intercept), n(0, pr.Intercept)
+	ct.Sigma, ct.SigmaSys = math.Exp(n(0, pr.Scale)), math.Exp(n(0, pr.Scale))
+	sdP := pr.Period
+	ct.Period = make([]float64, P)
+	for p := range P {
+		ct.Period[p] = n(0, sdP)
+	}
+	sdM, sdR := pr.Mind, pr.Rule
+	mindBase := make([]float64, M)
+	for m := range M {
+		mindBase[m] = n(0, sdM)
+	}
+	ct.Base = make([]float64, R)
+	for r := range R {
+		ct.Base[r] = n(mindBase[ruleMind[r]], sdR)
+	}
+	theta := n(0, pr.Effect)
+	sdEM, sdER, sdEP := hn(pr.EffectMind), hn(pr.EffectRule), hn(pr.EffectPeriod)
+	effMind := make([]float64, M)
+	for m := range M {
+		effMind[m] = n(theta, sdEM)
+	}
+	ct.Effect = make([]float64, R*P)
+	for r := range R {
+		long := n(effMind[ruleMind[r]], sdER)
+		for p := range P {
+			ct.Effect[r*P+p] = n(long, sdEP)
+		}
+	}
+	sdL := hn(pr.ScaleEffect)
+	ct.Lambda = make([]float64, R)
+	for r := range R {
+		ct.Lambda[r] = n(0, sdL)
+	}
+	ct.LambdaSys = n(0, pr.ScaleEffect)
+	eta, sdSP := n(0, pr.SystemEffect), hn(pr.SystemPeriod)
+	ct.SysEffect = make([]float64, P)
+	for p := range P {
+		ct.SysEffect[p] = n(eta, sdSP)
+	}
+	ct.ClusterSD, ct.WPSD = hn(pr.Cluster), hn(pr.WorkspacePeriod)
+	ct.Beta = make([]float64, features)
+	for k := range ct.Beta {
+		ct.Beta[k] = n(0, pr.Beta)
+	}
+
+	at := acceptTruth{Rules: names, Periods: periodList}
+	at.Intercept, at.InterceptSys = n(0, pr.AcceptIntercept), n(0, pr.AcceptIntercept)
+	sdAP := pr.AcceptPeriod
+	at.Period = make([]float64, P)
+	for p := range P {
+		at.Period[p] = n(0, sdAP)
+	}
+	sdAM, sdAR := pr.AcceptMind, pr.AcceptRule
+	aMind := make([]float64, M)
+	for m := range M {
+		aMind[m] = n(0, sdAM)
+	}
+	at.Base = make([]float64, R)
+	for r := range R {
+		at.Base[r] = n(aMind[ruleMind[r]], sdAR)
+	}
+	at.ClusterSD = hn(pr.AcceptCluster)
+	phi0 := n(acceptCentre, pr.AcceptEffect)
+	sdPM, sdPR := hn(pr.AcceptEffectMind), hn(pr.AcceptEffectRule)
+	phiMind := make([]float64, M)
+	for m := range M {
+		phiMind[m] = n(phi0, sdPM)
+	}
+	at.Effect = make([]float64, R)
+	for r := range R {
+		at.Effect[r] = n(phiMind[ruleMind[r]], sdPR)
+	}
+	at.SysEffect = n(acceptCentre, pr.AcceptEffect)
+	at.Beta = make([]float64, features)
+	for k := range at.Beta {
+		at.Beta[k] = n(0, pr.Beta)
+	}
+	return ct, at
+}

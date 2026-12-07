@@ -2,6 +2,7 @@ package subconscious
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -154,11 +155,6 @@ func workspaceFor(commonDir, cwd string) string {
 	return cwd
 }
 
-func workspaceOf(cwd string) string {
-	common, _, _, _ := gitHead(cwd)
-	return workspaceFor(common, cwd)
-}
-
 // taskOf is the task a step in cwd belongs to: its branch, or on the default
 // branch, a detached HEAD or outside git, the session's context.
 func taskOf(session, cwd string) task {
@@ -189,6 +185,88 @@ type taskState struct {
 	FirstSeen float64 `json:"first_seen"`
 	Cluster   string  `json:"cluster"`  // the open cluster owning the task
 	Accepted  bool    `json:"accepted"` // always false until settlement checks acceptance
+}
+
+// contractPublication is a hook's ledger rows and the state files that go with
+// them. It is saved before the append; recovery rewrites the rows at Offset and
+// then the state files, so an interrupted hook neither duplicates nor loses them.
+type contractPublication struct {
+	Offset  int64            `json:"offset"`
+	Rows    []map[string]any `json:"rows"`
+	Session string           `json:"session"`
+	Context contextState     `json:"context"`
+	TaskID  string           `json:"task_id,omitempty"`
+	Task    *taskState       `json:"task,omitempty"`
+	States  []stateWrite     `json:"states,omitempty"` // further state files, such as tasks, clusters and other contexts
+}
+
+// stateWrite is one state file of a publication, its path relative to the state directory.
+type stateWrite struct {
+	Path  string          `json:"path"`
+	Value json.RawMessage `json:"value"`
+}
+
+func (a app) publishContract(publication contractPublication) error {
+	for _, row := range publication.Rows {
+		if _, ok := row["at"]; !ok {
+			row["at"] = roundSeconds(a.clock())
+		}
+	}
+	info, err := os.Stat(filepath.Join(a.state, "ledger.jsonl"))
+	if err == nil {
+		publication.Offset = info.Size()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := a.writeState(filepath.Join(a.state, "contract-pending.json"), publication); err != nil {
+		return err
+	}
+	return a.recoverContract()
+}
+
+func (a app) recoverContract() error {
+	publication, err := a.recoverContractRows()
+	if err != nil || publication == nil {
+		return err
+	}
+	if publication.Task != nil {
+		if err := a.writeState(a.taskPath(publication.TaskID), publication.Task); err != nil {
+			return err
+		}
+	}
+	for _, write := range publication.States {
+		if !filepath.IsLocal(write.Path) {
+			return fmt.Errorf("contract publication: state path %q is outside the state directory", write.Path)
+		}
+		if err := a.writeState(filepath.Join(a.state, write.Path), write.Value); err != nil {
+			return err
+		}
+	}
+	if err := a.writeState(a.contextPath(publication.Session), publication.Context); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(a.state, "contract-pending.json"))
+}
+
+func (a app) recoverContractRows() (*contractPublication, error) {
+	var publication contractPublication
+	if err := readJSON(filepath.Join(a.state, "contract-pending.json"), &publication); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var data bytes.Buffer
+	for _, row := range publication.Rows {
+		if err := encodeJSON(&data, row); err != nil {
+			return nil, err
+		}
+	}
+	file, err := os.OpenFile(filepath.Join(a.state, "ledger.jsonl"), os.O_WRONLY|os.O_CREATE, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	_, err = file.WriteAt(data.Bytes(), publication.Offset)
+	return &publication, errors.Join(err, file.Close())
 }
 
 func (a app) contextPath(session string) string {
@@ -242,6 +320,9 @@ func (a app) recordSegment(event hookEvent) error {
 		return nil
 	}
 	defer lock.Close()
+	if err := a.recoverContract(); err != nil {
+		return err
+	}
 	session := safeSession(event.Session)
 	cause := event.Source
 	if cause == "" {
@@ -255,11 +336,8 @@ func (a app) recordSegment(event hookEvent) error {
 	store := a.clusterFiles()
 	keep, rows := clusterSegment(store, session, now)
 	ctx, segment, _ := a.nextSegment(store.context(session), session, cause, rawString(event.Model), keep, now)
-	if err := a.ledgerBatch(append(rows, segment...)); err != nil {
-		return err
-	}
 	store.putContext(session, ctx)
-	return store.flush()
+	return store.publish(append(rows, segment...), session)
 }
 
 // recordSighting resolves the event's task and writes the first sightings.
@@ -268,6 +346,9 @@ func (a app) recordSegment(event hookEvent) error {
 func (a app) recordSighting(event hookEvent) error {
 	if event.Cwd == nil || *event.Cwd == "" || !a.observing(event) {
 		return nil
+	}
+	if err := a.recoverContract(); err != nil {
+		return err
 	}
 	session, cwd := safeSession(event.Session), *event.Cwd
 	now := roundSeconds(a.clock())
@@ -296,15 +377,12 @@ func (a app) recordSighting(event hookEvent) error {
 	}
 	rows = append(rows, clusterSighting(store, a.clusterSettings(), sighting{Session: session, Segment: ctx.Segment,
 		Task: id, Kind: t.Kind, Workspace: t.Workspace, First: first, At: now})...)
-	if err := a.ledgerBatch(rows); err != nil {
-		return err
-	}
 	if first {
 		ctx = store.context(session)
 		ctx.Tasks = append(ctx.Tasks, id)
 		store.putContext(session, ctx)
 	}
-	return store.flush()
+	return store.publish(rows, session)
 }
 
 func (a app) recordSubagentSighting(event hookEvent) error {
