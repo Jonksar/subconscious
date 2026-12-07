@@ -283,6 +283,49 @@ removed. `status.md`, `how-it-works.md` and `model.md` are brought up to date.
 
 Live check: the dashboard on `127.0.0.1:7843` shows the estimate and checks from live clusters.
 
+## Orchestrator acceptance
+
+The orchestrating session is responsible that the numbers are accurate, complete for all sessions
+and trusted. The gate and the workers do not certify this. Each criterion below is verified by the
+orchestrator on this machine's live state and reported with its evidence at each slice boundary.
+
+**Coverage.** No session drops out silently.
+
+- A1 (S1): every transcript file under the transcript root in the window, subagent files included,
+  is either read or listed with the reason it was not. The count of assistant lines with usage in
+  the raw files equals priced steps plus unknown steps plus skipped lines by named reason
+  (synthetic, duplicate id, meta). Checked by an independent script over the raw files.
+- A2 (S3): every main-agent step in the window is in exactly one of: a cluster, a collided segment,
+  after the last window, before the first `segment_started`, learning off. `experiment show
+  --audit` prints the step count and spend of each bucket, and the buckets sum to the A1 total.
+- A3 (S5): sub-mind spend reconciles. The sum over the ledger of every priced call (research,
+  binding, judging, stimulus evaluation, writers) equals operating cost plus learning cost plus
+  spend attributed to no cluster, with the last reported by cause. Unknown calls are counted, not
+  dropped.
+- A4 (S5): every closed cluster has all its outcomes settled as complete, censored or missing.
+  None is absent.
+
+**Accuracy.**
+
+- B1 (S1): every row on the price card is compared with the provider's published price page for
+  that model and date, per token class (input, 5-minute and 1-hour cache writes, cache reads,
+  output), and the comparison is recorded. A model without a published rate stays unknown.
+- B2 (S1): for a sample of at least 20 sessions across models, the cost recomputed by hand from the
+  raw `usage` fields equals the tool's cost to the cent, and equals the host's own `totalCostUSD`
+  where the transcript records one; every difference is explained or filed as a defect.
+- B3 (S5): three settled outcomes per outcome kind are recomputed by hand from the transcripts.
+- B4 (all): a search of each diff for a cost defaulted to zero; unknown stays unknown.
+
+**Trust.**
+
+- C1 (S7, S8): every check in "Trusting the Estimate" is implemented and its test includes a case
+  that must fail.
+- C2 (S9): the checks are run on live clusters. `subconscious estimate` labels a number trusted
+  only when every check that blocks it has passed, and otherwise prints which check blocks it. No
+  report, dashboard or message from this work calls a number trusted before that.
+- C3 (S8): calibration results on the simulated deployment and on live A/A splits are recorded with
+  seeds, so they can be rerun.
+
 ## Starting values
 
 Decided here. Each is a setting in `experiment.json`, recorded in every `period_started`. The power
