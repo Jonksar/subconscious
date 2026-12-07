@@ -111,6 +111,10 @@ var zeroMean = regexp.MustCompile(`"mean":\s*0[,}]`)
 func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	outs, rows := newDeployment(60).rows(t)
 	a := reportState(t, rows, 1e9)
+	exp := experiment{Period: 2, Settings: defaultExperimentSettings}
+	if err := writeJSON(filepath.Join(a.state, experimentFile), exp); err != nil {
+		t.Fatal(err)
+	}
 	opts := quickReportOptions()
 	rep, err := a.buildEstimate(opts)
 	if err != nil {
@@ -118,6 +122,7 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	}
 	mo := opts.Model
 	mo.Holdout = defaultExperimentSettings.HoldoutP
+	mo.TargetPeriod = 2
 	fit, err := fitModel(outs, mo)
 	if err != nil {
 		t.Fatal(err)
@@ -125,6 +130,9 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	want, _, _, _ := fit.summary("N")
 	if rep.System.N.Mean == nil || *rep.System.N.Mean != want {
 		t.Errorf("N %v, want the estimator's %v", rep.System.N.Mean, want)
+	}
+	if rep.Experiment.Period != 2 || rep.Model.InputsHash != fit.InputHash || rep.Inputs != fit.InputHash {
+		t.Errorf("period prediction metadata = %+v, hash %s", rep.Experiment, rep.Model.InputsHash)
 	}
 	rule := rep.Rules[0]
 	g, _, _, _ := fit.summary("G/" + rule.Rule)

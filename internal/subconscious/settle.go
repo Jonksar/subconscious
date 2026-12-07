@@ -628,6 +628,12 @@ type spendItem struct {
 // judging is learning cost; the rest is attributed to no cluster, by cause.
 func (x *settleIndex) spendRows(from, to float64) []spendItem {
 	var items []spendItem
+	for _, id := range x.jobOrder {
+		j := x.jobs[id]
+		if !j.finished && j.at >= from && j.at < to {
+			items = append(items, spendItem{x.jobBucket(j, "research"), apiCost{}})
+		}
+	}
 	attempts := map[string]bool{}
 	for _, row := range x.in.rows {
 		if row.Event == "utility_attempt_finished" {

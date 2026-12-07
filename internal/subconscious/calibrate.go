@@ -42,30 +42,11 @@ import (
 // contrastFitter returns posterior draws of E[untreated] − E[treated] for rows
 // of one comparison. It must be deterministic in its seed. No draws and no
 // error means the fit failed its own gate: the estimate is unknown.
-type contrastFitter func(rows []obsRow, seed uint64) ([]float64, error)
-
-// bootstrapContrast is a contrastFitter by the Bayesian bootstrap of each arm's
-// mean over units (bootstrap.go). A unit's value is the mean of its observed
-// rows; censored rows count at their bound, missing rows not at all.
-func bootstrapContrast(draws int) contrastFitter {
-	return func(rows []obsRow, seed uint64) ([]float64, error) {
-		var arm [2][]float64
-		for _, u := range unitMeans(rows) {
-			arm[boolInt01(u.treated)] = append(arm[boolInt01(u.treated)], u.value)
-		}
-		if len(arm[0]) == 0 || len(arm[1]) == 0 {
-			return nil, errors.New("calibrate: an arm has no observed units")
-		}
-		boot := bayesianBootstrap{rng: rand.New(rand.NewPCG(seed, 0xb007))}
-		m0 := boot.means(draws, len(arm[0]), func(_, i int) float64 { return arm[0][i] })
-		m1 := boot.means(draws, len(arm[1]), func(_, i int) float64 { return arm[1][i] })
-		out := make([]float64, draws)
-		for j := range out {
-			out[j] = m0[j] - m1[j]
-		}
-		return out, nil
-	}
+type comparisonDraws struct {
+	Contrast, Utility []float64
 }
+
+type contrastFitter func(rows []obsRow, seed uint64) (comparisonDraws, error)
 
 func boolInt01(b bool) int {
 	if b {
@@ -161,9 +142,14 @@ func aaBalance(rows []obsRow, fit contrastFitter, splits, minUnits int, nominal 
 		for i := range split {
 			split[i].Treated = half[split[i].Unit]
 		}
-		draws, err := fit(split, seed+uint64(s)+1)
+		fitted, err := fit(split, seed+uint64(s)+1)
 		if err != nil {
 			return res, err
+		}
+		draws := fitted.Contrast
+		if len(draws) == 0 {
+			res.Reason = "a split failed the fit gate"
+			return res, nil
 		}
 		centres = append(centres, stat.Mean(draws, nil))
 		if lo, hi := centralInterval(draws, nominal); lo <= 0 && hi >= 0 {
@@ -213,17 +199,18 @@ type ocSettings struct {
 	Seed         uint64
 	Keep, Retire float64 // posterior probability thresholds
 	MinUnits     int     // units per arm before any call
-	Cost         float64 // known per-unit cost: utility = contrast − Cost
 	Interval     float64 // nominal central interval
 	// Treated gives the probability that a unit of a block is treated; nil
 	// means one half.
 	Treated func(block int) float64
+	Truth   func(rows []obsRow, observedBlock int, effect func(float64) float64) (contrast, utility float64, known bool)
 }
 
 type ocResult struct {
 	Name                     string
 	Replicates, Fits         int
 	FailedFits               int // fits that returned no draws
+	SkippedLooks             int
 	Keeps, Retires           int
 	WrongKeeps, WrongRetires int
 	Covered, Intervals       int
@@ -304,24 +291,36 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 			}
 			return v
 		}
-		truth, n := 0.0, 0
+		potential := slices.Clone(pool)
 		for i := range pool {
 			pool[i].Treated = arm[pool[i].Unit]
-			if pool[i].Missing {
-				continue
-			}
-			truth += pool[i].Value - effect(pool[i].Value)
-			n++
-			if pool[i].Treated {
+			potential[i].Treated = pool[i].Treated
+			if pool[i].Treated && !pool[i].Missing {
 				pool[i].Value = effect(pool[i].Value)
 			}
 		}
-		if n > 0 {
-			truth /= float64(n)
+		truthAt := func(block int) (float64, float64, bool) {
+			var sub []obsRow
+			for _, row := range potential {
+				if row.Block <= block {
+					sub = append(sub, row)
+				}
+			}
+			if s.Truth != nil {
+				return s.Truth(potential, block, effect)
+			}
+			truth, n := 0.0, 0
+			for _, row := range sub {
+				if !row.Missing {
+					truth += row.Value - effect(row.Value)
+					n++
+				}
+			}
+			if n > 0 {
+				truth /= float64(n)
+			}
+			return truth, truth, true
 		}
-		utilityTruth := truth - s.Cost
-		truthSum += utilityTruth
-
 		blocks := map[int]bool{}
 		for _, r := range pool {
 			blocks[r.Block] = true
@@ -332,9 +331,20 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 		}
 		slices.Sort(order)
 		var last []float64
-		lastFull := false
+		lastBlock, finalBlock := 0, 0
+		haveFinal := false
+		utilityTruth := 0.0
+		for _, block := range order {
+			if _, utility, known := truthAt(block); known {
+				finalBlock, haveFinal, utilityTruth = block, true, utility
+			}
+		}
 		decision := callNone
 		for bi, b := range order {
+			if _, _, known := truthAt(b); !known {
+				res.SkippedLooks++
+				continue
+			}
 			var sub []obsRow
 			for _, r := range pool {
 				if r.Block <= b {
@@ -344,21 +354,19 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 			if !enoughUnits(sub, s.MinUnits) {
 				continue
 			}
-			draws, err := fit(sub, s.Seed^uint64(rep)<<20^uint64(bi))
+			fitted, err := fit(sub, s.Seed^uint64(rep)<<20^uint64(bi))
 			if err != nil {
 				return res, err
 			}
 			res.Fits++
-			if len(draws) == 0 { // a fit that failed its own gate: no call
+			draws := fitted.Contrast
+			if len(draws) == 0 || len(fitted.Utility) != len(draws) {
 				res.FailedFits++
 				continue
 			}
-			last, lastFull = draws, bi == len(order)-1
-			utility := make([]float64, len(draws))
-			for j, d := range draws {
-				utility[j] = d - s.Cost
-			}
-			if decision = decide(utility, s.Keep, s.Retire); decision != callNone {
+			last, lastBlock = draws, b
+			if decision = decide(fitted.Utility, s.Keep, s.Retire); decision != callNone {
+				_, utilityTruth, _ = truthAt(b)
 				break
 			}
 		}
@@ -374,20 +382,30 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 				res.WrongRetires++
 			}
 		}
-		if !lastFull && enoughUnits(pool, 1) {
-			draws, err := fit(pool, s.Seed^uint64(rep)<<20^0xfffff)
-			if err != nil {
-				return res, err
+		truthSum += utilityTruth
+		if haveFinal && (last == nil || lastBlock != finalBlock) {
+			var finalRows []obsRow
+			for _, row := range pool {
+				if row.Block <= finalBlock {
+					finalRows = append(finalRows, row)
+				}
 			}
-			res.Fits++
-			if len(draws) > 0 {
-				last = draws
-			} else {
-				res.FailedFits++
+			if enoughUnits(finalRows, s.MinUnits) {
+				fitted, err := fit(finalRows, s.Seed^uint64(rep)<<20^0xfffff)
+				if err != nil {
+					return res, err
+				}
+				res.Fits++
+				if len(fitted.Contrast) > 0 && len(fitted.Utility) == len(fitted.Contrast) {
+					last, lastBlock = fitted.Contrast, finalBlock
+				} else {
+					res.FailedFits++
+				}
 			}
 		}
-		if last != nil {
+		if last != nil && lastBlock == finalBlock {
 			res.Intervals++
+			truth, _, _ := truthAt(finalBlock)
 			if lo, hi := centralInterval(last, s.Interval); lo <= truth && truth <= hi {
 				res.Covered++
 			}
@@ -412,7 +430,7 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 // nominal; not shown otherwise (a rate above target that the replicates
 // cannot yet tell from it).
 func ocVerdict(r ocResult, target, nominal float64, minReplicates int) standing {
-	if r.Replicates < minReplicates || r.Intervals == 0 {
+	if r.Replicates < minReplicates || r.Intervals == 0 || r.FailedFits > 0 {
 		return verdictNotShown
 	}
 	above := func(k int) bool {

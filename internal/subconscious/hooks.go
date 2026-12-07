@@ -151,8 +151,9 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	}
 	defer lock.Close()
 	contractErr := a.recordSighting(event)
+	recoveryErr := a.recoverContract()
 	exp, expErr := a.readExperiment()
-	contractErr = errors.Join(contractErr, expErr)
+	contractErr = errors.Join(contractErr, recoveryErr, expErr)
 	exp.Learning = exp.Learning && !learningOff() // the switch holds before any hook records it
 	session := safeSession(event.Session)
 	state, stateErr := a.readSession(session)
@@ -169,9 +170,13 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	if queueErr == nil {
 		queue = &pending
 	}
-	changed := a.scheduleFollowups(session, queue, via == "tool", live)
 	before := len(pending)
-	text := a.deliver(session, via, queue, exp)
+	var text string
+	var changed bool
+	if recoveryErr == nil && expErr == nil {
+		changed = a.scheduleFollowups(session, queue, via == "tool", live)
+		text = a.deliver(session, via, queue, exp)
+	}
 	if changed || len(pending) != before {
 		_ = a.writeFollowups(session, pending)
 	}
@@ -556,8 +561,14 @@ func formatNote(note noteRecord, age float64) string {
 }
 
 func (a app) deliver(session, via string, pending *[]followup, exp experiment) string {
-	if a.contextAssignment(exp, session, nil, a.clock()).holdout() {
+	assignment := a.contextAssignment(exp, session, nil, a.clock())
+	if assignment.store.err != nil || assignment.holdout() {
 		return ""
+	}
+	if exp.Learning && assignment.cluster != "" {
+		if _, ok := assignment.store.cluster(assignment.cluster); !ok {
+			return ""
+		}
 	}
 	a.pruneBindings()
 	notes := filepath.Join(a.state, "notes", session)

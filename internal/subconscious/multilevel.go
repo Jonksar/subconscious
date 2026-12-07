@@ -483,7 +483,7 @@ func (t *multilevelTarget) truth(q []float64) multilevelTruth {
 
 // armMeanContrasts gives E[untreated] − E[treated] for every child of d with
 // rows, and for the overall comparison under key "", for a new unit in d's
-// latest block: arm means of the fitted log-normal averaged over the rows'
+// selected block: arm means of the fitted log-normal averaged over the rows'
 // covariates, with the unit and cell terms integrated out.
 func armMeanContrasts(d *design, t multilevelTruth) map[string]float64 {
 	cur := slices.Index(t.Blocks, d.blocks[d.current()])

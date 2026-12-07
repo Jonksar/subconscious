@@ -5,8 +5,8 @@ Branch `feat/checks`, from `feat/trusted-estimate` (has S1, S2, S3, S5, S6). Pla
 acceptance" (C1 to C3); design sections "Outcome" (guards), "Missing Data" (guards),
 "Trusting the Estimate", "Inference". New files only, plus additive calls into `estimate.go`.
 
-Build generic modules first, then one adapter. The generic files must pass
-`TestStatisticalCodeIsDomainNeutral` (extend its file list): no product words.
+Build generic modules first, then one adapter. Executable reference and group-label invariance
+tests verify domain-neutral behavior; source review keeps product words out of the generic files.
 
 ## Generic modules
 

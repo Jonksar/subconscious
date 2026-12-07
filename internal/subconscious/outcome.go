@@ -43,6 +43,7 @@ type settleExtra struct {
 	USD          *float64        `json:"usd"`
 	SpendUSD     *float64        `json:"spend_usd"`
 	OperatingUSD *float64        `json:"operating_usd"`
+	WatchingUSD  *float64        `json:"watching_usd"`
 	MissingTasks int             `json:"missing_tasks"`
 	Step         string          `json:"step"` // task_started, task_seen: the tool_use id of the sighting's step
 }
@@ -864,6 +865,10 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 				o.Spend = cost(r.extra.SpendUSD)
 			} else {
 				o.Operating = cost(r.extra.OperatingUSD)
+				if r.extra.WatchingUSD != nil {
+					watching := cost(r.extra.WatchingUSD)
+					o.Watching = &watching
+				}
 				o.Arm = armDelivered
 				if r.withheld() {
 					o.Arm = armWithheld

@@ -215,6 +215,158 @@ func TestHookHoldoutDefersNotesFromEarlierCluster(t *testing.T) {
 	}
 }
 
+func TestHookNoCwdRecoversHoldoutBeforeDelivery(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, blocked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/blocked=%t", via, blocked), func(t *testing.T) {
+				h, clock, _ := assignmentHarness(t, assignSettings(1, 0))
+				exp, err := h.a.readExperiment()
+				if err != nil {
+					t.Fatal(err)
+				}
+				value, err := json.Marshal(exp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				exp.Learning = false
+				if err := writeJSON(filepath.Join(h.a.state, experimentFile), exp); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.a.writeState(h.a.contextPath("s1"), contextState{Segment: 1, Cluster: "old"}); err != nil {
+					t.Fatal(err)
+				}
+				c := cluster{ID: "holdout", Measured: true, Holdout: true, Started: clock.at}
+				clusterValue, err := json.Marshal(c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				publication := contractPublication{Session: "s1", Context: contextState{Segment: 2, Cluster: c.ID},
+					States: []stateWrite{{Path: "clusters/holdout.json", Value: clusterValue}, {Path: experimentFile, Value: value}}}
+				if blocked {
+					publication.TaskID, publication.Task = "blocked", &taskState{Key: "blocked"}
+					if err := os.MkdirAll(h.a.taskPath("blocked"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				pendingPath := filepath.Join(h.a.state, "contract-pending.json")
+				if err := h.a.writeState(pendingPath, publication); err != nil {
+					t.Fatal(err)
+				}
+				notePath := hookPlant(t, h.a.state, "s1", "earlier", 0)
+				event := hookTestEvent("s1")
+				if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+					t.Fatalf("no-cwd hook delivered into interrupted holdout: %q", output)
+				}
+				if len(hookEvents(t, h.a.state, "delivered")) != 0 {
+					t.Fatal("interrupted holdout recorded note delivery")
+				}
+				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+					t.Fatalf("interrupted holdout scheduled judging: %v, %v", pending, err)
+				}
+				if _, err := os.Stat(notePath); err != nil {
+					t.Fatalf("queued note lost: %v", err)
+				}
+				if blocked {
+					if _, err := os.Stat(pendingPath); err != nil {
+						t.Fatalf("failed publication lost: %v", err)
+					}
+					if err := os.Remove(h.a.taskPath("blocked")); err != nil {
+						t.Fatal(err)
+					}
+					if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+						t.Fatalf("recovered holdout delivered earlier note: %q", output)
+					}
+				}
+				if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
+					t.Fatalf("recoverable publication remains: %v", err)
+				}
+				t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+				if output := hookRun(t, h.a, []string{"hook", via}, event); !strings.Contains(output, hookNote) {
+					t.Fatalf("ordinary delivery did not resume: %q", output)
+				}
+			})
+		}
+	}
+}
+
+func TestHookDefersDeliveryUntilExperimentReadable(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		t.Run(via, func(t *testing.T) {
+			h := newHookHarness(t)
+			path := hookPlant(t, h.a.state, "s1", "queued", 0)
+			experimentPath := filepath.Join(h.a.state, experimentFile)
+			contractFile(t, experimentPath, "{")
+			event := hookTestEvent("s1")
+			if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+				t.Fatalf("unreadable experiment delivered note: %q", output)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("queued note lost: %v", err)
+			}
+			if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+				t.Fatalf("unreadable experiment scheduled judging: %v, %v", pending, err)
+			}
+			if err := writeJSON(experimentPath, experiment{}); err != nil {
+				t.Fatal(err)
+			}
+			if output := hookRun(t, h.a, []string{"hook", via}, event); !strings.Contains(output, hookNote) {
+				t.Fatalf("delivery did not resume after experiment repair: %q", output)
+			}
+		})
+	}
+}
+
+func TestHookDefersDeliveryUntilReceivingAssignmentReadable(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, broken := range []string{"context", "cluster", "missing cluster"} {
+			t.Run(via+"/"+broken, func(t *testing.T) {
+				h, _, cwd := assignmentHarness(t, assignSettings(1, 0))
+				clusterStep(t, h, "s1", cwd)
+				var ctx contextState
+				if err := readJSON(h.a.contextPath("s1"), &ctx); err != nil {
+					t.Fatal(err)
+				}
+				path := h.a.contextPath("s1")
+				if broken != "context" {
+					path = h.a.clusterPath(ctx.Cluster)
+				}
+				original, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if broken == "missing cluster" {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					contractFile(t, path, "{")
+				}
+				notePath := hookPlant(t, h.a.state, "s1", "queued", 0)
+				event := hookTestEvent("s1")
+				if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+					t.Fatalf("unreadable %s delivered note: %q", broken, output)
+				}
+				if _, err := os.Stat(notePath); err != nil {
+					t.Fatalf("queued note lost: %v", err)
+				}
+				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+					t.Fatalf("unreadable assignment scheduled judging: %v, %v", pending, err)
+				}
+				if err := os.WriteFile(path, original, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+					t.Fatalf("repaired holdout delivered note: %q", output)
+				}
+				t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+				if output := hookRun(t, h.a, []string{"hook", via}, event); !strings.Contains(output, hookNote) {
+					t.Fatalf("ordinary delivery did not resume: %q", output)
+				}
+			})
+		}
+	}
+}
+
 func TestHookPromptEligibility(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

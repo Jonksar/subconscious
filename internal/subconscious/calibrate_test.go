@@ -1,9 +1,11 @@
 package subconscious
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -34,10 +36,10 @@ func TestAABalancePassesAndBiasFails(t *testing.T) {
 	if res.Verdict != verdictPassed {
 		t.Errorf("calibrated fitter: %s (%s)", res.Verdict, res.Reason)
 	}
-	biased := func(r []obsRow, seed uint64) ([]float64, error) {
+	biased := func(r []obsRow, seed uint64) (comparisonDraws, error) {
 		d, err := fit(r, seed)
-		for i := range d {
-			d[i] += 0.6
+		for i := range d.Contrast {
+			d.Contrast[i] += 0.6
 		}
 		return d, err
 	}
@@ -66,8 +68,9 @@ func TestOperatingCharacteristics(t *testing.T) {
 		mean += r.Value
 	}
 	mean /= float64(len(rows))
-	s := ocSettings{Replicates: 120, Seed: 5, Keep: 0.90, Retire: 0.95, MinUnits: 30, Cost: 0.05 * mean, Interval: 0.9}
-	fit := bootstrapContrast(400)
+	s := ocSettings{Replicates: 120, Seed: 5, Keep: 0.90, Retire: 0.95, MinUnits: 30, Interval: 0.9}
+	fit := utilityBootstrap(400, 0.05*mean)
+	s.Truth = empiricalTruth(0.05 * mean)
 	for _, inj := range []injection{{"none", 1, 0}, {"shift", 0.7, 0}, {"tail", 0.5, 0.9}} {
 		res, err := operatingCharacteristics(rows, fit, inj, s)
 		if err != nil {
@@ -86,7 +89,9 @@ func TestOperatingCharacteristics(t *testing.T) {
 		}
 	}
 	loose := s
-	loose.Keep, loose.Retire, loose.Cost = 0.5, 0.5, 0
+	loose.Keep, loose.Retire = 0.5, 0.5
+	loose.Truth = empiricalTruth(0)
+	fit = utilityBootstrap(400, 0)
 	res, err := operatingCharacteristics(rows, fit, injection{"none", 1, 0}, loose)
 	if err != nil {
 		t.Fatal(err)
@@ -161,5 +166,65 @@ func TestICCMatchesShroutFleiss(t *testing.T) {
 	}
 	if icc := anovaICC(groups, 0.95).ICC; icc < 0.9 {
 		t.Errorf("strongly grouped ICC %.3f", icc)
+	}
+}
+
+// bootstrapContrast is a contrastFitter by the Bayesian bootstrap of each arm's
+// mean over units (bootstrap.go). A unit's value is the mean of its observed
+// rows; censored rows count at their bound, missing rows not at all.
+func bootstrapContrast(draws int) contrastFitter {
+	return func(rows []obsRow, seed uint64) (comparisonDraws, error) {
+		var arm [2][]float64
+		for _, u := range unitMeans(rows) {
+			arm[boolInt01(u.treated)] = append(arm[boolInt01(u.treated)], u.value)
+		}
+		if len(arm[0]) == 0 || len(arm[1]) == 0 {
+			return comparisonDraws{}, errors.New("calibrate: an arm has no observed units")
+		}
+		boot := bayesianBootstrap{rng: rand.New(rand.NewPCG(seed, 0xb007))}
+		m0 := boot.means(draws, len(arm[0]), func(_, i int) float64 { return arm[0][i] })
+		m1 := boot.means(draws, len(arm[1]), func(_, i int) float64 { return arm[1][i] })
+		out := make([]float64, draws)
+		for j := range out {
+			out[j] = m0[j] - m1[j]
+		}
+		return comparisonDraws{Contrast: out, Utility: slices.Clone(out)}, nil
+	}
+}
+
+func utilityBootstrap(draws int, cost float64) contrastFitter {
+	fit := bootstrapContrast(draws)
+	return func(rows []obsRow, seed uint64) (comparisonDraws, error) {
+		out, err := fit(rows, seed)
+		for j := range out.Utility {
+			out.Utility[j] -= cost
+		}
+		return out, err
+	}
+}
+
+func empiricalTruth(cost float64) func([]obsRow, int, func(float64) float64) (float64, float64, bool) {
+	return func(rows []obsRow, _ int, effect func(float64) float64) (float64, float64, bool) {
+		truth := 0.0
+		for _, row := range rows {
+			truth += row.Value - effect(row.Value)
+		}
+		truth /= float64(len(rows))
+		return truth, truth - cost, true
+	}
+}
+
+func TestOperatingCharacteristicsNeedsPairedUtility(t *testing.T) {
+	rows := logNormalRows(80, 4, 2, 0.3, 5)
+	fit := func(rows []obsRow, seed uint64) (comparisonDraws, error) {
+		return comparisonDraws{Contrast: []float64{1, 1, 1}}, nil
+	}
+	res, err := operatingCharacteristics(rows, fit, injection{Name: "none", Factor: 1},
+		ocSettings{Replicates: 2, MinUnits: 10, Keep: 0.9, Retire: 0.95, Interval: 0.9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FailedFits == 0 || res.Keeps != 0 || res.Retires != 0 || ocVerdict(res, 0.05, 0.9, 1) != verdictNotShown {
+		t.Errorf("missing utility manufactured decisions or a pass: %+v", res)
 	}
 }

@@ -349,7 +349,8 @@ module, so the reuse is of methods and reference numbers:
 
 S6's code was regrouped along these lines on 2026-12-07: `sampler.go`, `design.go`,
 `density.go`, `multilevel.go`, `logistic.go` and `bootstrap.go` are generic, and `estimate.go` is
-the only adapter. A test scans the generic files for product words.
+the only adapter. Executable reference and group-label invariance tests verify domain-neutral
+behavior; source review keeps product words out of the generic files.
 
 ## Orchestrator acceptance
 

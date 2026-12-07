@@ -214,7 +214,7 @@ func (t *logisticTarget) truth(q []float64) logisticTruth {
 
 // probabilityContrasts gives, per child and for the overall comparison under
 // key "", P(success | treated) − P(success | untreated), averaged over the
-// rows' covariates at the latest block, integrating over new units.
+// rows' covariates at the selected block, integrating over new units.
 func probabilityContrasts(d *design, t logisticTruth) map[string]float64 {
 	cur := slices.Index(t.Blocks, d.blocks[d.current()])
 	if cur < 0 {

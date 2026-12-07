@@ -515,6 +515,44 @@ func TestReconcileBucketsSumToTotals(t *testing.T) {
 	}
 }
 
+func TestReconcileCountsUnfinishedResearchOnce(t *testing.T) {
+	f, _ := ruleFixture(t)
+	operating := started("unfinished-operating", "research", "prompt", "", "", settleT+300)
+	learning := started("unfinished-learning", "other", "word", "x", "", settleT+300)
+	outside := started("unfinished-outside", "research", "prompt", "", "", settleT+300)
+	outside["session"] = "s9"
+	afterWindow := started("unfinished-after", "research", "prompt", "", "", settleT+8*day)
+	matched := started("matched", "research", "prompt", "", "", settleT+300)
+	f.rows(operating, operating, learning, outside, afterWindow, matched, matched,
+		map[string]any{"event": "finished", "job": "matched", "priced_calls": bill(.07), "at": settleT + 310},
+		started("before-report", "research", "prompt", "", "", settleT-2*day),
+		started("after-report", "research", "prompt", "", "", f.clock+1))
+	f.flush()
+	report, err := f.a.reconcileDays(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		bucket  string
+		calls   int
+		unknown int
+		usd     float64
+	}{
+		{"operating", 7, 1, .36},
+		{"learning", 3, 1, .10},
+		{"no cluster: research outside a cluster", 1, 1, 0},
+		{"no cluster: research after the windows", 1, 1, 0},
+	} {
+		got := report.Spend[want.bucket]
+		if got == nil || got.Calls != want.calls || got.UnknownCalls != want.unknown || !closeTo(got.USD, want.usd) {
+			t.Errorf("%s = %+v, want %d rows, %d unknown, $%.2f", want.bucket, got, want.calls, want.unknown, want.usd)
+		}
+	}
+	if report.SpendTotal.Calls != 12 || report.SpendTotal.UnknownCalls != 4 || !closeTo(report.SpendTotal.USD, .46) {
+		t.Fatalf("spend total = %+v, want 12 rows, 4 unknown, $0.46", report.SpendTotal)
+	}
+}
+
 func TestLedgerRowToleratesPlannedFieldTypes(t *testing.T) {
 	var row ledgerRow
 	if err := json.Unmarshal([]byte(`{"event":"rule_eligible","cohort":["a"],"cluster":"c","arm":true}`), &row); err != nil || row.Cluster != "c" ||

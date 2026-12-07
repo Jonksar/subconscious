@@ -222,12 +222,13 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	rep.Acceptance.Accuracy.Rows, rep.Acceptance.Accuracy.NoRow = priceRowsInUse(steps, book)
 
 	outcomes := settledOutcomes(rows)
-	rep.Inputs = hashOutcomes(outcomes)
 	cs := opts.Checks
 	cs.UnmeasuredShare = unmeasuredShare(coverage, recon, reconErr)
 	var fit *modelFit
 	mo := opts.Model
 	mo.Holdout = exp.Settings.HoldoutP
+	mo.TargetPeriod = exp.Period
+	rep.Inputs = hashModelInputs(outcomes, mo.TargetPeriod)
 	rep.Model = reportModel{Seed: mo.Seed, InputsHash: rep.Inputs, Outcomes: len(outcomes)}
 	if len(outcomes) == 0 {
 		rep.Model.Error = reasonNoSettled
@@ -237,6 +238,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 		rep.Model.Divergences, rep.Model.MaxRhat, rep.Model.MinBulkESS = fit.Divergences, fit.MaxRhat, fit.MinBulkESS
 	}
 	cs.Fit = fit
+	cs.Model = mo
 	if len(outcomes) > 0 {
 		rep.Checks = runChecks(outcomes, rows, cs)
 	}

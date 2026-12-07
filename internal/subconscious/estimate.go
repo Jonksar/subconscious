@@ -66,13 +66,21 @@ type clusterOutcome struct {
 	Status             string  // "complete", "censored", "missing"
 	USD                float64 // main-agent cost in the window
 	Operating, Spend   apiCost // a rule's operating cost; a system outcome's sub-mind spend
-	Accepted, Tasks    int     // acceptance outcome; Tasks 0 = missing
+	Watching           *apiCost
+	Accepted, Tasks    int // acceptance outcome; Tasks 0 = missing
 	Features           []float64
 }
 
 func (o clusterOutcome) system() bool { return o.Agent == "" }
 
 func (o clusterOutcome) rule() string { return o.Agent + "/" + o.Stimulus }
+
+func (o clusterOutcome) watching() apiCost {
+	if o.Watching == nil {
+		return apiCost{known: true}
+	}
+	return sumCosts(*o.Watching)
+}
 
 // modelPriors holds every prior scale. "hn(s)" is a half-normal with scale s on
 // a standard deviation; "N(0, s)" a normal. Log costs are in log dollars and
@@ -139,6 +147,7 @@ func (p modelPriors) accept() logisticPriors {
 
 type modelOptions struct {
 	Priors          modelPriors
+	TargetPeriod    int
 	Holdout         float64 // holdout share h in N
 	Seed            uint64
 	Chains          int
@@ -250,6 +259,7 @@ func hashOutcomes(rows []clusterOutcome) string {
 		str(o.Status)
 		num(o.USD)
 		cost(o.Operating)
+		cost(o.watching())
 		cost(o.Spend)
 		_ = binary.Write(h, binary.LittleEndian, [2]int64{int64(o.Accepted), int64(o.Tasks)})
 		_ = binary.Write(h, binary.LittleEndian, uint64(len(o.Features)))
@@ -257,6 +267,17 @@ func hashOutcomes(rows []clusterOutcome) string {
 			num(x)
 		}
 	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func hashModelInputs(rows []clusterOutcome, period int) string {
+	base := hashOutcomes(rows)
+	if period == 0 {
+		return base
+	}
+	h := sha256.New()
+	h.Write([]byte(base))
+	_ = binary.Write(h, binary.LittleEndian, int64(period))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -307,7 +328,10 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 	if err != nil {
 		return nil, err
 	}
-	fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{}}, Seed: o.Seed, InputHash: hashOutcomes(rows),
+	if o.TargetPeriod != 0 {
+		d.predict(o.TargetPeriod)
+	}
+	fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{}}, Seed: o.Seed, InputHash: hashModelInputs(rows, o.TargetPeriod),
 		Unknown: map[string]string{}}
 	gain := func(child string) string {
 		if child == "" {
@@ -357,6 +381,9 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 	boot := bayesianBootstrap{rng: rand.New(rand.NewPCG(o.Seed, 0xc057))}
 	n := o.Chains * o.Draws
 	mean := func(idx []int, cost func(clusterOutcome) apiCost) ([]float64, bool) {
+		if len(idx) == 0 {
+			return nil, false
+		}
 		values := make([]float64, len(idx))
 		factors := make([][]float64, len(idx)) // nil: recorded spend is complete
 		for i, r := range idx {
@@ -383,11 +410,45 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 		if len(d.byChild[c]) == 0 {
 			continue
 		}
-		cost, ok := mean(d.byChild[c], func(row clusterOutcome) apiCost { return row.Operating })
+		idx := d.byChild[c]
+		factors := make([][]float64, len(idx))
+		ok, delivered := true, false
+		for i, r := range idx {
+			row := rows[r]
+			ok = ok && row.watching().known
+			if row.Arm == armDelivered {
+				delivered = true
+				active := sumCosts(apiCost{known: row.Operating.known, usd: row.Operating.usd - row.watching().usd})
+				ok = ok && active.known
+			}
+			if !o.IgnoreSpendCensoring && row.Status == statusCensored {
+				factors[i] = fit.completion[r]
+				ok = ok && len(factors[i]) == n
+			}
+		}
+		ok = ok && delivered
 		if !ok {
 			fit.Unknown["C/"+name] = "an operating cost is unknown"
 			fit.Unknown["U/"+name] = "an operating cost is unknown"
 			continue
+		}
+		cost := make([]float64, n)
+		for j := range cost {
+			total, deliveredWeight, watching, active := 0.0, 0.0, 0.0, 0.0
+			for i, r := range idx {
+				row := rows[r]
+				weight, factor := boot.rng.ExpFloat64(), 1.0
+				if factors[i] != nil {
+					factor = factors[i][j]
+				}
+				total += weight
+				watching += weight * factor * row.watching().usd
+				if row.Arm == armDelivered {
+					deliveredWeight += weight
+					active += weight * factor * (row.Operating.usd - row.watching().usd)
+				}
+			}
+			cost[j] = watching/total + active/deliveredWeight
 		}
 		fit.Draws["C/"+name] = cost
 		if g, ok := fit.Draws["G/"+name]; ok {

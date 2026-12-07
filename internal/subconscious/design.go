@@ -53,10 +53,18 @@ type design struct {
 	rows        []designRow
 	byChild     [][]int // row indexes per child
 	overall     []int   // overall row indexes
+	prediction  int
 }
 
-// current is the index of the latest block.
-func (d *design) current() int { return len(d.blocks) - 1 }
+func (d *design) current() int { return d.prediction }
+
+func (d *design) predict(block int) {
+	d.prediction = slices.Index(d.blocks, block)
+	if d.prediction < 0 {
+		d.prediction = len(d.blocks)
+		d.blocks = append(d.blocks, block)
+	}
+}
 
 // newDesign indexes rows; row i of the design is input row i.
 func newDesign(rows []obsRow) (*design, error) {
@@ -99,6 +107,7 @@ func newDesign(rows []obsRow) (*design, error) {
 		d.blocks = append(d.blocks, b)
 	}
 	slices.Sort(d.blocks)
+	d.prediction = len(d.blocks) - 1
 	d.units = sortedKeys(unitSet)
 	d.cells = sortedKeys(cellSet)
 	ci, pi, ui, wi := index(d.children), index(d.parents), index(d.units), index(d.cells)

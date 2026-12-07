@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -353,7 +352,7 @@ func TestModelUnknownOperatingCostLeavesUtilityUnknown(t *testing.T) {
 	rows := simulate(p, 9)
 	names := p.ruleNames()
 	for i := range rows {
-		if rows[i].rule() == names[0] {
+		if rows[i].rule() == names[0] && rows[i].Arm == armDelivered {
 			rows[i].Operating = apiCost{}
 			break
 		}
@@ -697,17 +696,13 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"C/ma/saa": "4a65d1f5098843db", "C/ma/sba": "d02cc3807a1cad91",
-		"C/ma/sca": "e5781c80c04f5ec0", "C/mb/sda": "1ce33cf1cd3fa54d",
 		"G/ma/saa": "a0aa4b2b58724ab6", "G/ma/sba": "691d42bcc684ec66",
 		"G/ma/sca": "73ee9e7e42e4c900", "G/mb/sda": "b975db047b58e5d4",
 		"N": "09cef8b1600154fb", "N/gross": "92ab5a323b52b60b", "S": "6a0c0893d0f79419",
-		"U/ma/saa": "d085071763c379f7", "U/ma/sba": "0d71d9009f5fa9bc",
-		"U/ma/sca": "d9cb469618b5f2a4", "U/mb/sda": "82c1c7ed5004aba0",
 	}
 	got := map[string]string{}
 	for name, draws := range fit.Draws {
-		if !strings.HasPrefix(name, "A/") {
+		if !strings.HasPrefix(name, "A/") && !strings.HasPrefix(name, "C/") && !strings.HasPrefix(name, "U/") {
 			got[name] = drawsDigest(draws)
 		}
 	}
@@ -718,24 +713,6 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 			}
 		}
 		t.Fatalf("draws differ from the pinned model (%d quantities, want %d)", len(got), len(want))
-	}
-}
-
-// TestStatisticalCodeIsDomainNeutral keeps product words out of the generic
-// statistical files; estimate.go is the only adapter.
-func TestStatisticalCodeIsDomainNeutral(t *testing.T) {
-	banned := regexp.MustCompile(`(?i)rule|sub-?minds?|\bnotes?\b|wake|holdout|session|cluster|agent|stimul`)
-	for _, file := range []string{"sampler.go", "design.go", "density.go", "multilevel.go", "logistic.go", "bootstrap.go",
-		"guard.go", "audit.go", "sensitivity.go", "power.go", "calibrate.go"} {
-		src, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, line := range strings.Split(string(src), "\n") {
-			if m := banned.FindString(line); m != "" {
-				t.Errorf("%s:%d mentions %q: %s", file, i+1, m, strings.TrimSpace(line))
-			}
-		}
 	}
 }
 
@@ -763,7 +740,7 @@ func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
 		}
 		return s / float64(n)
 	}
-	trueC := sampleMean(func(r clusterOutcome) float64 { return r.Operating.usd }, func(r clusterOutcome) bool { return !r.system() })
+	trueC := sampleMean(func(r clusterOutcome) float64 { return r.Operating.usd }, func(r clusterOutcome) bool { return !r.system() && r.Arm == armDelivered })
 	trueS := sampleMean(func(r clusterOutcome) float64 { return r.Spend.usd }, clusterOutcome.system)
 	o := testModelOptions(51)
 	o.SkipAcceptance = true

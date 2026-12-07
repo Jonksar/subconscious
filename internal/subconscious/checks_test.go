@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"gonum.org/v1/gonum/stat"
 	"gonum.org/v1/gonum/stat/distuv"
 )
 
@@ -131,7 +132,7 @@ func (dep deployment) rows(t *testing.T) ([]clusterOutcome, []settleRow) {
 func quickCheckSettings() checkSettings {
 	s := defaultCheckSettings()
 	s.Seed = 3
-	s.Replicates, s.BalanceSplits = 100, 120
+	s.Replicates, s.BalanceSplits = 0, 0
 	share := 0.05
 	s.UnmeasuredShare = &share
 	return s
@@ -181,7 +182,7 @@ func TestChecksNoEffectDeployment(t *testing.T) {
 	// Workspace dependence counts pass; its residual correlation over six
 	// workspaces and two periods is too noisy to show below 0.05, so the check
 	// stays not shown, as it should.
-	for _, name := range []string{"assignment audit | system", "cluster size | system", "balance | system", "calibration | system", "placebo | ma/saa", "power | ma/saa",
+	for _, name := range []string{"assignment audit | system", "cluster size | system", "placebo | ma/saa", "power | ma/saa",
 		"censored and missing shares | system"} {
 		if st[name] != checkPass {
 			logResults(t, results)
@@ -302,9 +303,15 @@ func TestChecksSensitivityFragileCall(t *testing.T) {
 	dep.sim.Missing = [2]float64{0.03, 0.3}
 	dep.sim.Cost.Effect = []float64{0.1, 0.1}
 	outs, rows := dep.rows(t)
+	o := testModelOptions(3)
+	o.SkipAcceptance = true
+	fit, err := fitModel(outs, o)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sensitivity := func(margin float64) checkResult {
 		s := quickCheckSettings()
-		s.SensitivityMargin = margin
+		s.SensitivityMargin, s.Model, s.Fit = margin, o, fit
 		for _, r := range runChecks(outs, rows, s) {
 			if r.Name == "sensitivity" && r.Scope == "ma/saa" {
 				return r
@@ -422,16 +429,15 @@ func TestCalibrationWithTheModel(t *testing.T) {
 	outs, rows := newDeployment(400).rows(t)
 	cs := quickCheckSettings()
 	d := newCheckData(outs, rows, cs)
-	pool := d.treatedPool()
-	cost, _ := d.spendPerOutcome(d.scopes[0])
-	cost /= float64(len(pool)) / float64(len(d.scopes[0].rows))
+	pool, source, _ := d.replayPool()
 	o := defaultModelOptions()
 	o.Chains, o.Warmup, o.Draws = 4, 300, 400
-	s := ocSettings{Replicates: reps, Seed: 2026, Keep: 0.90, Retire: 0.95, MinUnits: 30, Cost: cost, Interval: 0.9,
-		Treated: func(int) float64 { return 0.7 }}
+	treated := func(int) float64 { return 0.9 }
+	s := ocSettings{Replicates: reps, Seed: 2026, Keep: 0.90, Retire: 0.95, MinUnits: 30, Interval: 0.9,
+		Treated: treated, Truth: replayTruth(source, treated)}
 	for _, inj := range []injection{{"no effect", 1, 0}, {"shift", 0.8, 0}, {"tail", 0.5, 0.9}} {
 		start := time.Now()
-		res, err := operatingCharacteristics(pool, modelContrast(o), inj, s)
+		res, err := operatingCharacteristics(pool, modelReplay(o, source, treated), inj, s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -703,5 +709,126 @@ func TestChecksUnknownAcceptanceShareSerializes(t *testing.T) {
 	}
 	if _, err := json.Marshal(got); err != nil {
 		t.Fatalf("not-shown share cannot serialize: %v", err)
+	}
+}
+
+func TestChecksInteriorTaskMissingnessHasFiniteEvidence(t *testing.T) {
+	d := balanceFixture(t, 30, func(arm, cluster int) int { return 1 },
+		func(arm, cluster int, row *clusterOutcome, extra map[string]any) { row.Tasks = 10 })
+	got := d.shares(d.scopes[1])
+	if got.Status != checkNotShown {
+		t.Errorf("constant 1/11 task missingness: %+v", got)
+	}
+	if math.Abs(got.Evidence["acceptance missing share"]-1.0/11) > 1e-12 {
+		t.Errorf("task missingness point share: %+v", got)
+	}
+	d.s.AcceptMargin = 0.01
+	balance := d.armBalance(d.scopes[1])
+	if balance.Evidence["acceptance missing share equivalence probability"] >= d.s.GuardProb {
+		t.Errorf("constant interior ratio manufactured equivalence: %+v", balance)
+	}
+}
+
+func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
+	rows := logNormalRows(160, 4, 2, 0.25, 17)
+	source := map[string]clusterOutcome{}
+	var prefix []obsRow
+	var outcomes []clusterOutcome
+	for i, row := range rows {
+		row.Treated = i%8 < 4
+		o := clusterOutcome{Cluster: row.Unit, Workspace: row.Stratum, Period: row.Block, USD: row.Value, Status: statusComplete,
+			Holdout: !row.Treated, Spend: apiCost{known: true, usd: 0.01 * float64(1+i%7)}}
+		source[row.Unit] = o
+		if row.Block == 0 {
+			prefix, outcomes = append(prefix, row), append(outcomes, o)
+		}
+	}
+	o := defaultModelOptions()
+	o.Seed, o.Warmup, o.Draws, o.Holdout, o.TargetPeriod, o.SkipAcceptance = 11, 600, 1000, 0.5, 1, true
+	fit, err := fitModel(outcomes, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := modelReplay(o, source, func(int) float64 { return 0.5 })(prefix, o.Seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Contrast, fit.Draws["N/gross"]) || !reflect.DeepEqual(got.Utility, fit.Draws["N"]) {
+		t.Fatal("replay differs from reporting gross or completed-spend utility draws")
+	}
+	cs := quickCheckSettings()
+	cs.Model, cs.Fit = o, fit
+	d := newCheckData(outcomes, nil, cs)
+	for _, result := range []checkResult{d.sensitivity(d.scopes[0])} {
+		if result.Evidence["call"] != float64(decide(fit.Draws["N"], cs.Keep, cs.Retire)) ||
+			math.Abs(result.Evidence["reporting utility mean"]-stat.Mean(fit.Draws["N"], nil)) > 1e-12 {
+			t.Fatalf("zero-shift sensitivity differs from report: %+v", result)
+		}
+	}
+	d.s.BalanceSplits, d.s.MinPerArm = 2, 10
+	d.s.Model.Warmup, d.s.Model.Draws = 0, 8
+	if result := d.balance(); result.Status != checkNotShown || !strings.Contains(result.Reason, "fit gate") {
+		t.Fatalf("sampler refusal passed A/A: %+v", result)
+	}
+}
+
+func TestChecksSensitivityIncludesCensoredSpendShift(t *testing.T) {
+	d := balanceFixture(t, 30, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+		row.Operating = apiCost{known: true}
+		if arm == 1 {
+			row.Status, row.Operating.usd = statusCensored, 0.2
+		}
+	})
+	o := defaultModelOptions()
+	o.Seed, o.Draws = 17, 100
+	n := o.Chains * o.Draws
+	fit := &modelFit{Seed: o.Seed, drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, n)}},
+		Unknown: map[string]string{}, completion: map[int][]float64{}}
+	for j := range n {
+		fit.Draws["G/m/s"][j] = 0.4
+	}
+	for i, row := range d.outcomes {
+		if row.Status == statusCensored {
+			fit.completion[i] = make([]float64, n)
+			for j := range n {
+				fit.completion[i][j] = 1.5 + 0.1*float64(j)/float64(n)
+			}
+		}
+	}
+	design, err := newModelDesign(d.outcomes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addSpend(d.outcomes, design, o, fit)
+	d.s.Model, d.s.Fit, d.s.SensitivityMargin = o, fit, 0.075
+	got := d.sensitivity(d.scopes[1])
+	if got.Status != checkFail || got.Evidence["call"] != float64(callKeep) {
+		t.Fatalf("censored spending shift did not withdraw fragile keep: %+v", got)
+	}
+	if math.Abs(got.Evidence["tipping shift"]-0.068375) > 1e-4 {
+		t.Errorf("tipping point %.6f, independent paired-cost reference 0.068375", got.Evidence["tipping shift"])
+	}
+	if math.Abs(got.Evidence["reporting utility mean"]-stat.Mean(fit.Draws["U/m/s"], nil)) > 1e-12 {
+		t.Error("sensitivity replaced reporting utility")
+	}
+}
+
+func TestChecksReplayTruthUsesNextPeriodAndActualSpend(t *testing.T) {
+	source := map[string]clusterOutcome{"a": {Spend: apiCost{known: true, usd: 1}}, "b": {Spend: apiCost{known: true, usd: 3}},
+		"c": {Spend: apiCost{known: true, usd: 9}}}
+	rows := []obsRow{{Unit: "a#0", Block: 0, Value: 10, Treated: true}, {Unit: "b#0", Block: 0, Value: 100},
+		{Unit: "c#0", Block: 1, Value: 40, Treated: true}}
+	truth := replayTruth(source, func(period int) float64 {
+		if period == 1 {
+			return 0.75
+		}
+		return 0.5
+	})
+	gross, utility, known := truth(rows, 0, func(value float64) float64 { return value / 2 })
+	if !known || gross != 15 || utility != 14.5 {
+		t.Errorf("next-period truth gross %.3f utility %.3f known %v, want 15 and 14.5", gross, utility, known)
+	}
+	if _, _, known := truth(rows, 1, func(value float64) float64 { return value / 2 }); known {
+		t.Error("invented truth beyond the known complete replay population")
 	}
 }

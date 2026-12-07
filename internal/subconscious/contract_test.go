@@ -411,6 +411,9 @@ func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
 				t.Run(directory+"/"+outcome+"/"+scope, func(t *testing.T) {
 					h := newHookHarness(t)
 					t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
+					if err := writeJSON(filepath.Join(h.a.state, experimentOverride), map[string]any{"settings": map[string]float64{"holdout_p": 0}}); err != nil {
+						t.Fatal(err)
+					}
 					writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 					cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
 					blocked := filepath.Join(h.a.state, directory)
@@ -450,10 +453,10 @@ func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
 						}
 					}
 					output := hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent(session, cwd))
-					if strings.Contains(output, hookNote) != (outcome == "delivered") {
-						t.Fatalf("%s output = %q", outcome, output)
+					if output != "" {
+						t.Fatalf("note delivered before assignment recovery: %q", output)
 					}
-					if rows := hookEvents(t, h.a.state, outcome); len(rows) != 1 {
+					if rows := hookEvents(t, h.a.state, outcome); len(rows) != 0 {
 						t.Fatalf("%s rows = %v", outcome, rows)
 					}
 					wantStarted := 1
@@ -478,7 +481,10 @@ func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
 						t.Fatal(err)
 					}
 					hookRun(t, h.a, []string{"on"}, nil)
-					hookRun(t, h.a, []string{"hook", "tool"}, contractEvent(session, cwd))
+					output = hookRun(t, h.a, []string{"hook", "tool"}, contractEvent(session, cwd))
+					if strings.Contains(output, hookNote) != (outcome == "delivered") {
+						t.Fatalf("%s after recovery = %q", outcome, output)
+					}
 					got, err := os.ReadFile(ledger)
 					if err != nil || !bytes.HasPrefix(got, beforeRecovery) {
 						t.Fatalf("metadata recovery changed ordinary rows: %q, %v", got, err)
