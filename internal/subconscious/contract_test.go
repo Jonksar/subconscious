@@ -358,9 +358,6 @@ func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
 					h := newHookHarness(t)
 					t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
 					writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
-					if outcome == "withheld" {
-						contractFile(t, filepath.Join(h.a.state, "rules.json"), `{"research/":{"need_for_learning":1,"wake_share":1}}`)
-					}
 					cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
 					blocked := filepath.Join(h.a.state, directory)
 					if err := os.MkdirAll(blocked, 0o700); err != nil {
@@ -386,7 +383,18 @@ func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
 					if scope == "off" {
 						hookRun(t, h.a, []string{"off"}, nil)
 					}
-					hookPlant(t, h.a.state, session, "hello", 0)
+					planted := hookPlant(t, h.a.state, session, "hello", 0)
+					if outcome == "withheld" { // the note's rule drew the withheld arm of its cluster
+						var note noteRecord
+						withheld := true
+						if err := readJSON(planted, &note); err != nil {
+							t.Fatal(err)
+						}
+						note.Cluster, note.Arm = "c1", &withheld
+						if err := writeJSON(planted, note); err != nil {
+							t.Fatal(err)
+						}
+					}
 					output := hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent(session, cwd))
 					if strings.Contains(output, hookNote) != (outcome == "delivered") {
 						t.Fatalf("%s output = %q", outcome, output)

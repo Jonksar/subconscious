@@ -204,45 +204,29 @@ else. These calls are the only selection rule: the learning loop below acts on t
 
 ### The learning loop
 
-Without a window, `subconscious value` measures the last 7 days and then does three things. It
-writes `rules.json`, the policy the hook follows. It saves the report as `value.json`. It appends
-the report to `value-history.jsonl`. Detached research and follow-up workers do the same after their
+Without a window, `subconscious value` measures the last 7 days, saves the report as `value.json` and
+appends it to `value-history.jsonl`. Detached research and follow-up workers do the same after their
 work completes whenever the last report is at least six hours old. Hooks do not run this measurement.
 
-The policy holds two numbers per rule. `wake_share` is the share of a rule's stimuli that wake it:
-1 for a `keep` rule or one that cannot be valued yet, the fraction of its utility interval above
-zero with a 0.05 floor for an `explore` rule, and 0.05 for a `retire` rule, so a retired rule still gathers the
-evidence that could bring it back. `need_for_learning` scales withholding (below). The hook draws
-both from a hash of the wake or job ID and reads only this file, never the ledger.
-
-A sub-mind retires only when `prompt`, `turns`, and each currently configured trigger word all have a
-`retire` call. Missing rules prevent retirement; removed words do not count. Variants follow the same
-rule, and a revived sub-mind gets seven days before a new report can retire it again.
-Automatic variation uses the same value report. See [Persistence](how-it-works.md#persistence) for
-writer models, eligibility, limits and settings.
+Since the [experiment](how-it-works.md#assignment) took over, the report publishes no policy: every
+rule wakes on every stimulus (`wake_share` 1), the report retires nothing and no variants are written.
+Its calls stay as a reading of the old estimate until the experiment's settled evidence replaces it.
+Retirements already in the ledger stay in force.
 
 See [Dashboard](#dashboard) for the value report's headline, trend and rule table.
 
 ### Withheld notes
 
-Notes are not missed at random, so the missed-versus-used contrast can be biased. To get an unbiased
-one, the hook holds back a small random share of finished notes: the note is written, logged as
-`withheld` and never shown. The same follow-up that checks delivered notes checks withheld ones,
-asking whether the agent did on its own what the note said, and records a `checked` row that never
-counts toward a sub-mind's used rate or retirement. Once 20 withheld and 20 delivered
+Notes are not missed at random, so the missed-versus-used contrast can be biased. Withholding is now
+per rule and cluster, not per note: a rule's [arm](how-it-works.md#assignment) decides every note it
+writes in a cluster. A `withheld` row marks each note of the withheld arm; those notes are never shown
+and no longer judged, so no new `checked` rows are written. Older `withheld` rows still carry the
+per-note `withhold_p` they were drawn with, and `G` keeps using them: once 20 withheld and 20 delivered
 notes sit in priced sessions, `G` becomes discarded work after withheld notes minus after delivered
 ones, per delivered note, weighted by the logged probabilities.
 
-Set `SUBCONSCIOUS_WITHHOLD=0` to disable withholding. Unset or any other value keeps the fixed
-policy below; the variable does not set a probability.
-
-Withholding costs the value of the note, so it follows the need for learning. The share for a rule
-is the fixed ceiling of 0.5 times that rule's need: 1 while zero sits
-in the middle of its utility interval or nothing is known, falling to 0 as the interval moves off
-zero and the keep-or-retire call is made. An even split is the fastest way to the first 20 withheld
-and 20 delivered notes, so a rule starts there. The draw
-depends only on the job ID, and the hook reads only the policy file, never the ledger. Retrying a
-note under the same policy keeps both its probability and its withholding decision unchanged.
+`SUBCONSCIOUS_LEARNING=0` (or, for one release, `SUBCONSCIOUS_WITHHOLD=0`) turns withholding off
+together with the rest of the experiment.
 
 Limits. `G` rests on rare discarded work, so its interval is wide. The used verdict comes from the
 judge model. The markers are a lower bound on discarded work.

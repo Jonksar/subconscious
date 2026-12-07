@@ -21,6 +21,12 @@ import (
 type clusterSettings struct {
 	Admission float64 // seconds from a cluster's start in which started tasks are admitted
 	Horizon   float64 // H in seconds: the outcome window from the cluster's start
+	// The assignment in force: a cluster started while Learning is on draws its
+	// holdout from Seed with probability HoldoutP and records Period.
+	Learning bool
+	Period   int
+	Seed     []byte
+	HoldoutP float64
 }
 
 var defaultClusterSettings = clusterSettings{Admission: (24 * time.Hour).Seconds(), Horizon: (7 * 24 * time.Hour).Seconds()}
@@ -31,14 +37,38 @@ type clusterTask struct {
 }
 
 type cluster struct {
-	ID            string        `json:"id"`
-	Started       float64       `json:"started"`
-	Period        int           `json:"period"`
-	AdmissionEnds float64       `json:"admission_ends"`
-	WindowEnds    float64       `json:"window_ends"`
-	Sessions      []string      `json:"sessions"`
-	Tasks         []clusterTask `json:"tasks"`
-	Closed        string        `json:"closed,omitempty"` // complete or collision
+	ID            string             `json:"id"`
+	Started       float64            `json:"started"`
+	Period        int                `json:"period"`
+	AdmissionEnds float64            `json:"admission_ends"`
+	WindowEnds    float64            `json:"window_ends"`
+	Sessions      []string           `json:"sessions"`
+	Tasks         []clusterTask      `json:"tasks"`
+	Closed        string             `json:"closed,omitempty"` // complete or collision
+	Measured      bool               `json:"measured"`         // started while learning was on
+	Holdout       bool               `json:"holdout"`
+	Arms          map[string]ruleArm `json:"arms,omitempty"` // by agent/stimulus
+}
+
+// ruleArm is a rule's assignment in a cluster, drawn when it became eligible.
+type ruleArm struct {
+	Withheld   bool    `json:"withheld"`
+	EligibleAt float64 `json:"eligible_at"`
+	Period     int     `json:"period"`
+	WithholdP  float64 `json:"withhold_p"`
+	Draw       float64 `json:"draw"`
+}
+
+func ruleKey(agent, stimulus string) string { return agent + "/" + stimulus }
+
+// eligible records rule (agent, stimulus) becoming eligible in c at at: its arm
+// and the outcome window it opens, which the cluster's window then covers.
+func (c *cluster) eligible(agent, stimulus string, arm ruleArm, horizon float64) {
+	if c.Arms == nil {
+		c.Arms = map[string]ruleArm{}
+	}
+	c.Arms[ruleKey(agent, stimulus)] = arm
+	c.WindowEnds = max(c.WindowEnds, arm.EligibleAt+horizon)
 }
 
 // due reports an open cluster whose admission and window have both ended.
@@ -190,41 +220,48 @@ func clusterSighting(s clusterStore, set clusterSettings, v sighting) []map[stri
 }
 
 func startCluster(s clusterStore, set clusterSettings, v sighting, ctx contextState) []map[string]any {
-	c := cluster{ID: clusterID(v.Session, v.Segment, v.At), Started: v.At, AdmissionEnds: v.At + set.Admission,
+	c := cluster{ID: clusterID(v.Session, v.Segment, v.At), Started: v.At, Period: set.Period, AdmissionEnds: v.At + set.Admission,
 		WindowEnds: v.At + set.Horizon, Sessions: []string{v.Session}, Tasks: []clusterTask{{Task: v.Task, Group: "open"}}}
+	started := map[string]any{"event": "cluster_started", "cluster": c.ID, "session": v.Session, "segment": v.Segment, "period": set.Period,
+		"holdout": false, "tasks": []string{v.Task}, "workspace": v.Workspace, "at": v.At}
+	if set.Learning {
+		var u float64
+		c.Measured = true
+		c.Holdout, u = assign(set.Seed, c.ID, "holdout", set.HoldoutP)
+		started["holdout"], started["holdout_p"], started["draw"] = c.Holdout, set.HoldoutP, u
+	} else {
+		started["learning"] = false // started while learning is off: never measured
+	}
 	s.putCluster(c)
 	t := s.task(v.Task)
 	t.Cluster = c.ID
 	s.putTask(v.Task, t)
 	ctx.Cluster = c.ID
 	s.putContext(v.Session, ctx)
-	features := map[string]any{"model": ctx.Model, "workspace": v.Workspace, "kind": v.Kind, "open_tasks": s.openTasks()}
-	return []map[string]any{
-		{"event": "cluster_started", "cluster": c.ID, "session": v.Session, "segment": v.Segment, "period": 0, "holdout": false,
-			"tasks": []string{v.Task}, "workspace": v.Workspace, "features": features, "at": v.At},
-		{"event": "task_admitted", "cluster": c.ID, "task": v.Task, "group": "open", "at": v.At},
-	}
+	started["features"] = map[string]any{"model": ctx.Model, "workspace": v.Workspace, "kind": v.Kind, "open_tasks": s.openTasks()}
+	return []map[string]any{started, {"event": "task_admitted", "cluster": c.ID, "task": v.Task, "group": "open", "at": v.At}}
 }
 
-// clusterSettings reads experiment.json's settings, else the defaults.
-func (a app) clusterSettings() clusterSettings {
-	var file struct {
-		Settings struct {
-			AdmissionHours float64 `json:"admission_hours"`
-			HorizonDays    float64 `json:"horizon_days"`
-		} `json:"settings"`
-	}
+// settings turns an experiment's settings and period into cluster settings.
+func (e experiment) clusterSettings() clusterSettings {
 	set := defaultClusterSettings
-	if readJSON(filepath.Join(a.state, "experiment.json"), &file) != nil {
-		return set
+	if e.Settings.AdmissionHours > 0 {
+		set.Admission = e.Settings.AdmissionHours * time.Hour.Seconds()
 	}
-	if file.Settings.AdmissionHours > 0 {
-		set.Admission = file.Settings.AdmissionHours * time.Hour.Seconds()
+	if e.Settings.HorizonDays > 0 {
+		set.Horizon = e.Settings.HorizonDays * 24 * time.Hour.Seconds()
 	}
-	if file.Settings.HorizonDays > 0 {
-		set.Horizon = file.Settings.HorizonDays * 24 * time.Hour.Seconds()
-	}
+	set.Learning, set.Period, set.Seed, set.HoldoutP = e.Learning && e.Period > 0, e.Period, e.seed(), e.Settings.HoldoutP
 	return set
+}
+
+// clusterSettings reads experiment.json, else the defaults with learning off.
+func (a app) clusterSettings() clusterSettings {
+	e, err := a.readExperiment()
+	if err != nil {
+		return defaultClusterSettings
+	}
+	return e.clusterSettings()
 }
 
 // fileClusters is the hook's store: state files read on first use, written by flush.
@@ -425,9 +462,41 @@ func replayClusters(rows []ledgerRow, set clusterSettings) replayed {
 	type info struct{ kind, workspace string }
 	tasks := map[string]info{}
 	last := 0.0
+	// The assignment follows the ledger: a first period starts learning unless a
+	// learning_switched row says otherwise; seeds come from period_started rows.
+	set.Learning, set.Period, set.Seed = false, 0, nil
+	learningKnown := false
+	seeds := map[int][]byte{}
 	for _, row := range rows {
 		last = max(last, row.At)
 		switch row.Event {
+		case "period_started":
+			seed, _ := hex.DecodeString(row.Seed)
+			set.Period, set.Seed, seeds[row.Period] = row.Period, seed, seed
+			if row.Settings != nil {
+				set.HoldoutP = row.Settings.HoldoutP
+			}
+			if !learningKnown {
+				set.Learning, learningKnown = true, true
+			}
+		case "learning_switched":
+			if row.On != nil {
+				set.Learning, learningKnown = *row.On, true
+			}
+		case "rule_eligible":
+			c, ok := m.cluster(row.Cluster)
+			if !ok {
+				continue
+			}
+			arm := ruleArm{EligibleAt: row.At, Period: row.Period, WithholdP: row.WithholdP, Draw: row.Draw}
+			if row.Arm != nil {
+				arm.Withheld = *row.Arm
+			}
+			if seed, known := seeds[row.Period]; known { // the same seed and ledger give the same draw
+				arm.Withheld, arm.Draw = assign(seed, row.Cluster, row.Agent+"\x00"+row.Stimulus, row.WithholdP)
+			}
+			c.eligible(row.Agent, row.Stimulus, arm, set.Horizon)
+			m.putCluster(c)
 		case "task_started":
 			if _, ok := tasks[row.Task]; !ok {
 				m.started++

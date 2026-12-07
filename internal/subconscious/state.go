@@ -357,6 +357,38 @@ type ledgerRow struct {
 	Cluster   string   `json:"cluster"`
 	Clusters  []string `json:"clusters"`
 	Tasks     []string `json:"tasks"`
+
+	// Assignment (S4): period_started, learning_switched, cluster_started, rule_eligible.
+	Period      int                 `json:"period"`
+	Seed        string              `json:"seed"`
+	Series      int                 `json:"series"`
+	Settings    *experimentSettings `json:"settings"`
+	On          *bool               `json:"on"`
+	Learning    *bool               `json:"learning"`
+	Holdout     *bool               `json:"holdout"`
+	HoldoutP    float64             `json:"holdout_p"`
+	Arm         *bool               `json:"arm"`
+	Draw        float64             `json:"draw"`
+	CohortTasks []string            `json:"-"` // rule_eligible's cohort; see UnmarshalJSON
+}
+
+// UnmarshalJSON reads "cohort" in both shapes the ledger holds: an inventor
+// cohort name into Cohort, rule_eligible's task ids into CohortTasks.
+func (r *ledgerRow) UnmarshalJSON(data []byte) error {
+	type plain ledgerRow
+	row := struct {
+		*plain
+		Cohort json.RawMessage `json:"cohort"`
+	}{plain: (*plain)(r)}
+	if err := json.Unmarshal(data, &row); err != nil {
+		return err
+	}
+	if text := bytes.TrimSpace(row.Cohort); len(text) > 0 && text[0] == '[' {
+		return json.Unmarshal(text, &r.CohortTasks)
+	} else if len(text) > 0 && string(text) != "null" {
+		return json.Unmarshal(text, &r.Cohort)
+	}
+	return nil
 }
 
 func (a app) readLedger() ([]ledgerRow, error) {

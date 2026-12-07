@@ -149,6 +149,9 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	}
 	defer lock.Close()
 	contractErr := a.recordSighting(event)
+	exp, expErr := a.readExperiment()
+	contractErr = errors.Join(contractErr, expErr)
+	exp.Learning = exp.Learning && !learningOff() // the switch holds before any hook records it
 	session := safeSession(event.Session)
 	state, stateErr := a.readSession(session)
 	live := sync.OnceValue(a.liveLocks)
@@ -166,13 +169,13 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	}
 	changed := a.scheduleFollowups(session, queue, via == "tool", live)
 	before := len(pending)
-	text := a.deliver(session, via, queue)
+	text := a.deliver(session, via, queue, exp)
 	if changed || len(pending) != before {
 		_ = a.writeFollowups(session, pending)
 	}
 	if stateErr == nil {
 		if tool || enabled {
-			err = a.start(event, tool, enabled, &state, live)
+			err = a.start(event, tool, enabled, &state, live, exp)
 		}
 		_ = a.writeSession(session, state)
 	}
@@ -202,7 +205,7 @@ func (a app) spawnDetached(command, runDir string) (int, error) {
 	return pid, nil
 }
 
-func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, live func() map[string]bool) error {
+func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, live func() map[string]bool, exp experiment) error {
 	var prompt string
 	var long bool
 	if !tool {
@@ -234,6 +237,11 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	recent := sync.OnceValue(func() string { return recentWork(event.TranscriptPath) })
 	limit := parallelLimit()
 	session := safeSession(event.Session)
+	now := roundSeconds(a.clock())
+	assignment := a.contextAssignment(exp, session, event.Cwd, now)
+	if assignment.holdout() { // a holdout evaluates no stimulus; its turn counters stand still
+		return nil
+	}
 	var liveSnapshot map[string]bool
 	var groupBytes [8]byte
 	if _, err := rand.Read(groupBytes[:]); err != nil {
@@ -280,6 +288,23 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		}
 		stimuli[mind.Name] = stimulus{wake, steps}
 	}
+	// Every stimulus that occurs makes its rule eligible, before the parallel
+	// limit and the locks decide whether research starts.
+	for _, mind := range agents {
+		candidate, occurred := stimuli[mind.Name]
+		if !occurred {
+			continue
+		}
+		if candidate.wake != "word" {
+			assignment.stimulus(mind.Name, ruleStimulus(candidate.wake, ""), now)
+		}
+		for _, term := range wordMatches[mind.Name] {
+			assignment.stimulus(mind.Name, ruleStimulus("word", term), now)
+		}
+	}
+	if err := assignment.publish(); err != nil {
+		return err // no research runs under an arm that was not recorded
+	}
 	for _, mind := range agents {
 		candidate, eligible := stimuli[mind.Name]
 		if !eligible {
@@ -305,7 +330,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 					liveSnapshot = live()
 				}
 				for _, term := range common {
-					if (!liveSnapshot[agentLock(session, owner)] || state.Words[owner+"/"+term]) && a.wakes(owner, ruleStimulus("word", term), group) {
+					if !liveSnapshot[agentLock(session, owner)] || state.Words[owner+"/"+term] {
 						word, shared = term, true
 						break
 					}
@@ -313,7 +338,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			}
 			if !shared {
 				for _, term := range wordMatches[mind.Name] {
-					if !slices.Contains(wordMatches[mind.Rival], term) && a.wakes(mind.Name, ruleStimulus("word", term), group) {
+					if !slices.Contains(wordMatches[mind.Rival], term) {
 						word = term
 						break
 					}
@@ -336,15 +361,6 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if len(liveSnapshot) >= limit || liveSnapshot[name] {
 			continue
 		}
-		if wake != "word" && !a.wakes(mind.Name, wake, group) {
-			if wake == "turns" {
-				state.Turns[mind.Name] = 0
-				if shared {
-					state.Turns[mind.Rival] = 0
-				}
-			}
-			continue
-		}
 		request := prompt
 		if tool {
 			request = recent()
@@ -352,6 +368,10 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		version := mind.version()
 		j := job{Version: &version, Group: group, Session: session, Agent: mind.Name, Instructions: mind.Instructions, When: mind.When,
 			Stimulus: wake, Word: word, Steps: steps, Prompt: request, Cwd: event.Cwd, TranscriptPath: event.TranscriptPath}
+		j.Cluster, j.Arm = assignment.job(mind.Name, ruleStimulus(wake, word))
+		if j.Arm != nil && *j.Arm {
+			j.Group = "" // a withheld note is never bound, and its run never holds back a group
+		}
 		if started, _, _ := a.startAgent(j); started {
 			liveSnapshot[name] = true
 			state.Turns[mind.Name] = 0
@@ -407,6 +427,12 @@ func (a app) startAgent(j job) (bool, string, error) {
 	if j.Steps > 0 {
 		row["steps"] = j.Steps
 	}
+	if j.Cluster != "" {
+		row["cluster"] = j.Cluster
+	}
+	if j.Arm != nil {
+		row["arm"] = *j.Arm
+	}
 	if j.Cwd != nil && *j.Cwd != "" {
 		row["cwd"] = *j.Cwd
 	}
@@ -458,6 +484,8 @@ type noteRecord struct {
 	Stimulus string   `json:"stimulus,omitempty"`
 	Word     string   `json:"word,omitempty"`
 	Steps    int      `json:"steps,omitempty"`
+	Cluster  string   `json:"cluster,omitempty"`
+	Arm      *bool    `json:"arm,omitempty"` // true: the withheld arm of Cluster
 	Agent    string   `json:"agent"`
 	Job      string   `json:"job"`
 	Prompt   string   `json:"prompt"`
@@ -474,7 +502,7 @@ func (a app) saveNote(j job, result outcome) error {
 	tmp := filepath.Join(notes, "."+j.ID+".tmp")
 	defer os.Remove(tmp)
 	note := noteRecord{Group: j.Group, Kind: result.Kind, Claim: result.Claim, Action: result.Action, Agent: agentName(j.Agent), Job: j.ID, Prompt: j.Prompt, Note: result.Note, Sources: result.Sources, Created: nowSeconds(),
-		Stimulus: j.Stimulus, Word: j.Word, Steps: j.Steps}
+		Stimulus: j.Stimulus, Word: j.Word, Steps: j.Steps, Cluster: j.Cluster, Arm: j.Arm}
 	if err := writeJSON(tmp, note); err != nil {
 		return err
 	}
@@ -510,7 +538,7 @@ func formatNote(note noteRecord, age float64) string {
 	return text
 }
 
-func (a app) deliver(session, via string, pending *[]followup) string {
+func (a app) deliver(session, via string, pending *[]followup, exp experiment) string {
 	a.pruneBindings()
 	notes := filepath.Join(a.state, "notes", session)
 	if _, err := os.Stat(notes); err != nil && (via == "tool" || !errors.Is(err, os.ErrNotExist)) {
@@ -542,14 +570,12 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 		if len(kept) == 0 {
 			continue
 		}
-		// A few finished notes are held back at random, so that what follows a
-		// note can be compared with what follows none.
+		// A note whose rule drew the withheld arm of its cluster is never shown.
 		var shown []noteRecord
 		var rows []map[string]any
 		for _, note := range kept {
-			p, held := a.withhold(note)
-			if held {
-				rows = append(rows, map[string]any{"event": "withheld", "job": note.Job, "agent": agentName(note.Agent), "withhold_p": p, "at": delivered})
+			if a.withheldNote(exp, session, note) {
+				rows = append(rows, map[string]any{"event": "withheld", "job": note.Job, "agent": agentName(note.Agent), "cluster": note.Cluster, "at": delivered})
 			} else {
 				shown = append(shown, note)
 			}
@@ -559,8 +585,10 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 			message = formatNotes(shown, delivered)
 		}
 		for _, note := range shown {
-			p := a.withholdRate(note)
-			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered, "withhold_p": p}
+			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered}
+			if note.Cluster != "" {
+				row["cluster"] = note.Cluster
+			}
 			if len(shown) > 1 || shown[0].bound {
 				row["message"] = message
 			}
@@ -575,7 +603,7 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 		if message != "" {
 			texts = append(texts, message)
 		}
-		for _, note := range kept {
+		for _, note := range shown { // a withheld note is not judged
 			if turns := followupTurns(); turns > 0 && pending != nil {
 				*pending = append(*pending, followup{Job: note.Job, Agent: agentName(note.Agent), Delivered: delivered, TurnsLeft: turns})
 			}

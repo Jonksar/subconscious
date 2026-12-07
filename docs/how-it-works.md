@@ -20,8 +20,8 @@ answer in `runs/<job>/` under the state directory for three days.
 
 ## Sessions, segments and tasks
 
-These observations record which work each hook sees. They do not change research, note delivery or
-withholding. Each `SessionStart` opens a numbered segment in the session, including `startup`,
+These observations record which work each hook sees; the [assignment](#assignment) is built on them.
+Each `SessionStart` opens a numbered segment in the session, including `startup`,
 `resume`, `clear` and `compact`. Its `segment_started` ledger row records the source and, when supplied,
 the model. A prompt or tool hook without a prior segment opens segment 1 with cause `first-seen`.
 
@@ -34,7 +34,7 @@ SHA-256 hashes of those keys.
 
 The workspace is the common Git directory, or the absolute working directory outside Git.
 `SUBCONSCIOUS_WORKSPACE_GROUP` overrides this label without changing task identity. The ledger records
-`task_started` once per task and `task_seen` once per task per segment. No cluster is assigned yet.
+`task_started` once per task and `task_seen` once per task per segment, with the cluster the step belongs to.
 Observation follows the [off control](#which-prompts-are-researched) and skips gate worktrees. Prompt
 and tool events without a working directory record nothing.
 
@@ -43,9 +43,40 @@ directory. A pending publication in `contract-pending.json` lets an interrupted 
 rows and finish the state files without reading the ledger in a hook. Failure to finish a context or
 task state file does not block ordinary ledger writes or note delivery.
 
-`subconscious experiment show [SESSION]` reads the ledger outside the hooks and prints segments and
-the distinct tasks seen in each session. Without a session argument, it shows the ten most recently
-observed sessions.
+`subconscious experiment show [SESSION]` reads the ledger outside the hooks and prints the assignment
+periods with their seeds, then each session's segments, distinct tasks, clusters with their holdout
+draws and rules with their arms. Without a session argument, it shows the ten most recently observed
+sessions.
+
+## Assignment
+
+A randomised experiment measures what notes are worth ([design](design/goal.md#assignment)).
+`experiment.json` in the state directory holds the assignment period in force: its number, start,
+seed (32 random bytes), evidence series, whether learning is on, and the settings `holdout_p` 0.10,
+`withhold_p` 0.30, `admission_hours` 24, `horizon_days` 7 and `period_days` 7. The first hook with a
+working directory creates period 1 and logs `period_started`. When a hook finds the period over, it
+starts the detached `subconscious period` command without waiting; that command writes the next period
+with a fresh seed under the state lock. Each draw is HMAC-SHA256 of the seed over the cluster and
+factor, read as a number in [0, 1), so the ledger reproduces every assignment.
+
+- **Holdout.** A cluster that starts while learning is on is a holdout with probability `holdout_p`
+  (`cluster_started` records `holdout`, `holdout_p`, `draw` and `period`). In a holdout the hooks
+  evaluate no stimulus, start no research and deliver nothing.
+- **Arms.** In any other cluster, a rule (a sub-mind under one stimulus) draws its arm the first time
+  its stimulus occurs on an admitted task inside the admission period: withheld with probability
+  `withhold_p`. `rule_eligible` records the arm, draw, period and cohort, and the cluster state keeps
+  the arm for the rest of the cluster. A withheld rule still researches, but its notes are never
+  shown, never bound with other notes and never judged; each gets one `withheld` row. A stimulus
+  outside those conditions draws nothing and its notes are delivered.
+- **Every stimulus wakes.** There are no learned wake shares. The parallel limit and the per-session
+  locks still apply.
+- **The switch.** `SUBCONSCIOUS_LEARNING=0` turns learning off at the next hook that sees it
+  (`learning_switched`). Then nothing is drawn, holdouts receive research and every note is delivered.
+  Clusters started while off are never measured. When the variable is removed, learning turns on with a
+  new period, and only clusters that start afterwards draw.
+
+`experiment.override.json` beside `experiment.json` replaces its settings. It exists for tests and live
+checks only; nothing writes it.
 
 ## Notes, awareness and binding
 
@@ -92,9 +123,8 @@ note files and running locks to decide what is ready.
 
 The `started` row and note file carry the group ID. A valid binder result writes a `bound` row with
 its kept, merged and conflict counts. A failed, timed-out, invalid or overdue attempt writes a
-`bind-failed` row. Each kept note gets its own `delivered` or
-[`withheld`](inventor-utility.md#withheld-notes) row and can be checked. For delivered notes, the
-judge sees the combined message and evaluates only that note. A duplicate gets a `merged` row pointing
+`bind-failed` row. Each kept note gets its own `delivered` row and can be checked; the judge sees
+the combined message and evaluates only that note. A [withheld](#assignment) note never enters a group. A duplicate gets a `merged` row pointing
 to the kept job and is excluded from follow-up.
 
 Binding state lives in `groups/<session>/<group>.json`. During routine delivery, hooks prune files
@@ -145,17 +175,14 @@ and the agents' own transcripts over the last seven days when the last report is
 - **retire**: after at least 20 wakes, utility is below zero even at the optimistic end.
 - **explore**: anything in between.
 
-Each rule then wakes on a share of its stimuli: all of them when kept or not yet valued, the share of its
-utility interval above zero while exploring with a 5% floor, and 5% when retired, so a retired rule can still recover.
-A sub-mind retires as a whole only when every currently configured rule is retired: `prompt`, `turns`,
-and each trigger word separately. A configured rule missing from the report is undecided and prevents
-retirement; a removed word no longer counts. This applies to variants too. The report writes a `retired`
-ledger row with `selected_by: value`. A sub-mind stays retired until a later `revived` row, then gets
-seven days before a new report can retire it again. Retirement stops prompt, word and turns wakes and
-keeps the sub-mind's file, notes and record. Pending follow-ups can still settle.
+Since the [experiment](#assignment) took over, these calls are informational: every rule wakes on
+every stimulus, and the report retires nothing. Retirements already in the ledger (`retired` rows,
+for example with `selected_by: value`) stay in force until a `revived` row. Retirement stops prompt,
+word and turns wakes and keeps the sub-mind's file, notes and record. Pending follow-ups can still settle.
 
-When a report cannot keep a configured sub-mind that has at least 20 wakes and 10 judged notes, even
-if it has retired, a writer model (Claude Fable 5.2, falling back to Opus 5.5) rewrites it from its
+Automatic variation is off: nothing calls it until variants return as a later stage of the
+experiment. When it ran, a report that could not keep a configured sub-mind with at least 20 wakes and
+10 judged notes had a writer model (Claude Fable 5.2, falling back to Opus 5.5) rewrite it from its
 record, as `subconscious tune` does.
 The variant is stored in `variants/NAME-vN.json` in the state directory and competes with its parent:
 while both are active, each shared stimulus goes to one of the two by a hash of the wake.
@@ -163,7 +190,7 @@ Trigger words configured on only one remain with that sub-mind. The value report
 each like any other sub-mind. If several stored variants are active, only
 the first by name participates, including after parent retirement; all remain available for inspection
 and revival. At most one sub-mind is varied per report,
-each at most once per week. Set `SUBCONSCIOUS_VARY=0` to turn variation off.
+each at most once per week.
 
 The ledger is the source of retirement state. The state directory caches retired names in `retired.json`,
 such as `{"NAME": true}`. Every new verdict and revival marks `.retired-cache-ready` false before
@@ -211,7 +238,7 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
   Pending entries live in `followups/<session>.json`, which is removed when its queue empties. Quiet
   sessions wait for more tool calls; their notes remain available for manual review. A follow-up can
   retry once when the transcript is short or the verdict is unclear.
-- `subconscious review` manually judges up to 20 delivered or withheld notes from the past seven days against what
+- `subconscious review` manually judges up to 20 delivered notes from the past seven days against what
   the main agent did next. Both judges record a verdict and reason. A used verdict needs a quote from
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
 - `subconscious stats` shows run and note rates, time, tokens, wakes by stimulus, declines and verdicts
@@ -249,15 +276,14 @@ price cards, evidence JSON, replay and budget settings.
 | `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Research and follow-up jobs at once across all sessions |
 | `SUBCONSCIOUS_EVERY` | `50` | Fixed periodic interval in main-agent tool calls, clamped to 25–1000. |
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |
-| `SUBCONSCIOUS_WITHHOLD` | | Exact `0` disables withholding. Unset or any other value uses 0.5 times the rule’s learning need. |
+| `SUBCONSCIOUS_LEARNING` | | Exact `0` turns the [experiment](#assignment) off: no holdouts or arms, every note delivered. `SUBCONSCIOUS_WITHHOLD=0` is read the same way for one release. |
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
 | `SUBCONSCIOUS` | | Set `off` to apply the [off control](#which-prompts-are-researched) for that process |
 | `SUBCONSCIOUS_WORKSPACE_GROUP` | | See [workspace labels](#sessions-segments-and-tasks) |
 | `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for model usage and inventor reservations; set empty for no card |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
 | `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` | | Optional token executable for isolated inventor calls; see the [inventor runbook](inventor-utility.md#run-the-inventor). |
-| `SUBCONSCIOUS_VARY` | | `0` stops the learning loop from writing variants of sub-minds it cannot keep |
-| `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, retirement cache, value reports and learned wake shares, variants, notes, binding groups, run directories and tune backups |
+| `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, experiment and cluster state, retirement cache, value reports, variants, notes, binding groups, run directories and tune backups |
 | `SUBCONSCIOUS_AUTO_UPDATE` | | `off` disables automatic updates |
 | `SUBCONSCIOUS_UPDATE_URL` | `https://github.com/Jonksar/subconscious/releases/latest/download` | Release asset base URL for the updater and installers |
 

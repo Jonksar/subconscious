@@ -443,10 +443,10 @@ func TestValueLeavesNoteAttributionUnknownForInvalidTimestampCoverage(t *testing
 				t.Fatalf("invalid coverage report = %+v", report)
 			}
 			for _, r := range report.Rules {
-				if r.Agent == "good" && (r.Attention != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["good/prompt"].Wake != 1) {
+				if r.Agent == "good" && (r.Attention != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1) {
 					t.Fatalf("incomplete attribution selected a rule: %+v", r)
 				}
-				if r.Agent == "bad" && (r.Attention == nil || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
+				if r.Agent == "bad" && (r.Attention == nil || r.Utility == nil || r.BreakEven == nil || r.Call != "retire") {
 					t.Fatalf("unrelated priced rule changed: %+v", r)
 				}
 			}
@@ -600,10 +600,10 @@ func TestValueKeepsMixedResearchCostsUnknownForOnlyTheirRule(t *testing.T) {
 				t.Fatalf("API-priced note value = %+v, want $2", report.NoteValue)
 			}
 			for _, r := range report.Rules {
-				if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["good/prompt"].Wake != 1) {
+				if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1) {
 					t.Fatalf("incomplete research cost was valued: %+v", r)
 				}
-				if r.Agent == "bad" && (r.Research == nil || *r.Research != 1 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
+				if r.Agent == "bad" && (r.Research == nil || *r.Research != 1 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire") {
 					t.Fatalf("unrelated priced rule was disabled: %+v", r)
 				}
 			}
@@ -627,16 +627,16 @@ func TestValueChargesResearchAttemptsPerWake(t *testing.T) {
 		t.Fatalf("research report = %+v", report)
 	}
 	for _, r := range report.Rules {
-		research, call, wake := 1.0, "retire", wakeFloor
+		research, call := 1.0, "retire"
 		if r.Agent == "good" {
-			research, call, wake = .001+.05/20, "keep", 1
+			research, call = .001+.05/20, "keep"
 		}
 		if r.Research == nil || math.Abs(*r.Research-research) > 1e-12 || r.Attention == nil || math.Abs(*r.Attention-.0000145) > 1e-12 || r.Judging == nil || r.Utility == nil || r.BreakEven == nil {
 			t.Fatalf("research attempts for %s = %+v, want %v", r.Agent, r, research)
 		}
 		utility := r.PNote[1]*(r.PUsed[1]*2-*r.Attention-*r.Judging) - research
 		breakEven := (research/r.PNote[1] + *r.Attention + *r.Judging) / r.PUsed[1]
-		if math.Abs(r.Utility[1]-utility) > 1e-12 || math.Abs(*r.BreakEven-breakEven) > 1e-12 || r.Call != call || a.policy()[r.Agent+"/prompt"].Wake != wake {
+		if math.Abs(r.Utility[1]-utility) > 1e-12 || math.Abs(*r.BreakEven-breakEven) > 1e-12 || r.Call != call {
 			t.Fatalf("research selection for %s = %+v", r.Agent, r)
 		}
 	}
@@ -735,10 +735,10 @@ func TestValueUsesObservedCacheDurationForAttention(t *testing.T) {
 					continue
 				}
 				if tc.known {
-					if r.Attention == nil || math.Abs(*r.Attention-tc.attention) > 1e-12 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || r.Need != 0 || a.policy()["cache/prompt"].Wake != wakeFloor {
+					if r.Attention == nil || math.Abs(*r.Attention-tc.attention) > 1e-12 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || r.Need != 0 {
 						t.Fatalf("observed duration attention = %+v, want %v", r, tc.attention)
 					}
-				} else if r.Attention != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["cache/prompt"].Wake != 1 {
+				} else if r.Attention != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 {
 					t.Fatalf("unknown duration selected a rule: %+v", r)
 				}
 			}
@@ -810,8 +810,8 @@ func TestValueLeavesUnknownAttentionUnpriced(t *testing.T) {
 					}
 				}
 			}
-			if !found || a.policy()["good/prompt"].Wake != 1 || !slices_contains(report.Unknown, "attention cost") {
-				t.Fatalf("unpriced rule policy = %+v", a.policy())
+			if !found || !slices_contains(report.Unknown, "attention cost") {
+				t.Fatalf("unpriced rule report = %+v", report)
 			}
 		})
 	}
@@ -861,9 +861,6 @@ func TestValueBoundsNegativeReturnsAndThrottlesExploration(t *testing.T) {
 					t.Fatalf("rule %s utility = %v, want bounds [%v, %v]", r.Agent, *r.Utility, lo, hi)
 				}
 			}
-			if p := a.policy()["young/prompt"]; p.Wake != wakeFloor {
-				t.Fatalf("negative-return exploration policy = %+v", p)
-			}
 		})
 	}
 }
@@ -889,11 +886,11 @@ func TestValuePricesEachRulesJudgingSeparately(t *testing.T) {
 	}
 	found := 0
 	for _, r := range report.Rules {
-		cost, call, wake := .001, "keep", 1.0
+		cost, call := .001, "keep"
 		switch r.Agent {
 		case "good":
 		case "expensive":
-			cost, call, wake = 100, "retire", wakeFloor
+			cost, call = 100, "retire"
 		default:
 			continue
 		}
@@ -903,8 +900,8 @@ func TestValuePricesEachRulesJudgingSeparately(t *testing.T) {
 		}
 		utility := r.PNote[1]*(r.PUsed[1]*2-*r.Attention-cost) - *r.Research
 		breakEven := (*r.Research/r.PNote[1] + *r.Attention + cost) / r.PUsed[1]
-		if math.Abs(r.Utility[1]-utility) > 1e-12 || math.Abs(*r.BreakEven-breakEven) > 1e-12 || r.Call != call || a.policy()[r.Agent+"/prompt"].Wake != wake {
-			t.Fatalf("%s selection = %+v, want utility %v, break-even %v, call %s, wake %v", r.Agent, r, utility, breakEven, call, wake)
+		if math.Abs(r.Utility[1]-utility) > 1e-12 || math.Abs(*r.BreakEven-breakEven) > 1e-12 || r.Call != call {
+			t.Fatalf("%s selection = %+v, want utility %v, break-even %v, call %s", r.Agent, r, utility, breakEven, call)
 		}
 	}
 	if found != 2 {
@@ -990,10 +987,10 @@ func TestValueJudgingKeepsIncompleteAttemptCostsUnknown(t *testing.T) {
 				t.Fatalf("API-priced note value = %+v, want $2", report.NoteValue)
 			}
 			for _, r := range report.Rules {
-				if r.Agent == "good" && (r.Judging != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["good/prompt"].Wake != 1) {
+				if r.Agent == "good" && (r.Judging != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1) {
 					t.Fatalf("incomplete judging cost was valued: %+v", r)
 				}
-				if r.Agent == "bad" && (r.Judging == nil || math.Abs(*r.Judging-.001) > 1e-12 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
+				if r.Agent == "bad" && (r.Judging == nil || math.Abs(*r.Judging-.001) > 1e-12 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire") {
 					t.Fatalf("unrelated priced rule was disabled: %+v", r)
 				}
 			}
@@ -1013,7 +1010,7 @@ func TestValueChargesBindingToItsOwnerAcrossNoteStates(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, r := range before.Rules {
-				if r.Agent == "good" && (r.Call != "keep" || a.policy()["good/prompt"].Wake != 1) {
+				if r.Agent == "good" && (r.Call != "keep") {
 					t.Fatalf("owner rule before binding = %+v", r)
 				}
 			}
@@ -1052,7 +1049,7 @@ func TestValueChargesBindingToItsOwnerAcrossNoteStates(t *testing.T) {
 				}
 				utility := r.PNote[1]*(r.PUsed[1]*(*report.NoteValue.Mean)-*r.Attention-*r.Judging) - research
 				breakEven := (research/r.PNote[1] + *r.Attention + *r.Judging) / r.PUsed[1]
-				if math.Abs(r.Utility[1]-utility) > 1e-12 || math.Abs(*r.BreakEven-breakEven) > 1e-12 || r.Call != "retire" || a.policy()[r.Agent+"/prompt"].Wake != wakeFloor {
+				if math.Abs(r.Utility[1]-utility) > 1e-12 || math.Abs(*r.BreakEven-breakEven) > 1e-12 || r.Call != "retire" {
 					t.Fatalf("binding selection for %s = %+v, want utility %v and break-even %v", r.Agent, r, utility, breakEven)
 				}
 			}
@@ -1102,10 +1099,10 @@ func TestValueKeepsIncompleteBindingCostsUnknownForOnlyTheirOwner(t *testing.T) 
 					t.Fatalf("API-priced note value = %+v, want $%v", report.NoteValue, wantGain)
 				}
 				for _, r := range report.Rules {
-					if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["good/prompt"].Wake != 1) {
+					if r.Agent == "good" && (r.Research != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1) {
 						t.Fatalf("incomplete binding cost was valued: %+v", r)
 					}
-					if r.Agent == "bad" && (r.Research == nil || *r.Research != 1 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || a.policy()["bad/prompt"].Wake != wakeFloor) {
+					if r.Agent == "bad" && (r.Research == nil || *r.Research != 1 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire") {
 						t.Fatalf("unrelated priced sibling was disabled: %+v", r)
 					}
 				}
@@ -1119,35 +1116,31 @@ func slices_contains(list []string, part string) bool {
 }
 
 func init() {
-	os.Setenv("SUBCONSCIOUS_WITHHOLD", "0")
-	os.Setenv("SUBCONSCIOUS_VARY", "0")
+	os.Setenv("SUBCONSCIOUS_WITHHOLD", "0") // learning off unless a test turns it on
 	if _, set := os.LookupEnv("SUBCONSCIOUS_PRICE_CARD"); !set {
 		os.Setenv("SUBCONSCIOUS_PRICE_CARD", "") // never the developer's own card
 	}
 	os.Setenv("SUBCONSCIOUS_TRANSCRIPTS", filepath.Join(os.TempDir(), "subconscious-no-transcripts"))
 }
 
-func TestLearnPublishesPolicyAndHistory(t *testing.T) {
+// learn keeps the old report and its history but publishes no policy: every
+// rule wakes in full, and the report retires nothing.
+func TestLearnWritesHistoryButNoPolicy(t *testing.T) {
 	a := valueFixture(t, 1.0)
 	report, err := a.learn(valueT0.Add(time.Hour), false)
 	if err != nil || report.UtilityPerWake == nil {
 		t.Fatalf("learn = %+v, %v", report, err)
 	}
-	rules := a.policy()
-	if good, bad := rules["good/prompt"], rules["bad/prompt"]; good.Wake != 1 || bad.Wake != wakeFloor || good.Need != 0 {
-		t.Fatalf("policy = %+v", rules)
-	}
-	woke := 0
-	for i := range 1000 {
-		if !a.wakes("good", "prompt", fmt.Sprint(i)) {
-			t.Fatal("a kept rule was not woken")
-		}
-		if a.wakes("bad", "prompt", fmt.Sprint(i)) {
-			woke++
+	for _, r := range report.Rules {
+		if r.Wake != 1 {
+			t.Fatalf("rule %s wake share = %v, want full", r.Agent, r.Wake)
 		}
 	}
-	if woke < 20 || woke > 90 || !a.wakes("new", "prompt", "x") {
-		t.Fatalf("a retired rule woke %d of 1000 times, want about %v", woke, wakeFloor*1000)
+	if _, err := os.Stat(filepath.Join(a.state, "rules.json")); !os.IsNotExist(err) {
+		t.Fatalf("learn published a wake policy: %v", err)
+	}
+	if rows := hookEvents(t, a.state, "retired"); len(rows) != 0 {
+		t.Fatalf("the value report retired a sub-mind: %v", rows)
 	}
 	// A fresh report is not measured again; a forced one appends to the history.
 	if again, err := a.learn(time.Now(), false); err != nil || again.Rules != nil {
@@ -1164,7 +1157,6 @@ func TestLearnPublishesPolicyAndHistory(t *testing.T) {
 
 func staleLearningReport(t *testing.T, a app) time.Time {
 	t.Helper()
-	t.Setenv("SUBCONSCIOUS_VARY", "0")
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
 	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
 	old := time.Now().Add(-learnEvery - time.Hour)
@@ -1185,9 +1177,8 @@ func assertLearningReport(t *testing.T, a app, old time.Time, wakes int) time.Ti
 		len(report.Rules) != 1 || report.Rules[0].Wakes != wakes {
 		t.Fatalf("value report = %+v, error %v", report, err)
 	}
-	var rules map[string]rulePolicy
-	if err := readJSON(filepath.Join(a.state, "rules.json"), &rules); err != nil || len(rules) != 1 {
-		t.Fatalf("published rules = %+v, error %v", rules, err)
+	if _, err := os.Stat(filepath.Join(a.state, "rules.json")); !os.IsNotExist(err) {
+		t.Fatalf("a wake policy was published: %v", err)
 	}
 	history := workerRead(t, filepath.Join(a.state, "value-history.jsonl"))
 	var point valueReport
@@ -1345,125 +1336,25 @@ func TestLearnHonorsActiveClaimAndReleasesItOnFailure(t *testing.T) {
 	}
 }
 
-func TestWithholdingUsesSeparateTriggerWordRules(t *testing.T) {
-	t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
-	h := newHookHarness(t)
-	a := h.a
-	if err := writeJSON(filepath.Join(a.state, "rules.json"), map[string]rulePolicy{
-		"mind/word:decided":  {Need: 0, Wake: 1},
-		"mind/word:learning": {Need: 1, Wake: 1},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	plant := func(job, word string) {
-		t.Helper()
-		path := hookPlant(t, a.state, "s1", job, 0)
-		var note noteRecord
-		if err := readJSON(path, &note); err != nil {
-			t.Fatal(err)
-		}
-		note.Agent, note.Stimulus, note.Word = "mind", "word", word
-		if err := writeJSON(path, note); err != nil {
-			t.Fatal(err)
-		}
-	}
-	plant("j1", "learning")
-	if output := hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
-		t.Fatalf("learning word reached the agent: %q", output)
-	}
-	plant("j2", "decided")
-	if output := hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1")); output == "" {
-		t.Fatal("decided word was withheld")
-	}
-	if rows := hookEvents(t, a.state, "delivered"); len(rows) != 1 || rows[0]["withhold_p"] != float64(0) {
-		t.Fatalf("decided word deliveries = %v", rows)
-	}
-	if rows := hookEvents(t, a.state, "withheld"); len(rows) != 1 || rows[0]["withhold_p"] != .5 {
-		t.Fatalf("learning word withholds = %v", rows)
-	}
-	plant("hello", "new")
-	if output := hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
-		t.Fatalf("unmeasured word reached the agent: %q", output)
-	}
-	if rows := hookEvents(t, a.state, "withheld"); len(rows) != 2 || rows[1]["withhold_p"] != .5 {
-		t.Fatalf("new word inherited another word's policy: %v", rows)
-	}
-}
-
-func TestHookWithholdingUsesPolicyAndStableJobHash(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		env       string
-		need      float64
-		known     bool
-		p         float64
-		held      bool
-		heldWorld bool
-	}{
-		{"unmeasured", "1", 0, false, .5, true, true},
-		{"learning", "1", .4, true, .2, true, false},
-		{"decided", "1", 0, true, 0, false, false},
-		{"zero", "0", 1, true, 0, false, false},
-		{"unset", "", .4, true, .2, true, false},
-		{"empty", "", .4, true, .2, true, false},
-		{"numeric nonzero", "0.1", .4, true, .2, true, false},
-		{"zero-like", "0.0", .4, true, .2, true, false},
-		{"malformed", "no", .4, true, .2, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("SUBCONSCIOUS_WITHHOLD", tc.env)
-			if tc.name == "unset" {
-				if err := os.Unsetenv("SUBCONSCIOUS_WITHHOLD"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for range 3 {
-				for _, job := range []string{"hello", "world"} {
-					h := newHookHarness(t)
-					policy := map[string]rulePolicy{}
-					if tc.known {
-						policy["research/"] = rulePolicy{Need: tc.need, Wake: 1}
-					}
-					if err := writeJSON(filepath.Join(h.a.state, "rules.json"), policy); err != nil {
-						t.Fatal(err)
-					}
-					hookPlant(t, h.a.state, "s1", job, 0)
-					output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1"))
-					held := tc.held
-					if job == "world" {
-						held = tc.heldWorld
-					}
-					event := "delivered"
-					if held {
-						event = "withheld"
-					}
-					if rows := hookEvents(t, h.a.state, event); len(rows) != 1 || rows[0]["withhold_p"] != tc.p || strings.Contains(output, hookNote) == held {
-						t.Fatalf("job %q: output %q, %s rows %v", job, output, event, rows)
-					}
-					if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 1 {
-						t.Fatalf("job %q followups = %v, %v", job, pending, err)
-					}
-					if _, err := os.Stat(filepath.Join(h.a.state, "withheld.json")); !os.IsNotExist(err) {
-						t.Fatalf("withholding created counter state: %v", err)
-					}
-				}
-			}
-		})
-	}
-}
-
 func TestWithholdingRestoresNoteAfterTerminalPublicationFailure(t *testing.T) {
-	t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	h := newHookHarness(t)
-	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{"research/": {Need: 1, Wake: 1}}); err != nil {
+	path := hookPlant(t, h.a.state, "s1", "j1", 0)
+	var note noteRecord
+	if err := readJSON(path, &note); err != nil {
 		t.Fatal(err)
 	}
-	path := hookPlant(t, h.a.state, "s1", "j1", 0)
+	withheld := true
+	note.Cluster, note.Arm = "c1", &withheld
+	if err := writeJSON(path, note); err != nil {
+		t.Fatal(err)
+	}
+	event := contractEvent("s1", contractWorktree(t, contractRepo(t, "main"), "feat/x"))
 	ledger := filepath.Join(h.a.state, "ledger.jsonl")
 	if err := os.Mkdir(ledger, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
+	if output := hookRun(t, h.a, []string{"hook", "tool"}, event); output != "" {
 		t.Fatalf("failed publication showed a note: %q", output)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -1475,46 +1366,20 @@ func TestWithholdingRestoresNoteAfterTerminalPublicationFailure(t *testing.T) {
 	if err := os.Remove(ledger); err != nil {
 		t.Fatal(err)
 	}
-	if output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
+	if output := hookRun(t, h.a, []string{"hook", "tool"}, event); output != "" {
 		t.Fatalf("retry showed a withheld note: %q", output)
 	}
-	if rows := hookEvents(t, h.a.state, "withheld"); len(rows) != 1 || rows[0]["withhold_p"] != .5 {
-		t.Fatalf("retry changed withholding probability: %v", rows)
+	if rows := hookEvents(t, h.a.state, "withheld"); len(rows) != 1 || rows[0]["cluster"] != "c1" {
+		t.Fatalf("retry withheld rows: %v", rows)
 	}
-	if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 1 {
-		t.Fatalf("successful retry followups: %v, %v", pending, err)
+	if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+		t.Fatalf("a withheld note was queued for judging: %v, %v", pending, err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("successful retry retained note: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(h.a.state, "withheld.json")); !os.IsNotExist(err) {
 		t.Fatalf("failed publication created counter state: %v", err)
-	}
-}
-
-func TestHookWithholdsByNeedAndStillChecksIn(t *testing.T) {
-	t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
-	h := newHookHarness(t)
-	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), map[string]rulePolicy{"research/": {Need: 1, Wake: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	hookPlant(t, h.a.state, "s1", "j1", 0)
-	if output := hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s1")); output != "" {
-		t.Fatalf("a withheld note reached the agent: %q", output)
-	}
-	rows := hookEvents(t, h.a.state, "withheld")
-	if len(rows) != 1 || rows[0]["withhold_p"] != 0.5 || len(hookEvents(t, h.a.state, "delivered")) != 0 {
-		t.Fatalf("withheld rows = %v", rows)
-	}
-	if pending, _ := h.a.readFollowups("s1"); len(pending) != 1 {
-		t.Fatalf("a withheld note got no check-in: %v", pending)
-	}
-	// The verdict on a withheld note is a comparison point, never evidence about the sub-mind.
-	if err := h.a.saveVerdict(ledgerRow{Job: "j1", Agent: "mind", Via: "withheld"}, "mind", "followup", verdict{Verdict: "used"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(hookEvents(t, h.a.state, "checked")) != 1 || len(hookEvents(t, h.a.state, "reviewed")) != 0 {
-		t.Fatal("a withheld note's verdict was recorded as a review")
 	}
 }
 
