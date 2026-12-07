@@ -249,7 +249,7 @@ func dashboardDimension(value string) bool {
 }
 
 func (a app) dashboardSnapshot(now time.Time) (string, error) {
-	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "value.json"), a.estimatePath()}
+	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "value.json"), a.estimatePath()} // value.json: the calls the statuses read
 	agents, err := agentsPath()
 	if err != nil {
 		return "", err

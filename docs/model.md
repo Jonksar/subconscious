@@ -38,7 +38,7 @@ flowchart TB
   B --> AW
   AT -->|"used"| F["<b>Follow-up</b><br/>the sub-mind reads what the agent did next"]
   AW -.->|"passed over: ignored"| F
-  F --> R["<b>Rule value</b> from verdicts, costs and discarded work"]
+  F --> R["<b>Rule value</b> from the experiment's clusters: G, C and U"]
   R -->|"keep or explore: learned wake share"| M
   R -.->|"all rules retire"| X(["Retired: stops waking"])
 ```
@@ -83,7 +83,7 @@ flowchart TB
 - **The research model does not change.** A real sub-mind rewires itself. Here learning is explicit state:
   the record a sub-mind reads, learned wake shares and revised instructions.
 - **A note arrives late.** Projection in the model is moment by moment. Research takes about half a minute,
-  and the main agent has often moved on. The [value report](inventor-utility.md#rule-value) treats a note
-  ignored as `late` as a missed note.
+  and the main agent has often moved on. A late note's cost stays inside its cluster's outcome, so the
+  experiment's estimate counts it like any other delivered note.
 - **Self-assessment is lenient.** A sub-mind judging its own note leans towards `used`, so a `used` verdict
   must quote the agent's action word for word, and the quote is checked against the transcript.

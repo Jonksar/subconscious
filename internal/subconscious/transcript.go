@@ -4,15 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 	"unicode/utf8"
 )
@@ -375,7 +372,7 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 	}
 }
 
-// modelSpend is one row of the value report's per-model table. A step counts
+// modelSpend is one row of the estimate report's per-model table. A step counts
 // once under every model it billed; unknown means any of its calls on that
 // model could not be priced.
 type modelSpend struct {
@@ -420,20 +417,4 @@ func modelTable(steps []mainStep) []modelSpend {
 	}
 	slices.SortFunc(rows, func(x, y modelSpend) int { return strings.Compare(x.Model, y.Model) })
 	return rows
-}
-
-func printModelTable(w io.Writer, rows []modelSpend, c stepCoverage) {
-	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintln(table, "MODEL\tSTEPS\tPRICED\tUNKNOWN\tUSD\t")
-	for _, row := range rows {
-		fmt.Fprintf(table, "%s\t%d\t%d\t%.0f%%\t%.2f\t\n", row.Model, row.Steps, row.Priced, 100*row.UnknownShare, row.USD)
-	}
-	table.Flush()
-	s := c.Skipped
-	fmt.Fprintf(w, "files: %d main, %d subagent, %d unreadable; %d unparsed lines\n", c.MainFiles, c.SubagentFiles, len(c.Unreadable), c.BadLines)
-	for _, path := range c.Unreadable {
-		fmt.Fprintf(w, "  unreadable: %s\n", path)
-	}
-	fmt.Fprintf(w, "assistant lines: %d = %d steps (%d without usage) + %d skipped: %d synthetic, %d meta, %d repeated id, %d sidechain in main file, %d no message id, %d no timestamp, %d outside window\n",
-		c.AssistantLines, c.Steps, c.NoUsage, s.total(), s.Synthetic, s.Meta, s.RepeatedID, s.Sidechain, s.NoID, s.NoTimestamp, s.OutsideWindow)
 }

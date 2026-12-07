@@ -165,18 +165,17 @@ sub-mind.
 ### Persistence
 
 A rule is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`).
-After research or follow-up completes, the detached worker measures each observed rule from the ledger
-and the agents' own transcripts over the last seven days when the last report is at least six hours old.
-`subconscious value` publishes the same seven-day policy, report and history on demand.
-`subconscious value DAYS` reads an explicit 1-to-365-day window without publishing changes
-([model](inventor-utility.md#rule-value)). The report makes one of three calls:
+A rule's value comes from the [experiment](#assignment): settlement writes each closed cluster's
+outcomes, and `subconscious estimate` fits them into the system saving N and each rule's G, C and U
+with 90% intervals. A number is labelled trusted only when every check that blocks it has passed;
+otherwise it is unknown and the report names the blocking check. The detached settle run rewrites the
+cache, `estimate.json`, after it writes an outcome, and `subconscious estimate --refresh` does so on
+demand. The dashboard's Estimate tab shows that cache and its age; it never fits a model itself.
 
-- **keep**: utility per wake is above zero even at the pessimistic end of its interval.
-- **retire**: after at least 20 wakes, utility is below zero even at the optimistic end.
-- **explore**: anything in between.
-
-Since the [experiment](#assignment) took over, these calls are informational: every rule wakes on
-every stimulus, and the report retires nothing. Retirements already in the ledger (`retired` rows,
+The old estimator, which valued rules from discarded work in the 30 minutes after a note and wrote
+`value.json` and `value-history.jsonl`, is removed with `subconscious value`. No calls are made in
+stage 1: every rule wakes on every stimulus and nothing is retired automatically. The keep, retire and
+explore calls return with the stage-2 learning policy. Retirements already in the ledger (`retired` rows,
 for example with `selected_by: value`) stay in force until a `revived` row. Retirement stops prompt,
 word and turns wakes and keeps the sub-mind's file, notes and record. Pending follow-ups can still settle.
 
@@ -186,8 +185,8 @@ experiment. When it ran, a report that could not keep a configured sub-mind with
 record, as `subconscious tune` does.
 The variant is stored in `variants/NAME-vN.json` in the state directory and competes with its parent:
 while both are active, each shared stimulus goes to one of the two by a hash of the wake.
-Trigger words configured on only one remain with that sub-mind. The value report keeps or retires
-each like any other sub-mind. If several stored variants are active, only
+Trigger words configured on only one remain with that sub-mind. The calls kept or retired each like
+any other sub-mind. If several stored variants are active, only
 the first by name participates, including after parent retirement; all remain available for inspection
 and revival. At most one sub-mind is varied per report,
 each at most once per week.
@@ -243,7 +242,8 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
 - `subconscious stats` shows run and note rates, time, tokens, wakes by stimulus, declines and verdicts
   by judge. Historical runs and verdicts still count in these totals. Its sub-mind line separately
-  counts sub-minds the value report has valued, those not yet valued, and retired sub-minds. Its binding line
+  counts sub-minds with a recorded call, those not yet valued, and retired sub-minds; in stage 1 no calls
+  are recorded, so every active sub-mind is not yet valued. Its binding line
   counts groups bound, notes merged, conflicts and failed binder attempts in the seven-day stats window.
 - `subconscious record [NAME]` shows each sub-mind's totals, including merged notes, and configured
   fixed interval. A named record also shows a breakdown by stimulus, word and ignored
@@ -283,7 +283,7 @@ price cards, evidence JSON, replay and budget settings.
 | `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for model usage and inventor reservations; set empty for no card |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
 | `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` | | Optional token executable for isolated inventor calls; see the [inventor runbook](inventor-utility.md#run-the-inventor). |
-| `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, experiment and cluster state, retirement cache, value reports, variants, notes, binding groups, run directories and tune backups |
+| `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, experiment and cluster state, retirement cache, the estimate cache, variants, notes, binding groups, run directories and tune backups |
 | `SUBCONSCIOUS_AUTO_UPDATE` | | `off` disables automatic updates |
 | `SUBCONSCIOUS_UPDATE_URL` | `https://github.com/Jonksar/subconscious/releases/latest/download` | Release asset base URL for the updater and installers |
 

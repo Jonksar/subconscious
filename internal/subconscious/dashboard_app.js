@@ -127,86 +127,6 @@
     }
     for (const row of existing.values()) row.remove();
   }
-  // The learning loop: utility per wake across value reports, then each rule's standing.
-  function renderValue() {
-    const value = data.value || {},
-      latest = value.latest,
-      basis = (p) => (p.note_value_basis || "").split(":")[0],
-      // Reports on another note-value basis measure a different G, so the trend skips them.
-      history = (value.history || []).filter(
-        (p) => p.utility_usd_per_wake != null && latest && basis(p) === basis(latest),
-      ),
-      chart = $("value-trend"),
-      rows = $("value-rows");
-    chart.replaceChildren();
-    rows.replaceChildren();
-    if (!latest) return write("value-summary", "No value report yet. It appears after the first research or follow-up completes, or run: subconscious value");
-    const g = latest.note_value_usd,
-      per1000 = (v) => signedMoney(v * 1000),
-      now = latest.utility_usd_per_wake,
-      first = history.length ? history[0].utility_usd_per_wake : null,
-      rules = latest.rules || [],
-      valued = rules.filter((r) => r.utility_usd_per_wake != null).length;
-    write(
-      "value-summary",
-      (now == null
-        ? "Utility is unknown"
-        : "Utility " + per1000(now) + " per 1,000 wakes among valued rules" +
-          (history.length > 1 ? ", " + (now >= first ? "up" : "down") + " from " + per1000(first) + " at the first of " + history.length + " " + basis(latest) + " reports" : "")) +
-        ". " + valued + " of " + rules.length + " rules valued" + (valued < rules.length ? ", incomplete coverage" : "") +
-        ((latest.unknown || []).length ? ". Unknown: " + latest.unknown.join("; ") : "") +
-        ". A note is worth " + (g.mean == null ? "unknown" : signedMoney(g.mean) + " (" + signedMoney(g.lo) + " to " + signedMoney(g.hi) + ")") +
-        ", " + (latest.note_value_basis || "").split(":")[0] + ".",
-    );
-    if (history.length > 1) {
-      const values = history.map((p) => p.utility_usd_per_wake),
-        low = Math.min(0, ...values),
-        high = Math.max(0, ...values),
-        x = (i) => 8 + (i * 704) / (history.length - 1),
-        y = (v) => 118 - ((v - low) / (high - low || 1)) * 104;
-      chart.append(
-        svgNode("line", { x1: 8, x2: 712, y1: y(0), y2: y(0), stroke: "var(--grid)" }),
-        svgNode("polyline", { points: values.map((v, i) => x(i) + "," + y(v)).join(" "), fill: "none", stroke: now >= 0 ? "var(--gain)" : "var(--loss)", "stroke-width": 2 }),
-      );
-      values.forEach((v, i) => {
-        const dot = svgNode("circle", { cx: x(i), cy: y(v), r: 3, fill: v >= 0 ? "var(--gain)" : "var(--loss)" });
-        const point = history[i];
-        dot.append(svgNode("title", {}, new Date(point.at).toLocaleString() + ": " + per1000(v) + " per 1,000 wakes among valued rules. " +
-          (point.total_rules == null ? "Rule coverage unavailable" : point.valued_rules + " of " + point.total_rules + " rules valued" +
-            (point.valued_rules < point.total_rules ? ", incomplete coverage" : "")) +
-          ((point.unknown || []).length ? ". Unknown: " + point.unknown.join("; ") : "")));
-        chart.append(dot);
-      });
-    }
-    for (const r of latest.rules || []) {
-      const row = node("tr"),
-        u = r.utility_usd_per_wake;
-      [
-        r.sub_mind + " · " + (r.stimulus || "legacy"),
-        number(r.wakes),
-        number(r.notes),
-        r.break_even_usd_per_used_note == null ? "Unpriced" : money(r.break_even_usd_per_used_note),
-        u == null ? "Unknown" : per1000(u[1]) + " (" + per1000(u[0]) + " to " + per1000(u[2]) + ")",
-        r.call,
-        percent(r.wake_share * 100),
-        percent(r.need_for_learning * 100),
-        blockedBy(r),
-      ].forEach((text) => row.append(node("td", text)));
-      rows.append(row);
-    }
-  }
-  // Why a rule has no utility: the cost terms still unknown in its report row.
-  function blockedBy(r) {
-    if (r.utility_usd_per_wake != null) return "—";
-    const missing = [
-      ["research", r.research_usd_per_wake],
-      ["attention", r.attention_usd_per_note],
-      ["judging", r.judging_usd_per_note],
-    ]
-      .filter(([, v]) => v == null)
-      .map(([name]) => name);
-    return missing.length ? missing.join(", ") + " cost" : "note value";
-  }
   function renderMinds() {
     if (!data) return;
     write("mind-scope", "Active, retired, then ledger only" + (inDollars() ? "" : " · Metered runs only"));
@@ -480,27 +400,27 @@
     write("per-used", data.used ? costPerUsed(spend) : "No used notes yet");
     $("per-used").classList.toggle("words", !data.used);
     write("per-used-detail", priced ? unpriced(spend) : data.used ? "Metered runs only ÷ notes judged used" : "");
-    // Headline: the latest value report, the same number the learning loop acts on.
-    const latest = data.value?.latest,
-      rules = latest?.rules || [],
-      valued = rules.filter((r) => r.utility_usd_per_wake != null).length,
-      now = latest?.utility_usd_per_wake;
+    // Headline: the system saving N from the cached estimate. Its sign is shown
+    // only when the estimate is trusted; otherwise it says what blocks it.
+    const report = data.estimate?.report,
+      n = report?.system.n,
+      trustedN = report?.system.status === "trusted" && n.mean != null;
     const call =
-      now == null ? { tone: "", text: latest ? "No rule valued yet" : "Not measured yet" }
-      : now > 0 ? { tone: "gain", text: "▲ Saving money" }
-      : now < 0 ? { tone: "loss", text: "▼ Costing money" }
+      !report ? { tone: "", text: "Not measured yet" }
+      : !trustedN ? { tone: "", text: "Not trusted yet" }
+      : n.mean > 0 ? { tone: "gain", text: "▲ Saving money" }
+      : n.mean < 0 ? { tone: "loss", text: "▼ Costing money" }
       : { tone: "", text: "Break-even" };
     write("net-verdict", call.text);
     tone($("net-verdict"), call.tone);
-    write("net", now != null ? signedMoney(now * 1000) : latest ? valued + " of " + rules.length + " rules valued" : "—");
+    write("net", !report ? "—" : n.mean == null ? "Unknown" : signedMoney(n.mean));
     tone($("net"), call.tone);
-    $("net").classList.toggle("words", now == null);
+    $("net").classList.toggle("words", !report || n.mean == null);
     write(
       "net-detail",
-      !latest
-        ? "Waiting for the first value report"
-        : (now == null ? "" : valued + " of " + rules.length + " rules valued · ") +
-            "Report " + new Date(latest.generated).toLocaleString(),
+      !report
+        ? "Waiting for the first estimate"
+        : (n.mean == null ? "Unknown: " + n.reason + " · " : "") + "Estimate " + new Date(report.generated).toLocaleString(),
     );
     const warnings = [];
     if (data.missing_rate_model)
@@ -519,7 +439,6 @@
     write("price-warning", warnings.join(" "));
     renderEstimate();
     renderAnalytics();
-    renderValue();
     renderMinds();
     renderSparks();
     updateOptions("mind", data.mind_options || []);

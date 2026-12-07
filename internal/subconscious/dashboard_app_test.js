@@ -211,78 +211,6 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal(feedbackSVG.children.some((el) => /target|needed|persists|probation/i.test(el.textContent)), false);
 
 
-  const value = {
-    latest: {
-      generated: "2026-12-03T10:00:00Z",
-      utility_usd_per_wake: .01, note_value_usd: { mean: .1, lo: 0, hi: .2 }, note_value_basis: "withheld",
-      unknown: ["research cost unknown"],
-      rules: [
-        { sub_mind: "valued", stimulus: "prompt", utility_usd_per_wake: [0, .01, .02] },
-        { sub_mind: "unpriced", stimulus: "prompt", utility_usd_per_wake: null },
-      ],
-    },
-    history: [
-      { at: "2026-12-01", utility_usd_per_wake: .01, note_value_basis: "withheld", valued_rules: 1, total_rules: 2, unknown: ["research cost unknown"] },
-      { at: "2026-12-02", utility_usd_per_wake: .02, note_value_basis: "withheld", valued_rules: 2, total_rules: 2 },
-      { at: "2026-12-03", utility_usd_per_wake: .03, note_value_basis: "withheld" },
-    ],
-  };
-  poll();
-  await succeed(requests.at(-1), true, 0, { value });
-  assert.match($("value-summary").textContent, /per 1,000 wakes among valued rules/);
-  assert.match($("value-summary").textContent, /1 of 2 rules valued, incomplete coverage/);
-  assert.match($("value-summary").textContent, /Unknown: research cost unknown/);
-  const valueTitles = $("value-trend").children.filter((el) => el.tag === "circle").map((el) => el.querySelector("title").textContent);
-  assert.match(valueTitles[0], /among valued rules.*1 of 2 rules valued, incomplete coverage.*Unknown: research cost unknown/);
-  assert.match(valueTitles[1], /among valued rules.*2 of 2 rules valued/);
-  assert.doesNotMatch(valueTitles[1], /incomplete|Unknown/);
-  assert.match(valueTitles[2], /among valued rules.*Rule coverage unavailable/);
-  assert.equal($("value-rows").children[1].children[4].textContent, "Unknown");
-  assert.equal($("value-rows").children[0].children[8].textContent, "—");
-  assert.equal($("value-rows").children[1].children[8].textContent, "research, attention, judging cost");
-  // The headline is the latest report's utility per 1,000 wakes, sign in words and color.
-  const tones = (id) => ["gain", "loss"].filter((name) => $(id).classList.contains(name));
-  assert.equal($("net-verdict").textContent, "▲ Saving money");
-  assert.equal($("net").textContent, "+$10.00");
-  assert.deepEqual(tones("net"), ["gain"]);
-  assert.match($("net-detail").textContent, /^1 of 2 rules valued · Report /);
-  assert.doesNotMatch($("net-detail").textContent, /Invalid Date/);
-  poll();
-  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, utility_usd_per_wake: -.005 } } });
-  assert.equal($("net-verdict").textContent, "▼ Costing money");
-  assert.equal($("net").textContent, "-$5.00");
-  assert.deepEqual(tones("net-verdict"), ["loss"]);
-  // A note-value basis change starts a new trend: older reports measured a different G.
-  poll();
-  await succeed(requests.at(-1), true, 0, {
-    value: {
-      latest: { ...value.latest, note_value_basis: "randomised: withheld minus delivered" },
-      history: [
-        { at: "2026-11-29", utility_usd_per_wake: 1000, unknown: ["missing basis history"] },
-        { at: "2026-11-30", utility_usd_per_wake: -1000, note_value_basis: "", unknown: ["empty basis history"] },
-        { at: "2026-12-01", utility_usd_per_wake: .5, note_value_basis: "observational: used notes" },
-        { at: "2026-12-02", utility_usd_per_wake: .02, note_value_basis: "randomised: earlier contrast" },
-        { at: "2026-12-03", utility_usd_per_wake: .01, note_value_basis: "randomised: withheld minus delivered" },
-      ],
-    },
-  });
-  assert.match($("value-summary").textContent, /down from \+\$20\.00 at the first of 2 randomised reports/);
-  const comparableValueDots = $("value-trend").children.filter((el) => el.tag === "circle");
-  assert.equal(comparableValueDots.length, 2);
-  const comparableValueTitles = comparableValueDots.map((el) => el.querySelector("title").textContent);
-  assert.match(comparableValueTitles[0], /\+\$20\.00 per 1,000 wakes/);
-  assert.match(comparableValueTitles[1], /\+\$10\.00 per 1,000 wakes/);
-  assert.doesNotMatch(comparableValueTitles.join("\n"), /missing basis history|empty basis history/);
-  poll();
-  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, unknown: [] } } });
-  assert.match($("value-summary").textContent, /1 of 2 rules valued, incomplete coverage/);
-  poll();
-  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, unknown: [], rules: value.latest.rules.slice(0, 1) } } });
-  assert.match($("value-summary").textContent, /1 of 1 rules valued/);
-  assert.doesNotMatch($("value-summary").textContent, /incomplete coverage|Unknown:/);
-  poll();
-  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, utility_usd_per_wake: null, rules: value.latest.rules.slice(1) } } });
-  assert.match($("value-summary").textContent, /Utility is unknown.*0 of 1 rules valued, incomplete coverage.*Unknown: research cost unknown/);
 
   // The estimate tab renders the cached report only. Unknown is "Unknown" with
   // its reason, never $0; a status chip names its class; blocked-by shows on
@@ -360,6 +288,10 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("system-status").className, "chip unknown");
   assert.match($("system-blocked").textContent, /Not trusted\. Blocked by balance \(system\): not shown/);
   assert.equal($("system-clusters").textContent, "40 · 2 · 1");
+  // The Activity headline reads the same N and shows no sign until it is trusted.
+  assert.equal($("net-verdict").textContent, "Not trusted yet");
+  assert.equal($("net").textContent, "+$2.50");
+  assert.deepEqual(["gain", "loss"].filter((name) => $("net").classList.contains(name)), []);
   const ruleRows = $("rule-rows").children;
   assert.equal(ruleRows.length, 3); // the trusted rule, then the unknown rule and its details row
   assert.equal(ruleRows[0].children[7].children[0].className, "chip trusted");
@@ -385,4 +317,13 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("tab-activity").attributes["aria-selected"], "true");
   $("tab-activity").events.keydown({ key: "ArrowRight" });
   assert.equal($("panel-estimate").hidden, false);
+  poll();
+  const trustedReport = report({});
+  trustedReport.system = { ...trustedReport.system, n: known(-0.5, "trusted"), status: "trusted" };
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "current", report: trustedReport } });
+  assert.equal($("net-verdict").textContent, "▼ Costing money");
+  assert.equal($("net").textContent, "-$0.50");
+  assert.ok($("net").classList.contains("loss"));
+  assert.equal($("system-status").className, "chip trusted");
+  assert.equal($("system-blocked").textContent, "");
 });
