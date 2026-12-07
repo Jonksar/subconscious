@@ -100,19 +100,6 @@ type session struct {
 	discards []discard
 }
 
-type transcriptLine struct {
-	Type        string    `json:"type"`
-	Timestamp   time.Time `json:"timestamp"`
-	IsMeta      bool      `json:"isMeta"`
-	IsSidechain bool      `json:"isSidechain"`
-	Message     struct {
-		ID      string          `json:"id"`
-		Model   string          `json:"model"`
-		Content json.RawMessage `json:"content"`
-		Usage   json.RawMessage `json:"usage"`
-	} `json:"message"`
-}
-
 type contentBlock struct {
 	Type      string          `json:"type"`
 	ID        string          `json:"id"`
@@ -193,8 +180,7 @@ func scanSession(r io.Reader, book priceBook) (session, error) {
 				_ = json.Unmarshal(l.Message.Content, &text)
 			}
 			switch {
-			// The host writes "<synthetic>" messages itself (limit notices, errors); no call was made.
-			case l.Type == "assistant" && l.Message.ID != "" && l.Message.Model != "<synthetic>":
+			case l.call():
 				i, seen := stepOf[l.Message.ID]
 				if !seen { // the host writes one line per content block
 					i = len(s.steps)
@@ -386,6 +372,7 @@ type valueReport struct {
 	Sessions          int                  `json:"sessions_scanned"`
 	PricedSessions    int                  `json:"sessions_fully_priced"`
 	SessionUSD        estimate             `json:"session_usd"`
+	Models            []modelSpend         `json:"models"`
 	Discards          map[string]*estimate `json:"discarded_work_usd"`
 	DiscardedShare    *float64             `json:"discarded_share_of_spend"`
 	Basis             string               `json:"note_value_basis"`
@@ -437,14 +424,6 @@ func known(calls []pricedCall, book priceBook, at time.Time, log string) apiCost
 	return total
 }
 
-func transcriptRoot() string {
-	if root := os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"); root != "" {
-		return root
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".claude", "projects")
-}
-
 func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	report := valueReport{Generated: now.UTC(), Days: days, CreditMinutes: creditWindow.Minutes(), Discards: map[string]*estimate{}}
 	book, err := readPrices()
@@ -455,24 +434,58 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	if err != nil {
 		return report, err
 	}
-	// 1. Discarded work in every recent session.
-	paths, _ := filepath.Glob(filepath.Join(transcriptRoot(), "*", "*.jsonl"))
+	// 1. Spend and discarded work in every recent session. Spend counts every
+	// main-agent step, subagents included; discards and attention follow the
+	// main thread, which is the one that reads a note.
+	start := now.Add(-time.Duration(days) * 24 * time.Hour)
+	all, err := readStepsWith(transcriptRoot(), time.Time{}, time.Time{}, book)
+	if err != nil {
+		return report, err
+	}
+	bySession, inWindow := map[string][]mainStep{}, []mainStep{}
+	for _, st := range all {
+		if st.boundary {
+			continue
+		}
+		bySession[st.transcript] = append(bySession[st.transcript], st)
+		if !st.at.IsZero() && !st.at.Before(start) && !st.at.After(now) {
+			inWindow = append(inWindow, st)
+		}
+	}
+	report.Models = modelTable(inWindow)
+	paths := make([]string, 0, len(bySession))
+	for path := range bySession {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
 	sessions, byClass := map[string]session{}, map[string][]float64{}
 	var sessionUSD []float64
 	spend, discarded := sumCosts(), sumCosts()
-	start := now.Add(-time.Duration(days) * 24 * time.Hour)
 	for _, path := range paths {
-		file, err := os.Open(path)
-		if err != nil {
+		total, fullyTimed, counted := sumCosts(), true, false
+		for _, st := range bySession[path] {
+			if st.at.IsZero() {
+				fullyTimed = false
+			} else if !st.at.Before(start) && !st.at.After(now) {
+				total, counted = sumCosts(total, st.cost), true
+			}
+		}
+		if !counted {
 			continue
 		}
-		s, err := scanSession(file, book)
-		file.Close()
-		if err != nil || len(s.steps) == 0 {
-			continue
+		report.Sessions++
+		var s session
+		if file, err := os.Open(path); err == nil {
+			s, err = scanSession(file, book)
+			file.Close()
+			if err != nil { // a session read only in part is not priced
+				s, fullyTimed = session{}, false
+			}
 		}
-		sessions[path] = s
-		window, fullyTimed := session{}, true
+		if len(s.steps) > 0 {
+			sessions[path] = s
+		}
+		window := session{}
 		positions := make([]int, len(s.steps))
 		for i, st := range s.steps {
 			positions[i] = -1
@@ -486,10 +499,6 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 			positions[i] = len(window.steps)
 			window.steps = append(window.steps, st)
 		}
-		if len(window.steps) == 0 {
-			continue
-		}
-		report.Sessions++
 		for _, d := range s.discards {
 			if end := s.steps[d.to].at; end.IsZero() || end.Before(start) || end.After(now) {
 				continue
@@ -511,7 +520,7 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 				byClass[d.Class] = append(byClass[d.Class], cost.usd)
 			}
 		}
-		if total := window.cost(0, len(window.steps), nil); fullyTimed && total.known {
+		if fullyTimed && total.known {
 			sessionUSD = append(sessionUSD, total.usd)
 			spend = sumCosts(spend, total)
 			seen := map[int]bool{}
@@ -770,7 +779,8 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	return report, nil
 }
 
-func (a app) valueCLI(args []string, out io.Writer) error {
+// valueCLI prints the JSON report to out and the per-model spend table to table.
+func (a app) valueCLI(args []string, out, table io.Writer) error {
 	var days int
 	if len(args) > 1 {
 		return fmt.Errorf("usage: subconscious value [DAYS]")
@@ -785,12 +795,14 @@ func (a app) valueCLI(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		printModelTable(table, report.Models)
 		return printJSON(out, report, "  ")
 	}
 	report, err := a.measureValue(days, time.Now()) // any other window is read-only
 	if err != nil {
 		return err
 	}
+	printModelTable(table, report.Models)
 	return printJSON(out, report, "  ")
 }
 

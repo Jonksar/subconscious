@@ -122,7 +122,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 		case "utility":
 			return reportError(stderr, a.utilityCLI(args[1:], out))
 		case "value":
-			return reportError(stderr, a.valueCLI(args[1:], out))
+			return reportError(stderr, a.valueCLI(args[1:], out, stderr))
 		case "inventor":
 			return reportError(stderr, a.inventorCLI(args[1:], out))
 		case "inventor-background":
