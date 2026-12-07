@@ -347,14 +347,16 @@ type ledgerRow struct {
 	OutputTokens *int64          `json:"output_tokens"`
 	Model        string          `json:"model"`
 
-	Segment   int    `json:"segment"`
-	Task      string `json:"task"`
-	Workspace string `json:"workspace"`
-	Repo      string `json:"repo"`
-	Branch    string `json:"branch"`
-	Base      string `json:"base"`
-	Head      string `json:"head"`
-	Cluster   string `json:"cluster"`
+	Segment   int      `json:"segment"`
+	Task      string   `json:"task"`
+	Workspace string   `json:"workspace"`
+	Repo      string   `json:"repo"`
+	Branch    string   `json:"branch"`
+	Base      string   `json:"base"`
+	Head      string   `json:"head"`
+	Cluster   string   `json:"cluster"`
+	Clusters  []string `json:"clusters"`
+	Tasks     []string `json:"tasks"`
 }
 
 func (a app) readLedger() ([]ledgerRow, error) {

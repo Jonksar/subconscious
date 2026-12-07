@@ -172,16 +172,24 @@ func taskOf(session, cwd string) task {
 }
 
 type contextState struct {
-	Segment int      `json:"segment"`
-	Tasks   []string `json:"tasks"`
+	Segment    int      `json:"segment"`
+	Tasks      []string `json:"tasks"`
+	Model      string   `json:"model,omitempty"`
+	Cluster    string   `json:"cluster"`              // empty while the segment is unmeasured or has no task step yet
+	Unmeasured string   `json:"unmeasured,omitempty"` // collision or after-window, until the next segment
 }
 
 type taskState struct {
 	Key       string  `json:"key"`
 	Kind      string  `json:"kind"`
 	FirstSeen float64 `json:"first_seen"`
+	Cluster   string  `json:"cluster"`  // the open cluster owning the task
+	Accepted  bool    `json:"accepted"` // always false until settlement checks acceptance
 }
 
+// contractPublication is a hook's ledger rows and the state files that go with
+// them. It is saved before the append; recovery rewrites the rows at Offset and
+// then the state files, so an interrupted hook neither duplicates nor loses them.
 type contractPublication struct {
 	Offset  int64            `json:"offset"`
 	Rows    []map[string]any `json:"rows"`
@@ -189,12 +197,19 @@ type contractPublication struct {
 	Context contextState     `json:"context"`
 	TaskID  string           `json:"task_id,omitempty"`
 	Task    *taskState       `json:"task,omitempty"`
+	States  []stateWrite     `json:"states,omitempty"` // further state files, such as tasks, clusters and other contexts
+}
+
+// stateWrite is one state file of a publication, its path relative to the state directory.
+type stateWrite struct {
+	Path  string          `json:"path"`
+	Value json.RawMessage `json:"value"`
 }
 
 func (a app) publishContract(publication contractPublication) error {
 	for _, row := range publication.Rows {
 		if _, ok := row["at"]; !ok {
-			row["at"] = roundSeconds(nowSeconds())
+			row["at"] = roundSeconds(a.clock())
 		}
 	}
 	info, err := os.Stat(filepath.Join(a.state, "ledger.jsonl"))
@@ -216,6 +231,14 @@ func (a app) recoverContract() error {
 	}
 	if publication.Task != nil {
 		if err := a.writeState(a.taskPath(publication.TaskID), publication.Task); err != nil {
+			return err
+		}
+	}
+	for _, write := range publication.States {
+		if !filepath.IsLocal(write.Path) {
+			return fmt.Errorf("contract publication: state path %q is outside the state directory", write.Path)
+		}
+		if err := a.writeState(filepath.Join(a.state, write.Path), write.Value); err != nil {
 			return err
 		}
 	}
@@ -262,7 +285,7 @@ func (a app) writeState(path string, value any) error {
 func (a app) observing(event hookEvent) bool { return !a.disabled() && !gateWorktree(event) }
 
 // openSegment starts segment 1 for a context seen for the first time. The caller holds the state lock.
-func (a app) openSegment(session, cause, model string) (contextState, []map[string]any, error) {
+func (a app) openSegment(session, cause, model string, at float64) (contextState, []map[string]any, error) {
 	var ctx contextState
 	err := readJSON(a.contextPath(session), &ctx)
 	if err == nil && ctx.Segment > 0 {
@@ -271,14 +294,18 @@ func (a app) openSegment(session, cause, model string) (contextState, []map[stri
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return ctx, nil, err
 	}
-	return a.nextSegment(contextState{}, session, cause, model)
+	return a.nextSegment(contextState{}, session, cause, model, "", at)
 }
 
-func (a app) nextSegment(ctx contextState, session, cause, model string) (contextState, []map[string]any, error) {
-	ctx = contextState{Segment: ctx.Segment + 1}
-	row := map[string]any{"event": "segment_started", "session": session, "segment": ctx.Segment, "cause": cause}
+// nextSegment opens the segment after ctx's, continuing in cluster when it is not empty.
+func (a app) nextSegment(ctx contextState, session, cause, model, cluster string, at float64) (contextState, []map[string]any, error) {
+	ctx = contextState{Segment: ctx.Segment + 1, Model: model, Cluster: cluster}
+	row := map[string]any{"event": "segment_started", "session": session, "segment": ctx.Segment, "cause": cause, "at": at}
 	if model != "" {
 		row["model"] = model
+	}
+	if cluster != "" {
+		row["cluster"] = cluster
 	}
 	return ctx, []map[string]any{row}, nil
 }
@@ -305,8 +332,12 @@ func (a app) recordSegment(event hookEvent) error {
 	if err := readJSON(a.contextPath(session), &ctx); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	ctx, rows, _ := a.nextSegment(ctx, session, cause, rawString(event.Model))
-	return a.publishContract(contractPublication{Rows: rows, Session: session, Context: ctx})
+	now := roundSeconds(a.clock())
+	store := a.clusterFiles()
+	keep, rows := clusterSegment(store, session, now)
+	ctx, segment, _ := a.nextSegment(store.context(session), session, cause, rawString(event.Model), keep, now)
+	store.putContext(session, ctx)
+	return store.publish(append(rows, segment...), session)
 }
 
 // recordSighting resolves the event's task and writes the first sightings.
@@ -320,36 +351,38 @@ func (a app) recordSighting(event hookEvent) error {
 		return err
 	}
 	session, cwd := safeSession(event.Session), *event.Cwd
-	ctx, rows, err := a.openSegment(session, "first-seen", "")
+	now := roundSeconds(a.clock())
+	ctx, rows, err := a.openSegment(session, "first-seen", "", now)
 	if err != nil {
 		return err
 	}
 	t := taskOf(session, cwd)
 	id := t.id()
-	if slices.Contains(ctx.Tasks, id) {
-		return nil
+	first := !slices.Contains(ctx.Tasks, id)
+	store := a.clusterFiles()
+	if len(rows) > 0 {
+		store.putContext(session, ctx)
+	} else {
+		store.contexts[session] = ctx
 	}
-	var known taskState
-	newTask := false
-	if err := readJSON(a.taskPath(id), &known); errors.Is(err, os.ErrNotExist) {
-		newTask = true
-	} else if err != nil {
-		return err
+	if first {
+		var known taskState
+		if err := readJSON(a.taskPath(id), &known); errors.Is(err, os.ErrNotExist) {
+			rows = append(rows, map[string]any{"event": "task_started", "task": id, "kind": t.Kind, "workspace": t.Workspace,
+				"repo": t.Repo, "branch": t.Branch, "base": t.Base, "head": t.Head, "session": session, "at": now})
+			store.addTask(id, taskState{Key: t.Key, Kind: t.Kind, FirstSeen: now})
+		} else if err != nil {
+			return err
+		}
 	}
-	now := roundSeconds(nowSeconds())
-	if newTask {
-		rows = append(rows, map[string]any{"event": "task_started", "task": id, "kind": t.Kind, "workspace": t.Workspace,
-			"repo": t.Repo, "branch": t.Branch, "base": t.Base, "head": t.Head, "session": session, "at": now})
+	rows = append(rows, clusterSighting(store, a.clusterSettings(), sighting{Session: session, Segment: ctx.Segment,
+		Task: id, Kind: t.Kind, Workspace: t.Workspace, First: first, At: now})...)
+	if first {
+		ctx = store.context(session)
+		ctx.Tasks = append(ctx.Tasks, id)
+		store.putContext(session, ctx)
 	}
-	rows = append(rows, map[string]any{"event": "task_seen", "task": id, "session": session, "segment": ctx.Segment, "at": now})
-	publication := contractPublication{Rows: rows, Session: session}
-	if newTask {
-		publication.TaskID = id
-		publication.Task = &taskState{Key: t.Key, Kind: t.Kind, FirstSeen: now}
-	}
-	ctx.Tasks = append(ctx.Tasks, id)
-	publication.Context = ctx
-	return a.publishContract(publication)
+	return store.publish(rows, session)
 }
 
 func (a app) recordSubagentSighting(event hookEvent) error {
@@ -375,7 +408,10 @@ func rawString(data json.RawMessage) string {
 // experimentCLI prints segments and tasks from the ledger.
 func (a app) experimentCLI(args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] != "show" || len(args) > 2 {
-		return fmt.Errorf("usage: subconscious experiment show [SESSION]")
+		return fmt.Errorf("usage: subconscious experiment show [SESSION|--audit]")
+	}
+	if len(args) == 2 && args[1] == "--audit" {
+		return a.experimentAudit(out)
 	}
 	rows, err := a.readLedger()
 	if err != nil {
