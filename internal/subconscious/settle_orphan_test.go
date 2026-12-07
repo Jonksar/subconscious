@@ -425,6 +425,81 @@ func TestSettleLearningOffQueuedJudgingSettlesUnknownAndLiveAttemptWaits(t *test
 	}
 }
 
+func TestSettleLearningOffJudgingUsesPendingWorkEvidence(t *testing.T) {
+	for _, mode := range []string{"environment", "withhold", "experiment"} {
+		for _, state := range []string{"none", "finished", "saved", "saved-reviewed", "queue-unreadable", "saved-unreadable", "other-job-queued", "unfinished"} {
+			t.Run(mode+"-"+state, func(t *testing.T) {
+				t.Setenv("SUBCONSCIOUS_LEARNING", "")
+				t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+				f, _ := ruleFixtureWith(t, false)
+				f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 180},
+					map[string]any{"event": "learning_switched", "on": false, "at": settleT + 300})
+				switch mode {
+				case "environment":
+					t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+				case "withhold":
+					t.Setenv("SUBCONSCIOUS_WITHHOLD", "0")
+				case "experiment":
+					if err := f.a.writeState(filepath.Join(f.a.state, experimentFile), experiment{Period: 1, Learning: false}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				work := followupWork{followup{Job: "j1", Agent: "research", Delivered: settleT + 180}, "s1"}
+				switch state {
+				case "saved", "saved-reviewed":
+					if err := f.a.writeState(filepath.Join(f.a.state, "runs", "j1", "followup.json"), work); err != nil {
+						t.Fatal(err)
+					}
+				case "saved-unreadable":
+					if err := os.MkdirAll(filepath.Join(f.a.state, "runs", "j1", "followup.json"), 0700); err != nil {
+						t.Fatal(err)
+					}
+				case "queue-unreadable":
+					contractFile(t, filepath.Join(f.a.state, "followups", "s1.json"), "{")
+				case "other-job-queued":
+					if err := f.a.writeFollowups("s1", []followup{{Job: "j2", Agent: "research", Delivered: settleT + 180}}); err != nil {
+						t.Fatal(err)
+					}
+				case "unfinished":
+					f.rows(map[string]any{"event": "utility_attempt_started", "phase": "judge", "job": "j1", "attempt_id": "interrupted", "at": settleT + 250})
+				}
+				learning := 0.0
+				if state == "finished" || state == "saved-reviewed" {
+					f.rows(attempt("judge", "j1", "finished", settleT+250, .02)...)
+					learning = .02
+				}
+				if state == "saved-reviewed" {
+					if err := f.a.writeFollowups("s1", []followup{work.followup}); err != nil {
+						t.Fatal(err)
+					}
+					f.rows(map[string]any{"event": "reviewed", "job": "j1", "agent": "research", "verdict": "used", "at": settleT + 280})
+				}
+				got := outcomesBy(settlementCLI(t, f, false))
+				unknown := state == "saved" || state == "queue-unreadable" || state == "saved-unreadable" || state == "unfinished"
+				for _, check := range []struct{ row, field string }{{"system_cost ", "spend_usd"}, {"rule_cost research", "learning_usd"}} {
+					row := got[check.row]
+					if row == nil || row["status"] != statusCensored {
+						t.Fatalf("judging outcome did not settle: %v", row)
+					}
+					if unknown {
+						if row[check.field] != nil {
+							t.Errorf("unresolved judging was priced: %v", row)
+						}
+					} else if check.field == "spend_usd" {
+						settleNear(t, "system spend", row[check.field], .37+learning)
+					} else {
+						settleNear(t, "judging spend", row[check.field], learning)
+					}
+				}
+				settleNear(t, "research operating", got["rule_cost research"]["operating_usd"], .22)
+				settleNear(t, "withheld learning", got["rule_cost other"]["learning_usd"], .08)
+				settleNear(t, "third operating", got["rule_cost third"]["operating_usd"], .07)
+				settleNear(t, "third learning", got["rule_cost third"]["learning_usd"], 0)
+			})
+		}
+	}
+}
+
 func TestSettleResumedLearningWaitsAndIncludesFinishedJudging(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "0")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")

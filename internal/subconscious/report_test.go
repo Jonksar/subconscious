@@ -877,7 +877,7 @@ func TestEstimateCacheTracksUtilityPerWakeInputs(t *testing.T) {
 			f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT},
 				segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
 				map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
-				map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": c, "agent": "mind", "stimulus": "prompt", "status": statusComplete, "usd": 1},
+				map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": c, "agent": "mind", "stimulus": "prompt", "window": []float64{settleT, settleT + 2*day}, "status": statusComplete, "usd": 1},
 				map[string]any{"event": "started", "job": "first", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": settleT + 100})
 			fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"U/mind/prompt": {12, 12, 12}}}}
 			checks := []checkResult{{Name: "audit", Status: checkPass, Blocks: []string{allDecisions}}}

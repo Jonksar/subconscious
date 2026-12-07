@@ -104,7 +104,8 @@ type dashboardCacheEntry struct {
 func (a app) dashboardHandler(host, port string) http.Handler {
 	var mu sync.Mutex
 	cache := map[dashboardFilter]dashboardCacheEntry{}
-	var snapshot string
+	var snapshot, estimateSources string
+	var estimate cachedEstimate
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -138,9 +139,14 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 			entry, err := func() (dashboardCacheEntry, error) {
 				mu.Lock()
 				defer mu.Unlock()
+				sources := a.dashboardEstimateSources()
+				if sources != estimateSources || estimate.Cache == "" || estimate.Cache == "current" && estimate.Report != nil && estimate.Report.expired(dashboardTime(a.clock())) {
+					estimate = a.cachedEstimate()
+					estimateSources = sources
+				}
 				for range 3 {
 					now := time.Now()
-					current, err := a.dashboardSnapshot(now)
+					current, err := a.dashboardSnapshot(now, estimate)
 					if err != nil {
 						return dashboardCacheEntry{}, err
 					}
@@ -151,7 +157,7 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 					if entry, ok := cache[filter]; ok {
 						return entry, nil
 					}
-					data, err := a.dashboardData(filter, now)
+					data, err := a.dashboardData(filter, now, estimate)
 					if err != nil {
 						return dashboardCacheEntry{}, err
 					}
@@ -159,7 +165,7 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 					if err != nil {
 						return dashboardCacheEntry{}, err
 					}
-					after, err := a.dashboardSnapshot(time.Now())
+					after, err := a.dashboardSnapshot(time.Now(), estimate)
 					if err != nil {
 						return dashboardCacheEntry{}, err
 					}
@@ -170,7 +176,9 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 					if len(cache) >= 64 {
 						clear(cache)
 					}
-					cache[filter] = entry
+					if a.dashboardEstimateSources() == sources {
+						cache[filter] = entry
+					}
 					return entry, nil
 				}
 				return dashboardCacheEntry{}, fmt.Errorf("dashboard state changed during read")
@@ -248,7 +256,52 @@ func dashboardDimension(value string) bool {
 		!strings.Contains(value, "/") && !strings.ContainsFunc(value, unicode.IsControl)
 }
 
-func (a app) dashboardSnapshot(now time.Time) (string, error) {
+func (a app) dashboardEstimateSources() string {
+	var key strings.Builder
+	stat := func(path string) {
+		info, err := os.Stat(path)
+		if err != nil {
+			fmt.Fprintf(&key, "%q %v\n", path, err)
+			return
+		}
+		fmt.Fprintf(&key, "%q %d %d %v\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
+	}
+	for _, path := range []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(), filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)} {
+		stat(path)
+	}
+	card, _, err := priceCardPath()
+	fmt.Fprintf(&key, "price %q %v\n", card, err)
+	if filepath.IsAbs(card) {
+		stat(card)
+	}
+	root := transcriptRoot()
+	stat(root)
+	var coverage stepCoverage
+	mains, subagents := discoverTranscripts(root, &coverage)
+	for _, path := range mains {
+		stat(path)
+	}
+	for _, main := range sortedKeys(subagents) {
+		for _, path := range subagents[main] {
+			stat(path)
+		}
+	}
+	fmt.Fprintf(&key, "transcripts unreadable %q\n", coverage.Unreadable)
+	runs := filepath.Join(a.state, "runs")
+	entries, err := os.ReadDir(runs)
+	fmt.Fprintf(&key, "runs %q %v\n", runs, err)
+	for _, entry := range entries {
+		if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		for _, name := range []string{"job.json", "codex.log", filepath.Join("binding", "codex.log")} {
+			stat(filepath.Join(runs, entry.Name(), name))
+		}
+	}
+	return key.String()
+}
+
+func (a app) dashboardSnapshot(now time.Time, estimate cachedEstimate) (string, error) {
 	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "value.json"), a.estimatePath(),
 		filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)} // value.json: the calls the statuses read
 	agents, err := agentsPath()
@@ -264,7 +317,6 @@ func (a app) dashboardSnapshot(now time.Time) (string, error) {
 	}
 	var key strings.Builder
 	fmt.Fprintf(&key, "%s\nprice %q\n", now.Local().Format(time.DateOnly), priceCard)
-	estimate := a.cachedEstimate()
 	fmt.Fprintf(&key, "estimate %q %q\n", estimate.Cache, estimate.Reason)
 	for _, path := range paths {
 		info, err := os.Stat(path)

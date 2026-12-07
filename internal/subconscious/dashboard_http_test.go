@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -173,7 +174,7 @@ func TestDashboardSnapshotTracksAllInputsAndCalendarDay(t *testing.T) {
 	price := filepath.Join(t.TempDir(), "prices.json")
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", price)
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
-	before, err := a.dashboardSnapshot(now)
+	before, err := a.dashboardSnapshot(now, a.cachedEstimate())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +182,7 @@ func TestDashboardSnapshotTracksAllInputsAndCalendarDay(t *testing.T) {
 		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		after, err := a.dashboardSnapshot(now)
+		after, err := a.dashboardSnapshot(now, a.cachedEstimate())
 		if err != nil || after == before {
 			t.Fatalf("%s did not invalidate snapshot: %v", path, err)
 		}
@@ -190,17 +191,17 @@ func TestDashboardSnapshotTracksAllInputsAndCalendarDay(t *testing.T) {
 		if err := os.Chtimes(path, modified, modified); err != nil {
 			t.Fatal(err)
 		}
-		after, err = a.dashboardSnapshot(now)
+		after, err = a.dashboardSnapshot(now, a.cachedEstimate())
 		if err != nil || after == before {
 			t.Fatalf("%s mtime did not invalidate snapshot: %v", path, err)
 		}
 		before = after
 	}
-	sameDay, err := a.dashboardSnapshot(now.Add(time.Hour))
+	sameDay, err := a.dashboardSnapshot(now.Add(time.Hour), a.cachedEstimate())
 	if err != nil || sameDay != before {
 		t.Fatalf("same day changed snapshot: %v", err)
 	}
-	nextDay, err := a.dashboardSnapshot(now.AddDate(0, 0, 1))
+	nextDay, err := a.dashboardSnapshot(now.AddDate(0, 0, 1), a.cachedEstimate())
 	if err != nil || nextDay == before {
 		t.Fatalf("next day did not invalidate snapshot: %v", err)
 	}
@@ -496,7 +497,7 @@ func TestDashboardServesTheEstimateFromItsCache(t *testing.T) {
 }
 
 func TestDashboardInvalidatesEstimateBodyForExternalInputsAndExpiry(t *testing.T) {
-	for _, name := range []string{"experiment override", "main transcript", "subagent transcript", "expired window"} {
+	for _, name := range []string{"experiment", "experiment override", "eligibility", "window spend", "price card", "transcript root", "main transcript", "subagent transcript", "expired window"} {
 		t.Run(name, func(t *testing.T) {
 			testAgentsDir(t)
 			a := reportState(t, nil, 1.7e9)
@@ -521,6 +522,24 @@ func TestDashboardInvalidatesEstimateBodyForExternalInputsAndExpiry(t *testing.T
 				t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
 			}
 			switch name {
+			case "experiment":
+				if err := writeJSON(filepath.Join(a.state, experimentFile), experiment{Period: 2}); err != nil {
+					t.Fatal(err)
+				}
+			case "eligibility":
+				checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{"event": "rule_eligible", "agent": "alpha", "stimulus": "prompt", "at": now - 10})
+			case "window spend":
+				checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{"event": "inventor_call_finished", "at": now - 10, "priced_calls": bill(.25)})
+			case "price card":
+				path := filepath.Join(t.TempDir(), "prices.json")
+				if err := writeJSON(path, valueBook); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("SUBCONSCIOUS_PRICE_CARD", path)
+			case "transcript root":
+				path := filepath.Join(t.TempDir(), "not-a-directory")
+				contractFile(t, path, "unreadable as a directory")
+				t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", path)
 			case "experiment override":
 				if err := writeJSON(filepath.Join(a.state, experimentOverride), map[string]any{"settings": map[string]float64{"holdout_p": .25}}); err != nil {
 					t.Fatal(err)
@@ -557,7 +576,7 @@ func TestDashboardInvalidatesEstimateBodyForPersistedWakeCount(t *testing.T) {
 	f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT},
 		segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
 		map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
-		map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": c, "agent": "mind", "stimulus": "prompt", "status": statusComplete, "usd": 1},
+		map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": c, "agent": "mind", "stimulus": "prompt", "window": []float64{settleT, settleT + 2*day}, "status": statusComplete, "usd": 1},
 		map[string]any{"event": "started", "job": "first", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": settleT + 100})
 	rep, err := f.a.buildEstimate(quickReportOptions())
 	if err != nil {
@@ -630,7 +649,174 @@ func TestDashboardServesEstimateDuringOutsideWindowTranscriptAppends(t *testing.
 		contractFile(t, added, stepLine(added, "m", time.Unix(1_700_000_060, 0), nil)+"\n")
 	}
 	second := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", first.Header().Get("ETag"))
-	if second.Code != http.StatusNotModified || appends < 3 {
+	if second.Code != http.StatusNotModified {
 		t.Fatalf("active transcript cache = %d, appends %d", second.Code, appends)
+	}
+}
+
+func TestDashboardReadsEstimateTranscriptsOnceAndReusesUnchangedPolls(t *testing.T) {
+	mkfifo, err := exec.LookPath("mkfifo")
+	if err != nil {
+		t.Skip("mkfifo unavailable")
+	}
+	testAgentsDir(t)
+	a := reportState(t, nil, 1.7e9)
+	line := stepLine("main", "m", time.Unix(1_699_999_999, 0), nil) + "\n"
+	root := stepsRoot(t, []string{strings.TrimSpace(line)}, nil)
+	if _, err := a.refreshEstimate(quickReportOptions()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "p", "s1.jsonl")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(mkfifo, "-m", "600", path).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo: %v: %s", err, out)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if file, err := os.OpenFile(path, os.O_RDWR, 0); err == nil {
+			_ = file.Close()
+		}
+	})
+	written := make(chan error, 1)
+	go func() {
+		file, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err == nil {
+			_, err = file.WriteString(line)
+			if err == nil {
+				err = os.Chtimes(path, info.ModTime(), info.ModTime())
+			}
+			_ = file.Close()
+		}
+		written <- err
+	}()
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	request := func(target, etag string) *httptest.ResponseRecorder {
+		t.Helper()
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- dashboardHTTPRequest(handler, "GET", target, "localhost:7843", etag) }()
+		select {
+		case response := <-done:
+			return response
+		case <-time.After(2 * time.Second):
+			t.Fatalf("dashboard request %s (conditional %t) reopened the transcript after its single supplied read", target, etag != "")
+			return nil
+		}
+	}
+	first := request("/data.json", "")
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) || after.Mode() != info.Mode() {
+		t.Fatalf("FIFO fixture changed source metadata: before %v, after %v, error %v", info, after, err)
+	}
+	var body dashboardPayload
+	if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
+		t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
+	}
+	if second := request("/data.json", first.Header().Get("ETag")); second.Code != http.StatusNotModified {
+		t.Fatalf("unchanged poll = %d: %s", second.Code, second.Body)
+	}
+	other := request("/data.json?days=7", "")
+	if other.Code != http.StatusOK || json.Unmarshal(other.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
+		t.Fatalf("new filter reread estimate inputs: %d %s", other.Code, other.Body)
+	}
+}
+
+func TestDashboardRuleWakesUsePersistedCostWindow(t *testing.T) {
+	for _, status := range []string{statusComplete, statusCensored} {
+		t.Run(status, func(t *testing.T) {
+			testAgentsDir(t)
+			f := newSettleFixture(t)
+			f.clock = settleT + day
+			c := clusterID("s1", 1, settleT)
+			from, to := settleT+100, settleT+200
+			f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+				map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+				map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": c, "agent": "mind", "stimulus": "prompt", "status": status, "window": []float64{from, to}, "usd": 1},
+				map[string]any{"event": "outcome_settled", "kind": "rule_acceptance", "cluster": c, "agent": "acceptance-only", "stimulus": "prompt", "accepted": 1, "task_count": 1})
+			for id, at := range map[string]float64{"before": from - 1, "start": from, "last": to - 1, "end": to, "failed": from + 1} {
+				f.rows(map[string]any{"event": "started", "job": id, "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": at})
+			}
+			f.rows(map[string]any{"event": "finished", "job": "failed", "cause": "launch_failed", "woke": false, "at": from + 1},
+				map[string]any{"event": "started", "job": "accepted", "cluster": c, "session": "s1", "agent": "acceptance-only", "stimulus": "prompt", "at": from + 1})
+			if _, err := f.a.refreshEstimate(quickReportOptions()); err != nil {
+				t.Fatal(err)
+			}
+			handler := f.a.dashboardHandler("127.0.0.1", "7843")
+			response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+			var body dashboardPayload
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Report == nil {
+				t.Fatalf("estimate response = %d: %s", response.Code, response.Body)
+			}
+			wakes := map[string]int{}
+			for _, rule := range body.Estimate.Report.Rules {
+				wakes[rule.Rule] = rule.Wakes
+			}
+			if wakes["mind/prompt"] != 2 || wakes["acceptance-only/prompt"] != 0 {
+				t.Fatalf("persisted [%v,%v) wakes = %v", from, to, wakes)
+			}
+			f.rows(map[string]any{"event": "started", "job": "later", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": f.clock + 10})
+			after := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+			if after.Code != http.StatusOK || json.Unmarshal(after.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
+				t.Fatalf("outside-cost-window wake invalidated report: %d %s", after.Code, after.Body)
+			}
+			f.rows(map[string]any{"event": "started", "job": "in-window", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": from + 2})
+			after = dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+			if after.Code != http.StatusOK || json.Unmarshal(after.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" {
+				t.Fatalf("in-cost-window wake retained report trust: %d %s", after.Code, after.Body)
+			}
+		})
+	}
+}
+
+func TestDashboardEstimateTracksResearchAndBindingPriceEvidence(t *testing.T) {
+	for _, phase := range []string{"research", "binding"} {
+		t.Run(phase, func(t *testing.T) {
+			testAgentsDir(t)
+			a := reportState(t, nil, settleT+day)
+			book := priceBook{Schema: 1, Rates: []priceRate{valueBook.Rates[0]}}
+			book.Rates[0].AcceptRequested = true
+			card := filepath.Join(t.TempDir(), "prices.json")
+			if err := writeJSON(card, book); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+			ledger := filepath.Join(a.state, "ledger.jsonl")
+			checkinRows(t, ledger, map[string]any{"event": "started", "job": "job", "agent": "alpha", "stimulus": "prompt", "at": settleT})
+			row := map[string]any{"event": "finished", "job": "job", "at": settleT + 10,
+				"priced_calls": []pricedCall{{Requested: "m", Usage: &tokenUsage{Input: 1_000_000}}}}
+			log := filepath.Join(a.state, "runs", "job", "codex.log")
+			if phase == "binding" {
+				checkinRows(t, ledger, map[string]any{"event": "utility_attempt_started", "job": "job", "phase": phase, "attempt_id": "attempt", "at": settleT + 1})
+				row["event"], row["phase"], row["attempt_id"] = "utility_attempt_finished", phase, "attempt"
+				log = filepath.Join(a.state, "runs", "job", "binding", "codex.log")
+			}
+			checkinRows(t, ledger, row)
+			if _, err := a.refreshEstimate(quickReportOptions()); err != nil {
+				t.Fatal(err)
+			}
+			handler := a.dashboardHandler("127.0.0.1", "7843")
+			read := func(want string) {
+				t.Helper()
+				response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+				var body dashboardPayload
+				if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Cache != want {
+					t.Fatalf("%s evidence estimate, want %s: %d %s", phase, want, response.Code, response.Body)
+				}
+			}
+			read("current")
+			contractFile(t, log, "{\"model\":\"other\"}\n")
+			read("stale")
+			if err := os.Remove(log); err != nil {
+				t.Fatal(err)
+			}
+			read("current")
+		})
 	}
 }

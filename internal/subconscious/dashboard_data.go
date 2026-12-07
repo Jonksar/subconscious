@@ -139,7 +139,7 @@ func (a app) dashboardLedger() ([]ledgerRow, int, error) {
 	return a.ledgerRows(false)
 }
 
-func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayload, error) {
+func (a app) dashboardData(filter dashboardFilter, now time.Time, estimate cachedEstimate) (dashboardPayload, error) {
 	basis, days := filter.Basis, filter.Days
 	rows, unreadable, err := a.dashboardLedger()
 	if err != nil {
@@ -368,7 +368,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	data.Utility = dashboardEvidence(rows, filter, dayIndex, jobIndex)
 	analytics.finish(&data)
 
-	data.Estimate = a.cachedEstimate()
+	data.Estimate = estimate
 	return data, nil
 }
 

@@ -257,7 +257,12 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("estimate-empty").hidden, false);
   assert.match($("estimate-empty").textContent, /no settled clusters yet\. 2 clusters started, 0 closed\. The first clusters can close from/);
   assert.equal($("system-n").textContent, "Unknown");
-  assert.equal($("system-detail").textContent, "Unknown: no model fit");
+  assert.equal($("system-detail").textContent, "Per cluster, 90% interval · h 0.1");
+  assert.equal($("system-spend-detail").textContent, "Per cluster, holdouts at zero");
+  assert.match($("net-detail").textContent, /^Estimate /);
+  const renderedText = (element) => [element.textContent, ...element.children.map(renderedText)].join(" ");
+  for (const [quantity, caption] of [["system-n", "system-detail"], ["system-spend", "system-spend-detail"], ["net", "net-detail"]])
+    assert.equal((renderedText($(quantity)) + " " + renderedText($(caption))).split("no model fit").length - 1, 1);
   assert.equal($("rule-rows").children[0].children[0].textContent, "No rule has become eligible yet");
   assert.deepEqual(texts($("step-buckets").children.at(-1)), ["total", "4", "1", "$3.00"]);
   assert.equal($("step-buckets").children.at(-1).className, "total");

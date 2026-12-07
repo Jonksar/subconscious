@@ -253,7 +253,7 @@
     $("system-status").className = chip(system?.status || "unknown").className;
     showQuantity("system-n", n);
     showQuantity("system-gross", system?.gross);
-    write("system-detail", n.mean == null ? "Unknown: " + n.reason : "Per cluster, 90% interval · h " + system.h);
+    write("system-detail", "Per cluster, 90% interval" + (system ? " · h " + system.h : ""));
     write(
       "system-blocked",
       system && system.status !== "trusted" && system.blocked_by.length ? "Not trusted. Blocked by " + system.blocked_by.join("; ") : "",
@@ -261,7 +261,7 @@
     showQuantity("system-holdout", system?.holdout_mean);
     showQuantity("system-non-holdout", system?.non_holdout_mean);
     showQuantity("system-spend", system?.mean_spend);
-    write("system-spend-detail", system?.mean_spend.mean == null && system ? "Unknown: " + system.mean_spend.reason : "Per cluster, holdouts at zero");
+    write("system-spend-detail", "Per cluster, holdouts at zero");
     const c = system?.clusters || {};
     write("system-clusters", system ? number(c.complete) + " · " + number(c.censored) + " · " + number(c.missing) : "None");
     write(
@@ -437,7 +437,7 @@
       "net-detail",
       !report
         ? "Waiting for the first estimate"
-        : (n.mean == null ? "Unknown: " + n.reason + " · " : "") + "Estimate " + new Date(report.generated).toLocaleString(),
+        : "Estimate " + new Date(report.generated).toLocaleString(),
     );
     const warnings = [];
     if (data.missing_rate_model)

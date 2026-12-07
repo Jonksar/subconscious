@@ -488,7 +488,7 @@ func TestDashboardAnalyticsFromLedger(t *testing.T) {
 			checkinRows(t, ledger, map[string]any{"at": finished + 300, "event": "expired", "job": job, "agent": name})
 		}
 	}
-	data, err := a.dashboardData(dashboardFilter{Basis: "api", Days: 7}, now)
+	data, err := a.dashboardData(dashboardFilter{Basis: "api", Days: 7}, now, a.cachedEstimate())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +551,7 @@ func TestDashboardAnalyticsFromLedger(t *testing.T) {
 	for _, filter := range []dashboardFilter{
 		{Basis: "api", Days: 7, Mind: "beta"}, {Basis: "api", Days: 7, Project: "two"},
 	} {
-		slice, err := a.dashboardData(filter, now)
+		slice, err := a.dashboardData(filter, now, a.cachedEstimate())
 		if err != nil || len(slice.Minds) != 1 || slice.Minds[0].Name != "beta" || slice.Funnel[0].Count != 4 ||
 			len(slice.Takeaways) != 0 || len(slice.MindOptions) != 2 || len(slice.ProjectOptions) != 2 {
 			t.Fatalf("selection = %+v, %v", slice, err)

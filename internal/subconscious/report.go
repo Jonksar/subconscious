@@ -345,21 +345,22 @@ func reportSystemOf(outcomes []clusterOutcome, fit *modelFit, checks []checkResu
 	return s
 }
 
-func reportWakeCounts(outcomes []clusterOutcome, x *settleIndex) map[string]int {
-	settled := map[string]map[string]bool{}
-	for _, o := range outcomes {
-		if o.system() {
+func reportWakeCounts(rows []settleRow, x *settleIndex) map[string]int {
+	windows := map[string]map[string][2]float64{}
+	for _, row := range rows {
+		if row.Event != "outcome_settled" || row.Kind != "rule_cost" || len(row.extra.Window) != 2 || row.extra.Window[1] <= row.extra.Window[0] {
 			continue
 		}
-		rule := o.Agent + "\x00" + o.Stimulus
-		if settled[rule] == nil {
-			settled[rule] = map[string]bool{}
+		rule := row.Agent + "\x00" + row.Stimulus
+		if windows[rule] == nil {
+			windows[rule] = map[string][2]float64{}
 		}
-		settled[rule][o.Cluster] = true
+		windows[rule][row.Cluster] = [2]float64{row.extra.Window[0], row.extra.Window[1]}
 	}
 	counts := map[string]int{}
 	for _, j := range x.jobs {
-		if !j.launchFailed && settled[j.rule][j.cluster] {
+		window, settled := windows[j.rule][j.cluster]
+		if !j.launchFailed && settled && j.at >= window[0] && j.at < window[1] {
 			counts[j.rule]++
 		}
 	}
@@ -414,7 +415,7 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 	if why == "" {
 		why = reasonNoFit
 	}
-	wakes := reportWakeCounts(outcomes, x)
+	wakes := reportWakeCounts(rows, x)
 	out := []reportRule{}
 	for _, name := range sortedKeys(byRule) {
 		r := byRule[name]
@@ -616,7 +617,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 			_ = enc.Encode(json.RawMessage(row.raw))
 		}
 	}
-	_ = enc.Encode(reportWakeCounts(settledOutcomes(rows), x))
+	_ = enc.Encode(reportWakeCounts(rows, x))
 	_ = enc.Encode(recon)
 	_ = enc.Encode(modelTable(x.in.steps))
 	used, missing := priceRowsInUse(x.in.steps, x.in.book)

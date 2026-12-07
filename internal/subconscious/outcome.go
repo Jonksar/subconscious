@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -342,7 +344,8 @@ func (x *settleIndex) readJobs() {
 			x.bindings = append(x.bindings, settleBinding{waker: at.job, cost: at.cost, line: at.line})
 		}
 	}
-	if !(app{state: x.in.state}).learningEnabled() {
+	a := app{state: x.in.state}
+	if !a.learningEnabled() {
 		for _, row := range x.in.rows {
 			if j := x.jobs[row.Job]; j != nil {
 				switch row.Event {
@@ -353,6 +356,24 @@ func (x *settleIndex) readJobs() {
 					j.pausedJudge = false
 					j.lines = append(j.lines, row.line)
 				}
+			}
+		}
+		queues := map[string][]followup{}
+		queueErrors := map[string]error{}
+		for _, j := range x.jobs {
+			if !j.pausedJudge || j.id != safeSession(j.id) || j.session == "" || j.session != safeSession(j.session) {
+				continue
+			}
+			queue, seen := queues[j.session]
+			if !seen {
+				var err error
+				queue, err = a.readFollowups(j.session)
+				queues[j.session], queueErrors[j.session] = queue, err
+			}
+			j.pausedJudge = queueErrors[j.session] != nil || slices.ContainsFunc(queue, func(f followup) bool { return f.Job == j.id })
+			if !j.pausedJudge {
+				_, err := os.Stat(filepath.Join(x.in.state, "runs", j.id, "followup.json"))
+				j.pausedJudge = !errors.Is(err, os.ErrNotExist)
 			}
 		}
 	}

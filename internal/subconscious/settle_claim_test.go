@@ -103,13 +103,7 @@ func TestSettleClaimStatesMatchRecovery(t *testing.T) {
 			if row == nil {
 				t.Fatal("terminal or unrecoverable claim held settlement")
 			}
-			if tc.terminal == "delivered" {
-				if row["spend_usd"] != nil {
-					t.Fatalf("unresolved paused judging was priced: %v", row)
-				}
-			} else {
-				settleNear(t, "settled spend", row["spend_usd"], .37)
-			}
+			settleNear(t, "settled spend", row["spend_usd"], .37)
 			if tc.invalidPID || tc.overflowPID {
 				return
 			}
