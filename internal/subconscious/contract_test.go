@@ -2,7 +2,11 @@ package subconscious
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -160,6 +164,180 @@ func TestHookSessionCompactOpensSecondSegment(t *testing.T) {
 	}
 	if len(h.calls) != 0 {
 		t.Fatalf("spawned %d workers", len(h.calls))
+	}
+}
+
+func contractExecutable(t *testing.T) string {
+	t.Helper()
+	executable := filepath.Join(t.TempDir(), "subconscious.exe")
+	build := exec.Command("go", "build", "-o", executable, "-ldflags=-X github.com/Jonksar/subconscious/internal/subconscious.version=v0.1.0", "./cmd/subconscious")
+	build.Dir = "../.."
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build release binary: %v: %s", err, output)
+	}
+	return executable
+}
+
+func TestHookSessionNeverSchedulesUpdate(t *testing.T) {
+	h := newHookHarness(t)
+	executable := contractExecutable(t)
+	for _, source := range []string{"startup", "resume", "clear", "compact"} {
+		command := updateCommand(t, executable, h.a.state, "http://127.0.0.1:1", "hook", "session")
+		command.Stdin = strings.NewReader(`{"session_id":"s1","source":"` + source + `"}`)
+		if output, err := command.CombinedOutput(); err != nil || len(output) != 0 {
+			t.Fatalf("session %s: %v: %s", source, err, output)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(h.a.state, "update-check")); !os.IsNotExist(err) {
+		t.Fatalf("session scheduled an update: %v", err)
+	}
+	if segments := hookEvents(t, h.a.state, "segment_started"); len(segments) != 4 {
+		t.Fatalf("segments = %v", segments)
+	}
+}
+
+func TestHookContractRecoversInterruptedPublication(t *testing.T) {
+	executable := contractExecutable(t)
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	t.Setenv("SUBCONSCIOUS_UPDATE_URL", server.URL)
+	t.Setenv("SUBCONSCIOUS_AUTO_UPDATE", "off")
+	for _, phase := range []string{"before-append", "partial-append", "after-append", "after-task", "after-context", "task-write-failure", "context-write-failure"} {
+		for _, via := range []string{"prompt", "tool", "subagent", "session", "updater"} {
+			t.Run(phase+"/"+via, func(t *testing.T) {
+				if strings.HasSuffix(phase, "write-failure") && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+					t.Skip("needs directory write permissions")
+				}
+				h := newHookHarness(t)
+				cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
+				ledger := filepath.Join(h.a.state, "ledger.jsonl")
+				prefix := "{\"event\":\"existing\"}\n"
+				contractFile(t, ledger, prefix)
+				hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", cwd))
+				original, err := os.ReadFile(ledger)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var rows []json.RawMessage
+				for _, row := range bytes.Split(bytes.TrimSpace(original[len(prefix):]), []byte("\n")) {
+					rows = append(rows, json.RawMessage(row))
+				}
+				started := hookEvents(t, h.a.state, "task_started")
+				id := started[0]["task"].(string)
+				contextPath := filepath.Join(h.a.state, "contexts", "s1.json")
+				taskPath := filepath.Join(h.a.state, "tasks", id+".json")
+				context, err := os.ReadFile(contextPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				task, err := os.ReadFile(taskPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pending, err := json.Marshal(map[string]any{"offset": len(prefix), "rows": rows, "session": "s1",
+					"context": json.RawMessage(context), "task_id": id, "task": json.RawMessage(task)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				contractFile(t, filepath.Join(h.a.state, "contract-pending.json"), string(pending))
+				if phase != "after-context" {
+					if err := os.Remove(contextPath); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if phase != "after-task" && phase != "after-context" {
+					if err := os.Remove(taskPath); err != nil {
+						t.Fatal(err)
+					}
+				}
+				switch phase {
+				case "before-append":
+					contractFile(t, ledger, prefix)
+				case "partial-append":
+					contractFile(t, ledger, string(original[:len(original)-10]))
+				}
+				update := func() {
+					command := updateCommand(t, executable, h.a.state, server.URL, "update")
+					output, err := command.CombinedOutput()
+					if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+						t.Fatalf("missing-release update: %v: %s", err, output)
+					}
+				}
+				blocked := ""
+				switch phase {
+				case "task-write-failure":
+					blocked = taskPath
+				case "context-write-failure":
+					blocked = contextPath
+				}
+				if blocked != "" {
+					if err := os.Remove(filepath.Join(h.a.state, "contract-pending.json")); err != nil {
+						t.Fatal(err)
+					}
+					contractFile(t, ledger, prefix)
+					blocked = filepath.Dir(blocked)
+					t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+					if err := os.Chmod(blocked, 0o500); err != nil {
+						t.Fatal(err)
+					}
+					hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", cwd))
+					if _, err := os.Stat(filepath.Join(h.a.state, "contract-pending.json")); err != nil {
+						t.Fatalf("failed publication did not save pending recovery: %v", err)
+					}
+					original, err = os.ReadFile(ledger)
+					if err != nil || len(hookEvents(t, h.a.state, "task_seen")) != 1 {
+						t.Fatalf("publication did not append before state failure: %q, %v", original, err)
+					}
+					update()
+					if len(hookEvents(t, h.a.state, "update-failed")) != 0 {
+						t.Fatal("updater appended past a failed contract publication")
+					}
+					if err := os.Chmod(blocked, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if via == "updater" {
+					update()
+				}
+				event := contractEvent("s1", cwd)
+				mode := via
+				if via == "updater" {
+					mode = "tool"
+				}
+				if via == "subagent" {
+					mode, event["agent_id"] = "tool", "a1"
+				}
+				if via == "session" {
+					event["source"] = "resume"
+				}
+				hookRun(t, h.a, []string{"hook", mode}, event)
+				if via != "updater" {
+					update()
+				}
+				hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", cwd))
+				wantSegments := 1
+				if via == "session" {
+					wantSegments = 2
+				}
+				segments := hookEvents(t, h.a.state, "segment_started")
+				seen := hookEvents(t, h.a.state, "task_seen")
+				if len(hookEvents(t, h.a.state, "task_started")) != 1 || len(segments) != wantSegments || len(seen) != wantSegments {
+					t.Fatalf("started/segments/seen = %v / %v / %v", hookEvents(t, h.a.state, "task_started"), segments, seen)
+				}
+				for i := range segments {
+					if segments[i]["segment"] != float64(i+1) || seen[i]["segment"] != float64(i+1) {
+						t.Fatalf("segments/seen = %v / %v", segments, seen)
+					}
+				}
+				got, err := os.ReadFile(ledger)
+				if err != nil || !bytes.HasPrefix(got, original) || len(hookEvents(t, h.a.state, "update-failed")) != 1 {
+					t.Fatalf("publication or subsequent updater row changed: %q, %v", got, err)
+				}
+				if _, err := os.Stat(filepath.Join(h.a.state, "contract-pending.json")); !os.IsNotExist(err) {
+					t.Fatalf("pending publication remains: %v", err)
+				}
+			})
+		}
 	}
 }
 

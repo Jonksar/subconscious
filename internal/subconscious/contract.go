@@ -154,11 +154,6 @@ func workspaceFor(commonDir, cwd string) string {
 	return cwd
 }
 
-func workspaceOf(cwd string) string {
-	common, _, _, _ := gitHead(cwd)
-	return workspaceFor(common, cwd)
-}
-
 // taskOf is the task a step in cwd belongs to: its branch, or on the default
 // branch, a detached HEAD or outside git, the session's context.
 func taskOf(session, cwd string) task {
@@ -184,6 +179,62 @@ type taskState struct {
 	Key       string  `json:"key"`
 	Kind      string  `json:"kind"`
 	FirstSeen float64 `json:"first_seen"`
+}
+
+type contractPublication struct {
+	Offset  int64            `json:"offset"`
+	Rows    []map[string]any `json:"rows"`
+	Session string           `json:"session"`
+	Context contextState     `json:"context"`
+	TaskID  string           `json:"task_id,omitempty"`
+	Task    *taskState       `json:"task,omitempty"`
+}
+
+func (a app) publishContract(publication contractPublication) error {
+	for _, row := range publication.Rows {
+		if _, ok := row["at"]; !ok {
+			row["at"] = roundSeconds(nowSeconds())
+		}
+	}
+	info, err := os.Stat(filepath.Join(a.state, "ledger.jsonl"))
+	if err == nil {
+		publication.Offset = info.Size()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := a.writeState(filepath.Join(a.state, "contract-pending.json"), publication); err != nil {
+		return err
+	}
+	return a.recoverContract()
+}
+
+func (a app) recoverContract() error {
+	path := filepath.Join(a.state, "contract-pending.json")
+	var publication contractPublication
+	if err := readJSON(path, &publication); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(filepath.Join(a.state, "ledger.jsonl"), os.O_WRONLY|os.O_CREATE, 0o666)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(file.Truncate(publication.Offset), file.Close()); err != nil {
+		return err
+	}
+	if err := a.appendLedger(publication.Rows); err != nil {
+		return err
+	}
+	if publication.Task != nil {
+		if err := a.writeState(a.taskPath(publication.TaskID), publication.Task); err != nil {
+			return err
+		}
+	}
+	if err := a.writeState(a.contextPath(publication.Session), publication.Context); err != nil {
+		return err
+	}
+	return os.Remove(path)
 }
 
 func (a app) contextPath(session string) string {
@@ -233,6 +284,9 @@ func (a app) recordSegment(event hookEvent) error {
 		return nil
 	}
 	defer lock.Close()
+	if err := a.recoverContract(); err != nil {
+		return err
+	}
 	session := safeSession(event.Session)
 	cause := event.Source
 	if cause == "" {
@@ -243,10 +297,7 @@ func (a app) recordSegment(event hookEvent) error {
 		return err
 	}
 	ctx, rows, _ := a.nextSegment(ctx, session, cause, rawString(event.Model))
-	if err := a.ledgerBatch(rows); err != nil {
-		return err
-	}
-	return a.writeState(a.contextPath(session), ctx)
+	return a.publishContract(contractPublication{Rows: rows, Session: session, Context: ctx})
 }
 
 // recordSighting resolves the event's task and writes the first sightings.
@@ -256,6 +307,9 @@ func (a app) recordSighting(event hookEvent) error {
 	if event.Cwd == nil || *event.Cwd == "" || !a.observing(event) {
 		return nil
 	}
+	if err := a.recoverContract(); err != nil {
+		return err
+	}
 	session, cwd := safeSession(event.Session), *event.Cwd
 	ctx, rows, err := a.openSegment(session, "first-seen", "")
 	if err != nil {
@@ -264,7 +318,7 @@ func (a app) recordSighting(event hookEvent) error {
 	t := taskOf(session, cwd)
 	id := t.id()
 	if slices.Contains(ctx.Tasks, id) {
-		return a.ledgerBatch(rows)
+		return nil
 	}
 	var known taskState
 	newTask := false
@@ -279,16 +333,14 @@ func (a app) recordSighting(event hookEvent) error {
 			"repo": t.Repo, "branch": t.Branch, "base": t.Base, "head": t.Head, "session": session, "at": now})
 	}
 	rows = append(rows, map[string]any{"event": "task_seen", "task": id, "session": session, "segment": ctx.Segment, "at": now})
-	if err := a.ledgerBatch(rows); err != nil {
-		return err
-	}
+	publication := contractPublication{Rows: rows, Session: session}
 	if newTask {
-		if err := a.writeState(a.taskPath(id), taskState{Key: t.Key, Kind: t.Kind, FirstSeen: now}); err != nil {
-			return err
-		}
+		publication.TaskID = id
+		publication.Task = &taskState{Key: t.Key, Kind: t.Kind, FirstSeen: now}
 	}
 	ctx.Tasks = append(ctx.Tasks, id)
-	return a.writeState(a.contextPath(session), ctx)
+	publication.Context = ctx
+	return a.publishContract(publication)
 }
 
 func (a app) recordSubagentSighting(event hookEvent) error {
