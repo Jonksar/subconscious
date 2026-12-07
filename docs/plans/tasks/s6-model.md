@@ -30,10 +30,13 @@ Adjust the shape as needed, but keep it one flat row per outcome so settlement (
 - Cost: `log(USD)` has location = period effect + sub-mind and rule baseline + cluster term +
   workspace-period term + features·beta − (delivered ? effect[rule, period] : 0). Rule effects per
   period are drawn around the rule's long-run effect; rule long-run effects around their
-  sub-mind's; sub-minds around the population. Likelihood: skew-t on the log scale. A censored row
-  contributes the survival function at its value. A missing row contributes nothing.
+  sub-mind's; sub-minds around the population. Likelihood: normal on the log scale, with a positive
+  finite standard deviation $\sigma_a$ per arm, hence log-normal dollar cost. A censored row
+  contributes the log-normal survival function at its dollar value. A missing row contributes
+  nothing.
 - $G_r$ is the difference of arm *means* in dollars, computed per draw from the fitted
-  distribution (not a difference of medians or of logs). $U_r = G_r - C_r$ with $C_r$ the mean
+  distribution: conditional on finite fitted effects and features, each arm mean is
+  $\exp(\mu_a + \sigma_a^2/2)$, not its median $\exp(\mu_a)$. $U_r = G_r - C_r$ with $C_r$ the mean
   operating cost per eligible cluster and its uncertainty; an unknown operating cost makes $U_r$
   unknown. $N = (1-h)(\bar Y_{holdout} - \bar Y_{non-holdout}) - \bar S$ from the system rows.
 - Acceptance: hierarchical logistic on accepted/tasks per cohort, with two priors on the delivery
@@ -51,8 +54,9 @@ byte-identical draws. Four chains. A fit with any divergence after warm-up, or R
 for a reported quantity, returns an error, and callers treat a failed fit as unknown. Record the
 seed and a SHA-256 of the input rows in the result.
 
-If the skew-t model cannot meet the tests below, fall back to a log-normal likelihood with
-censoring, keep the same interface, and say so in the report. Do not weaken the tests.
+If the Pure-Go sampler cannot meet the tests below, use Stan as a development-time reference for
+the same log-normal likelihood with censoring. Keep the same interface and do not weaken the
+tests; a fit that fails them stays unknown.
 
 ## Simulator
 
@@ -64,6 +68,7 @@ arm-dependent. The checks slice reuses it.
 ## Acceptance tests
 
 - Gradients match finite differences for every parameter block.
+- Arm dollar means match $\exp(\mu_a + \sigma_a^2/2)$, including unequal arm variances.
 - Simulation-based calibration: over at least 200 prior draws, the rank of the true $G_r$, $N$ and
   acceptance effect among posterior draws is uniform (chi-square at 1%).
 - A known effect is recovered when injected as a shift and when injected into the top decile only.

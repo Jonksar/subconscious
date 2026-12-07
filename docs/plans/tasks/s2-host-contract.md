@@ -16,7 +16,9 @@ Branch `feat/host-contract`. Plan sections "Host contract on the coding host", "
      absolute `cwd`.
    - `taskOf(session, cwd) task`: kind `branch` with key `<common dir>\x00<branch>` when there is
      a branch that is not the default branch; otherwise kind `context` with key `session\x00<session>`.
-     `base` is the default branch; `head` the commit.
+     `repo` is `commonDir`; `base` is the default branch; `head` the commit. `workspace` comes from
+     `workspaceOf` and never enters the task key. Transcript attribution uses the same key
+     derivation with each step's own recorded `gitBranch`.
 2. State files, written with `writeJSONAtomic` under the state lock the hook already holds:
    `contexts/<session>.json` (current segment number, tasks seen in this segment) and
    `tasks/<sha256 of key>.json` (key, kind, first seen). `safeSession` names the context file.
@@ -44,6 +46,9 @@ Branch `feat/host-contract`. Plan sections "Host contract on the coding host", "
   outside git. Build the directories by hand in `t.TempDir()`; do not run `git`.
 - Default branch, detached HEAD and non-git each give a `context` task; a feature branch gives a
   `branch` task whose key is the same from the main checkout and from a worktree of it.
+- Two repositories with the same feature branch name and `SUBCONSCIOUS_WORKSPACE_GROUP` have
+  distinct task keys and `repo` fields, but the same workspace. Hook and transcript attribution
+  agree on each key, using the transcript's recorded branch even if checkout HEAD has changed.
 - `hook session` with `source: compact` after a first tool hook leaves two `segment_started` rows
   with segments 1 and 2.
 - A task seen in two sessions has one `task_started` and two `task_seen` rows.

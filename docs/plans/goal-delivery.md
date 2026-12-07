@@ -61,10 +61,10 @@ events the experiment must act on at once.
 | Field | Source | Notes |
 |---|---|---|
 | Start | `task_started`, written by the hook at the first step it sees on a task | A task whose transcripts show steps before its `task_started` has an unknown start, and the outcomes it touches are unknown |
-| Membership | Each step's own `cwd` and `gitBranch` in the transcript, main and subagent alike | Task key = workspace + branch. On the default branch, a detached HEAD or outside git, the task is the context: key = session. Fixed by this rule, never inferred from content |
+| Membership | Each step's own `cwd` and `gitBranch` in the transcript, main and subagent alike | Branch task key = `<repo>\x00<branch>`, where `repo` is the realpath of the git common directory. On the default branch, a detached HEAD or outside git, the task is the context: key = `session\x00<session>`. Hooks and transcript attribution use the same key derivation, never inferred from content |
 | Contexts | Context = `sessionId`; subagent steps belong to the parent session's context. Segment boundaries: `SessionStart` hook (`source` = `startup`, `resume`, `clear`, `compact`) and `compact_boundary` lines | `hook session` is new and is installed by `install.sh` / `install.ps1` |
 | Acceptance | `acceptance_checked`, written by settlement: the branch is merged into its base, squash-aware. GitHub PR merge metadata via `gh` when available | Absent or unavailable PR metadata leaves acceptance missing for the time it does not cover. Context tasks have no acceptance signal, so their acceptance is missing |
-| Workspace | Realpath of the git common directory, so worktrees of one repository share a workspace. `SUBCONSCIOUS_WORKSPACE_GROUP` joins repositories that share persistent memory | Outside git: the working directory |
+| Workspace | Realpath of the git common directory, so worktrees of one repository share a workspace. `SUBCONSCIOUS_WORKSPACE_GROUP` joins repositories that share persistent memory | Outside git: the working directory. Grouping affects dependence only, never task identity |
 | Features | Known at cluster start: main-agent model, workspace, task kind (branch or context), number of tasks open | The model works without them |
 
 The hook reads the branch from `.git/HEAD` by walking up from `cwd` and following a worktree's
@@ -95,6 +95,9 @@ Fixed here so slices S5 to S8 can be built against fixtures while S2 to S4 ship.
 | `learning_switched` | `on` | hook |
 | `acceptance_checked` | `task`, `accepted`, `accepted_at`, `covered_from`, `covered_to`, `source` | settlement |
 | `outcome_settled` | `kind`, `cluster`, `agent`, `stimulus`, `window`, `status` (`complete`, `censored`, `missing`), `usd`, `cohort_usd`, `pre_usd`, `later_tasks`, `accepted`, `tasks`, `operating_usd`, `learning_usd`, `spend_usd`, `reason`, `inputs` | settlement |
+
+For branch tasks, `task_started.repo` is the canonical git common directory used in the task key;
+`workspace` is the dependence group and may span several repositories.
 
 `level` and `watched` are constants in stage 1. They are recorded now so later stages add values,
 not fields.
@@ -158,8 +161,10 @@ and total priced spend rises by the subagent spend.
 - `subconscious experiment show` prints a session's segments and tasks from the ledger.
 - No behaviour changes: research, delivery and withholding run as before.
 
-Acceptance tests: branch read through a worktree `.git` file; default branch and non-git map to a
-context task; a `compact` session event opens segment 2; a task first seen in a second context gets
+Acceptance tests: branch read through a worktree `.git` file; one repository's checkouts give the
+same branch task key, but two repositories with the same branch name in one workspace group give
+distinct keys; default branch and non-git map to a context task; a `compact` session event opens
+segment 2; a task first seen in a second context gets
 one `task_started` and two `task_seen`; the hook test asserts no ledger read and no process wait.
 
 Live check: a Claude Code session in a worktree branch, one `/compact`, one subagent call;
@@ -241,9 +246,11 @@ closed clusters, and three are checked by hand against the transcripts.
 - `model.go`: the likelihood and priors of "Inference" for stage 1: log-scale location with period
   effect, rule effect nested in sub-mind, arm effect per rule and period drawn around a long-run
   effect, a cluster term shared by a cluster's outcomes, a workspace-period term, covariates; a
-  skewed heavy-tailed family (skew-t on log cost); right-censoring; missing outcomes left out under
-  the stated assumption. Arm means, and so $G_r$, $U_r$ and $N$, are computed from the fitted
-  distribution. Acceptance is a hierarchical logistic model with the neutral and sceptical priors.
+  log-normal likelihood with per-arm log-scale standard deviation $\sigma_a$; right-censoring;
+  missing outcomes left out under the stated assumption. Conditional on the fitted effects and
+  features at each draw, an arm's dollar mean is $\exp(\mu_a + \sigma_a^2/2)$, with finite location
+  and scale. These dollar means determine $G_r$, $U_r$ and $N$. Acceptance is a hierarchical
+  logistic model with the neutral and sceptical priors.
 - `sampler.go`: Hamiltonian Monte Carlo with hand-written gradients on `gonum`, seeded, with the
   seed and inputs hash recorded. Pure Go keeps the single-binary install.
 - `simulate.go`: generates clusters, arms, heavy-tailed costs, censoring and missingness from known
@@ -359,8 +366,8 @@ Each has the answer this plan proceeds on.
 
 1. **The sampler.** Pure-Go HMC, validated by simulation-based calibration, over shelling out to
    Stan. Stan would add a compiler toolchain to a tool installed as one binary. If S6 cannot meet
-   its calibration tests with HMC, the fallback is Stan as a development-time reference and a
-   simpler likelihood (log-normal with censoring), decided inside S6.
+   its calibration tests with HMC, use Stan as a development-time reference for the same log-normal
+   likelihood with censoring. Do not weaken the tests; a fit that fails them stays unknown.
 2. **One workspace on this machine.** Every repository here shares the `hermes` Hindsight bank, so
    by the design's definition they are one workspace and the workspace-dependence check cannot pass
    on this deployment alone. The plan records both the repository and the memory group, runs the
