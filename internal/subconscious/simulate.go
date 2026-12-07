@@ -26,8 +26,8 @@ type simParams struct {
 	Holdout                       float64 // h
 	Withhold                      float64 // probability an eligible cluster gets the withheld arm
 	Features                      int
-	Cost                          costTruth   // Rules as "agent/stimulus", Periods 0..Periods-1
-	Accept                        acceptTruth // same indexing
+	Cost                          multilevelTruth // Children as "agent/stimulus", Blocks 0..Periods-1
+	Accept                        logisticTruth   // same indexing
 	// TailOnly: delivery leaves the location alone and multiplies cost by
 	// TailFactor when the outcome's own noise is above its TailCut quantile.
 	TailOnly            bool
@@ -63,7 +63,7 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 	P := p.Periods
 	wpTerm := make([]float64, p.Workspaces*P)
 	for i := range wpTerm {
-		wpTerm[i] = ct.WPSD * rng.NormFloat64()
+		wpTerm[i] = ct.CellSD * rng.NormFloat64()
 	}
 	cut := distuv.UnitNormal.Quantile(p.TailCut)
 	var rows []clusterOutcome
@@ -75,25 +75,25 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 		for k := range x {
 			x[k] = rng.NormFloat64()
 		}
-		u := ct.ClusterSD * rng.NormFloat64()
-		v := at.ClusterSD * rng.NormFloat64()
+		u := ct.UnitSD * rng.NormFloat64()
+		v := at.UnitSD * rng.NormFloat64()
 		xb, xa := 0.0, 0.0
 		for k := range x {
 			xb += x[k] * ct.Beta[k]
 			xa += x[k] * at.Beta[k]
 		}
-		common := ct.Period[period] + u + wpTerm[ws*P+period] + xb
+		common := ct.Block[period] + u + wpTerm[ws*P+period] + xb
 		base := clusterOutcome{Cluster: fmt.Sprintf("c%04d", c), Workspace: fmt.Sprintf("w%02d", ws),
 			Period: period, Holdout: holdout, Features: x}
 
 		sys := base
 		arm := 0
-		loc, scale, effect, lam := ct.AlphaSys+common, ct.SigmaSys, 0.0, 0.0
+		loc, scale, effect, lam := ct.AlphaOverall+common, ct.SigmaOverall, 0.0, 0.0
 		if !holdout {
-			arm, effect, lam = 1, ct.SysEffect[period], ct.LambdaSys
+			arm, effect, lam = 1, ct.OverallEffect[period], ct.LambdaOverall
 		}
 		p.drawCost(rng, &sys, arm, loc, scale, effect, lam, cut)
-		p.drawAcceptance(rng, &sys, arm, at.InterceptSys+at.Period[period]+v+xa, at.SysEffect)
+		p.drawAcceptance(rng, &sys, arm, at.InterceptOverall+at.Block[period]+v+xa, at.OverallEffect)
 		sys.Operating = apiCost{known: true}
 		sys.Spend = apiCost{known: true}
 		if !holdout && p.SpendUSD > 0 {
@@ -122,7 +122,7 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 			if arm == 1 {
 				effA = at.Effect[r]
 			}
-			p.drawAcceptance(rng, &o, arm, at.Intercept+at.Period[period]+at.Base[r]+v+xa, effA)
+			p.drawAcceptance(rng, &o, arm, at.Intercept+at.Block[period]+at.Base[r]+v+xa, effA)
 			o.Operating = apiCost{known: true}
 			if p.OperatingUSD > 0 {
 				o.Operating.usd = p.OperatingUSD * math.Exp(0.5*rng.NormFloat64()-0.125)
@@ -175,29 +175,29 @@ func (p simParams) drawAcceptance(rng *rand.Rand, o *clusterOutcome, arm int, et
 
 // trueGains gives the true G_r (and the gross system saving under "") as the
 // model defines them, over the design of the simulated rows.
-func (p simParams) trueGains(d *modelDesign) map[string]float64 {
+func (p simParams) trueGains(d *design) map[string]float64 {
 	if !p.TailOnly {
-		return costGains(d, p.Cost)
+		return armMeanContrasts(d, p.Cost)
 	}
 	// Tail-only: the delivered mean loses (1-f)·E[Y; noise above the cut].
 	ct := p.Cost
-	cur := d.periods[d.current()]
-	v := 0.5 * (ct.ClusterSD*ct.ClusterSD + ct.WPSD*ct.WPSD)
+	cur := d.blocks[d.current()]
+	v := 0.5 * (ct.UnitSD*ct.UnitSD + ct.CellSD*ct.CellSD)
 	cut := distuv.UnitNormal.Quantile(p.TailCut)
 	gain := func(level, s float64, rows []int) float64 {
 		tail := distuv.UnitNormal.Survival(cut - s)
-		return math.Exp(level+v+s*s/2) * (1 - p.TailFactor) * tail * meanExpFeatures(d, rows, ct.Beta)
+		return math.Exp(level+v+s*s/2) * (1 - p.TailFactor) * tail * meanExpCovariates(d, rows, ct.Beta)
 	}
 	out := map[string]float64{}
 	names := p.ruleNames()
-	for r, name := range d.rules {
+	for r, name := range d.children {
 		i := slices.Index(names, name)
-		if i >= 0 && len(d.byRule[r]) > 0 {
-			out[name] = gain(ct.Alpha+ct.Period[cur]+ct.Base[i], ct.Sigma, d.byRule[r])
+		if i >= 0 && len(d.byChild[r]) > 0 {
+			out[name] = gain(ct.Alpha+ct.Block[cur]+ct.Base[i], ct.Sigma, d.byChild[r])
 		}
 	}
-	if len(d.system) > 0 {
-		out[""] = gain(ct.AlphaSys+ct.Period[cur], ct.SigmaSys, d.system)
+	if len(d.overall) > 0 {
+		out[""] = gain(ct.AlphaOverall+ct.Block[cur], ct.SigmaOverall, d.overall)
 	}
 	return out
 }
@@ -205,7 +205,7 @@ func (p simParams) trueGains(d *modelDesign) map[string]float64 {
 // drawPriorTruth draws cost and acceptance parameters from the model's priors,
 // the acceptance effects from the prior centred on acceptCentre. Used by
 // simulation-based calibration.
-func drawPriorTruth(pr modelPriors, rules []simRule, periods, features int, acceptCentre float64, rng *rand.Rand) (costTruth, acceptTruth) {
+func drawPriorTruth(pr modelPriors, rules []simRule, periods, features int, acceptCentre float64, rng *rand.Rand) (multilevelTruth, logisticTruth) {
 	hn := func(scale float64) float64 { return math.Abs(scale * rng.NormFloat64()) }
 	n := func(mean, sd float64) float64 { return mean + sd*rng.NormFloat64() }
 	minds := map[string]int{}
@@ -220,13 +220,13 @@ func drawPriorTruth(pr modelPriors, rules []simRule, periods, features int, acce
 	names := simParams{Rules: rules}.ruleNames()
 	periodList := simParams{Periods: periods}.periodList()
 
-	ct := costTruth{Rules: names, Periods: periodList}
-	ct.Alpha, ct.AlphaSys = n(0, pr.Intercept), n(0, pr.Intercept)
-	ct.Sigma, ct.SigmaSys = math.Exp(n(0, pr.Scale)), math.Exp(n(0, pr.Scale))
+	ct := multilevelTruth{Children: names, Blocks: periodList}
+	ct.Alpha, ct.AlphaOverall = n(0, pr.Intercept), n(0, pr.Intercept)
+	ct.Sigma, ct.SigmaOverall = math.Exp(n(0, pr.Scale)), math.Exp(n(0, pr.Scale))
 	sdP := pr.Period
-	ct.Period = make([]float64, P)
+	ct.Block = make([]float64, P)
 	for p := range P {
-		ct.Period[p] = n(0, sdP)
+		ct.Block[p] = n(0, sdP)
 	}
 	sdM, sdR := pr.Mind, pr.Rule
 	mindBase := make([]float64, M)
@@ -255,24 +255,24 @@ func drawPriorTruth(pr modelPriors, rules []simRule, periods, features int, acce
 	for r := range R {
 		ct.Lambda[r] = n(0, sdL)
 	}
-	ct.LambdaSys = n(0, pr.ScaleEffect)
+	ct.LambdaOverall = n(0, pr.ScaleEffect)
 	eta, sdSP := n(0, pr.SystemEffect), hn(pr.SystemPeriod)
-	ct.SysEffect = make([]float64, P)
+	ct.OverallEffect = make([]float64, P)
 	for p := range P {
-		ct.SysEffect[p] = n(eta, sdSP)
+		ct.OverallEffect[p] = n(eta, sdSP)
 	}
-	ct.ClusterSD, ct.WPSD = hn(pr.Cluster), hn(pr.WorkspacePeriod)
+	ct.UnitSD, ct.CellSD = hn(pr.Cluster), hn(pr.WorkspacePeriod)
 	ct.Beta = make([]float64, features)
 	for k := range ct.Beta {
 		ct.Beta[k] = n(0, pr.Beta)
 	}
 
-	at := acceptTruth{Rules: names, Periods: periodList}
-	at.Intercept, at.InterceptSys = n(0, pr.AcceptIntercept), n(0, pr.AcceptIntercept)
+	at := logisticTruth{Children: names, Blocks: periodList}
+	at.Intercept, at.InterceptOverall = n(0, pr.AcceptIntercept), n(0, pr.AcceptIntercept)
 	sdAP := pr.AcceptPeriod
-	at.Period = make([]float64, P)
+	at.Block = make([]float64, P)
 	for p := range P {
-		at.Period[p] = n(0, sdAP)
+		at.Block[p] = n(0, sdAP)
 	}
 	sdAM, sdAR := pr.AcceptMind, pr.AcceptRule
 	aMind := make([]float64, M)
@@ -283,7 +283,7 @@ func drawPriorTruth(pr modelPriors, rules []simRule, periods, features int, acce
 	for r := range R {
 		at.Base[r] = n(aMind[ruleMind[r]], sdAR)
 	}
-	at.ClusterSD = hn(pr.AcceptCluster)
+	at.UnitSD = hn(pr.AcceptCluster)
 	phi0 := n(acceptCentre, pr.AcceptEffect)
 	sdPM, sdPR := hn(pr.AcceptEffectMind), hn(pr.AcceptEffectRule)
 	phiMind := make([]float64, M)
@@ -294,7 +294,7 @@ func drawPriorTruth(pr modelPriors, rules []simRule, periods, features int, acce
 	for r := range R {
 		at.Effect[r] = n(phiMind[ruleMind[r]], sdPR)
 	}
-	at.SysEffect = n(acceptCentre, pr.AcceptEffect)
+	at.OverallEffect = n(acceptCentre, pr.AcceptEffect)
 	at.Beta = make([]float64, features)
 	for k := range at.Beta {
 		at.Beta[k] = n(0, pr.Beta)

@@ -1,0 +1,154 @@
+package subconscious
+
+// The observation layout shared by the multilevel regression (multilevel.go)
+// and the hierarchical logistic regression (logistic.go): rows of a two-arm
+// comparison, indexed by unit, nested group, block and stratum, as in the
+// design matrix of a multilevel model (Gelman and Hill 2007, "Data Analysis
+// Using Regression and Multilevel/Hierarchical Models", ch. 11-13).
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+)
+
+// obsRow is one observation. A row with an empty Child belongs to the overall
+// comparison, which has its own intercept, scale and arm contrast; a row with a
+// Child belongs to that group, nested in Parent. Rows of one Unit share a unit
+// term; rows of one Stratum and Block share a cell term.
+type obsRow struct {
+	Unit, Stratum string
+	Block         int
+	Parent, Child string
+	Treated       bool
+	Value         float64 // positive; a lower bound when Censored
+	Censored      bool    // right-censored: the true value is at least Value
+	Missing       bool    // Value is unobserved and contributes nothing
+	Successes     int     // binomial outcome; Trials 0 is missing
+	Trials        int
+	Covariates    []float64
+}
+
+type designRow struct {
+	overall, treated  bool
+	child, parent     int // -1 for overall rows
+	block             int // index into design.blocks
+	unit, cell        int
+	censored, missing bool
+	logY              float64
+	successes, trials int
+	x                 []float64
+}
+
+type design struct {
+	children    []string
+	childParent []int
+	parents     []string
+	blocks      []int
+	units       []string
+	cells       []string // stratum-block cells
+	k           int      // covariates per row
+	rows        []designRow
+	byChild     [][]int // row indexes per child
+	overall     []int   // overall row indexes
+}
+
+// current is the index of the latest block.
+func (d *design) current() int { return len(d.blocks) - 1 }
+
+// newDesign indexes rows; row i of the design is input row i.
+func newDesign(rows []obsRow) (*design, error) {
+	if len(rows) == 0 {
+		return nil, errors.New("model: no outcomes")
+	}
+	d := &design{k: len(rows[0].Covariates)}
+	index := func(names []string) map[string]int {
+		m := map[string]int{}
+		for i, n := range names {
+			m[n] = i
+		}
+		return m
+	}
+	childParent, blockSet, unitSet, cellSet := map[string]string{}, map[int]bool{}, map[string]bool{}, map[string]bool{}
+	for i, o := range rows {
+		if len(o.Covariates) != d.k {
+			return nil, fmt.Errorf("model: row %d has %d covariates, want %d", i, len(o.Covariates), d.k)
+		}
+		if !o.Missing && (!(o.Value > 0) || math.IsInf(o.Value, 0)) {
+			return nil, fmt.Errorf("model: row %d needs a positive value, got %v", i, o.Value)
+		}
+		if o.Trials < 0 || o.Successes < 0 || o.Successes > o.Trials {
+			return nil, fmt.Errorf("model: row %d has %d successes of %d trials", i, o.Successes, o.Trials)
+		}
+		if o.Child != "" {
+			childParent[o.Child] = o.Parent
+		}
+		blockSet[o.Block] = true
+		unitSet[o.Unit] = true
+		cellSet[cellKey(o)] = true
+	}
+	d.children = sortedKeys(childParent)
+	parents := map[string]bool{}
+	for _, p := range childParent {
+		parents[p] = true
+	}
+	d.parents = sortedKeys(parents)
+	for b := range blockSet {
+		d.blocks = append(d.blocks, b)
+	}
+	slices.Sort(d.blocks)
+	d.units = sortedKeys(unitSet)
+	d.cells = sortedKeys(cellSet)
+	ci, pi, ui, wi := index(d.children), index(d.parents), index(d.units), index(d.cells)
+	bi := map[int]int{}
+	for i, b := range d.blocks {
+		bi[b] = i
+	}
+	for _, c := range d.children {
+		d.childParent = append(d.childParent, pi[childParent[c]])
+	}
+	d.byChild = make([][]int, len(d.children))
+	for _, o := range rows {
+		r := designRow{overall: o.Child == "", treated: o.Treated, child: -1, parent: -1, block: bi[o.Block],
+			unit: ui[o.Unit], cell: wi[cellKey(o)], censored: o.Censored && !o.Missing, missing: o.Missing,
+			successes: o.Successes, trials: o.Trials, x: o.Covariates}
+		if !r.missing {
+			r.logY = math.Log(o.Value)
+		}
+		if r.overall {
+			d.overall = append(d.overall, len(d.rows))
+		} else {
+			r.child = ci[o.Child]
+			r.parent = d.childParent[r.child]
+			d.byChild[r.child] = append(d.byChild[r.child], len(d.rows))
+		}
+		d.rows = append(d.rows, r)
+	}
+	return d, nil
+}
+
+func cellKey(o obsRow) string { return fmt.Sprintf("%s\x00%d", o.Stratum, o.Block) }
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// meanExpCovariates is the average of exp(x·beta) over the given rows.
+func meanExpCovariates(d *design, rows []int, beta []float64) float64 {
+	s := 0.0
+	for _, i := range rows {
+		xb := 0.0
+		for k, x := range d.rows[i].x {
+			xb += x * beta[k]
+		}
+		s += math.Exp(xb)
+	}
+	return s / float64(len(rows))
+}
