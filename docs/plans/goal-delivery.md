@@ -63,7 +63,7 @@ events the experiment must act on at once.
 | Start | `task_started`, written by the hook at the first step it sees on a task | A task whose transcripts show steps before its `task_started` has an unknown start, and the outcomes it touches are unknown |
 | Membership | Each step's own `cwd` and `gitBranch` in the transcript, main and subagent alike | Task key = workspace + branch. On the default branch, a detached HEAD or outside git, the task is the context: key = session. Fixed by this rule, never inferred from content |
 | Contexts | Context = `sessionId`; subagent steps belong to the parent session's context. Segment boundaries: `SessionStart` hook (`source` = `startup`, `resume`, `clear`, `compact`) and `compact_boundary` lines | `hook session` is new and is installed by `install.sh` / `install.ps1` |
-| Acceptance | `acceptance_checked`, written by settlement: the branch is merged into its base, squash-aware. `gh pr list --head` when the remote is GitHub and `gh` is present, else `git cherry` against local refs | A check that could not run leaves acceptance missing for the time it does not cover. Context tasks have no acceptance signal, so their acceptance is missing |
+| Acceptance | `acceptance_checked`, written by settlement: the branch is merged into its base, squash-aware. GitHub PR merge metadata via `gh` when available | Absent or unavailable PR metadata leaves acceptance missing for the time it does not cover. Context tasks have no acceptance signal, so their acceptance is missing |
 | Workspace | Realpath of the git common directory, so worktrees of one repository share a workspace. `SUBCONSCIOUS_WORKSPACE_GROUP` joins repositories that share persistent memory | Outside git: the working directory |
 | Features | Known at cluster start: main-agent model, workspace, task kind (branch or context), number of tasks open | The model works without them |
 
@@ -370,8 +370,9 @@ Each has the answer this plan proceeds on.
 3. **Work on the default branch.** Context tasks have no acceptance signal, so their acceptance is
    missing and counts against the missing-share cap. S7 reports the share. If it breaks the cap, the
    remedy is a host-side signal (a commit reaching the default branch's remote), decided then.
-4. **Acceptance source.** `gh` when available, local refs otherwise, never a fetch into the user's
-   repository from a background process.
+4. **Acceptance source.** GitHub PR merge metadata via `gh` when available; acceptance is missing
+   otherwise. Settlement never fetches into the user's repository or infers non-acceptance from
+   local refs.
 5. **Old environment switches.** `SUBCONSCIOUS_WITHHOLD=0` maps to learning off for one release;
    `SUBCONSCIOUS_VARY` is dropped.
 6. **Old estimator during stage 1.** It keeps printing until S9 and drives nothing after S4.
