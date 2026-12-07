@@ -446,3 +446,53 @@ func TestDashboardCachesEachFilteredSelection(t *testing.T) {
 		t.Fatalf("filtered cache = %d", cached.Code)
 	}
 }
+
+// TestDashboardServesTheEstimateFromItsCache: /data.json carries estimate.json
+// as written; a missing cache is reported, and a ledger newer than the cache
+// marks it stale. Nothing is computed in the request: the cache is the only
+// source, and the request writes no file.
+func TestDashboardServesTheEstimateFromItsCache(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	a := app{state: t.TempDir()}
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	if err := os.WriteFile(ledger, []byte("{\"event\":\"started\",\"job\":\"j\",\"agent\":\"alpha\",\"at\":1}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler := a.dashboardHandler("127.0.0.1", "7843")
+	estimate := func() cachedEstimate {
+		t.Helper()
+		response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+		var body struct {
+			Estimate cachedEstimate `json:"estimate"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil {
+			t.Fatalf("status %d: %s", response.Code, response.Body)
+		}
+		return body.Estimate
+	}
+	if e := estimate(); e.Cache != "missing" || e.Report != nil || !strings.Contains(e.Reason, "estimate --refresh") {
+		t.Fatalf("missing cache: %+v", e)
+	}
+	if _, err := os.Stat(a.estimatePath()); !os.IsNotExist(err) {
+		t.Fatalf("the request wrote the cache: %v", err)
+	}
+	mean := 1.25
+	cached := estimateReport{Generated: time.Now().UTC().Add(time.Minute), Inputs: "abc",
+		System: reportSystem{N: reportNumber{Mean: &mean, Status: statusUnknown, BlockedBy: []string{"balance (system): not shown"}}}}
+	if err := writeJSON(a.estimatePath(), cached); err != nil {
+		t.Fatal(err)
+	}
+	e := estimate()
+	if e.Cache != "current" || e.Report == nil || e.Report.Inputs != "abc" || e.Report.System.N.Mean == nil || *e.Report.System.N.Mean != mean {
+		t.Fatalf("current cache: %+v", e)
+	}
+	old := time.Now().Add(-time.Hour)
+	cached.Generated = old.UTC()
+	if err := writeJSON(a.estimatePath(), cached); err != nil {
+		t.Fatal(err)
+	}
+	if e := estimate(); e.Cache != "stale" || e.Report == nil {
+		t.Fatalf("stale cache: %+v", e)
+	}
+}

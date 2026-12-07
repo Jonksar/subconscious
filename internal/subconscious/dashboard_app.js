@@ -265,6 +265,186 @@
     for (const th of $("mind-headings").children)
       th.setAttribute("aria-sort", th.dataset.key === sortKey ? (descending ? "descending" : "ascending") : "none");
   }
+  // The estimate tab: the cached report from `subconscious estimate`, never
+  // computed here. A null number is unknown and shows its reason, never 0.
+  const chip = (status) => node("span", status, "chip " + String(status).replace(/ /g, "-"));
+  const interval = (n) =>
+    n.mean == null ? "Unknown" : signedMoney(n.mean) + (n.lo == null ? "" : " (" + signedMoney(n.lo) + " to " + signedMoney(n.hi) + ")");
+  const ago = (iso) => {
+    const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+    return minutes < 60 ? minutes + " min" : minutes < 2880 ? Math.round(minutes / 60) + " h" : Math.round(minutes / 1440) + " days";
+  };
+  const evidenceNumber = (v) => (Math.abs(v) >= 100 || Number.isInteger(v) ? number(Math.round(v)) : round3.format(v));
+  const round3 = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 3 });
+  function numberCell(n) {
+    const cell = node("td", interval(n));
+    if (n.mean == null && n.reason) cell.append(node("span", n.reason, "status"));
+    return cell;
+  }
+  function tableRows(id, items, columns, fill, empty) {
+    const body = $(id);
+    if (!items.length) {
+      const cell = node("td", empty, "empty");
+      cell.colSpan = columns;
+      const row = node("tr");
+      row.append(cell);
+      body.replaceChildren(row);
+      return;
+    }
+    body.replaceChildren(...items.flatMap(fill));
+  }
+  function bucketRows(id, buckets, total) {
+    const row = (b, className) => {
+      const tr = node("tr");
+      if (className) tr.className = className;
+      tr.append(node("td", b.name, "text-cell"), node("td", number(b.count)), node("td", number(b.unknown_count)), node("td", money(b.priced_usd)));
+      return [tr];
+    };
+    tableRows(id, buckets, 4, (b) => row(b), "Nothing in the window");
+    if (buckets.length) $(id).append(...row(total, "total"));
+  }
+  function renderEstimate() {
+    const cached = data.estimate || {},
+      rep = cached.report;
+    $("estimate-cache").hidden = cached.cache === "current";
+    write(
+      "estimate-cache",
+      cached.cache === "stale"
+        ? "This estimate is " + ago(rep.generated) + " old: " + cached.reason + ". Settlement refreshes it, or run: subconscious estimate --refresh"
+        : cached.reason || "",
+    );
+    const system = rep?.system,
+      n = system?.n || { mean: null, reason: "no estimate yet" };
+    write("system-status", system?.status || "unknown");
+    $("system-status").className = chip(system?.status || "unknown").className;
+    write("system-n", interval(n));
+    write("system-detail", n.mean == null ? "Unknown: " + n.reason : "Per cluster, 90% interval · h " + system.h);
+    write(
+      "system-blocked",
+      system && system.status !== "trusted" && system.blocked_by.length ? "Not trusted. Blocked by " + system.blocked_by.join("; ") : "",
+    );
+    write(
+      "system-arms",
+      system ? interval(system.holdout_mean) + " vs " + interval(system.non_holdout_mean) : "Unknown",
+    );
+    write("system-spend", system ? interval(system.mean_spend) : "Unknown");
+    write("system-spend-detail", system?.mean_spend.mean == null && system ? "Unknown: " + system.mean_spend.reason : "Per cluster, holdouts at zero");
+    const c = system?.clusters || {};
+    write("system-clusters", system ? number(c.complete) + " · " + number(c.censored) + " · " + number(c.missing) : "None");
+    write(
+      "system-clusters-detail",
+      system ? "Complete · censored · missing; " + number(system.clusters_per_arm.holdout) + " holdout, " + number(system.clusters_per_arm["non-holdout"]) + " non-holdout" : "Complete, censored, missing",
+    );
+    const waiting = rep?.waiting;
+    $("estimate-empty").hidden = !waiting;
+    if (waiting)
+      write(
+        "estimate-empty",
+        "Waiting: " + waiting.reason + ". " + number(waiting.clusters_started) + " clusters started, " + number(waiting.clusters_closed) + " closed." +
+          (waiting.first_clusters_can_close
+            ? " The first clusters can close from " + new Date(waiting.first_clusters_can_close).toLocaleString() + " (admission and horizon after the first cluster started)."
+            : " A cluster starts with the first task step in a new segment while learning is on."),
+      );
+    tableRows("rule-rows", rep?.rules || [], 8, (r) => {
+      const row = node("tr"),
+        blocked = r.status === "trusted" ? "" : r.reason || (r.blocked_by.length ? "Blocked by " + r.blocked_by.join("; ") : r.u.reason || "");
+      row.append(node("td", r.rule, "name-cell"), numberCell(r.g), numberCell(r.c), numberCell(r.u), numberCell(r.learning_cost),
+        numberCell(r.utility_per_wake), node("td", number(r.clusters_per_arm.delivered) + " / " + number(r.clusters_per_arm.withheld)));
+      const status = node("td");
+      status.append(chip(r.status));
+      row.append(status);
+      if (!blocked) return [row];
+      row.setAttribute("title", blocked);
+      row.className = "has-details";
+      const details = node("tr"),
+        cell = node("td", blocked);
+      details.className = "details";
+      cell.colSpan = 8;
+      details.append(cell);
+      return [row, details];
+    }, rep ? "No rule has become eligible yet" : "No estimate yet");
+    tableRows("check-rows", rep?.checks || [], 5, (check) => {
+      const row = node("tr"),
+        status = node("td"),
+        evidence = node(
+          "td",
+          Object.entries(check.evidence || {}).map(([key, value]) => key + " " + evidenceNumber(value)).join(" · ") || "No evidence yet",
+          "evidence",
+        );
+      status.append(chip(check.status));
+      if (check.reason) evidence.append(node("span", check.reason, "status"));
+      row.append(node("td", check.name, "text-cell"), node("td", check.scope, "text-cell"), status, evidence,
+        node("td", check.blocks.map((b) => (b === "*" ? "all learning decisions" : b)).join(", "), "text-cell"));
+      return [row];
+    }, rep ? "No settled outcomes to check yet" : "No estimate yet");
+    const acc = rep?.acceptance;
+    tableRows("acceptance-rows", acc?.items || [], 3, (item) => {
+      const row = node("tr"),
+        status = node("td");
+      status.append(chip(item.status));
+      row.append(node("td", item.name, "text-cell"), status, node("td", item.detail || "—", "text-cell"));
+      return [row];
+    }, "No estimate yet");
+    bucketRows("step-buckets", acc?.coverage.step_buckets || [], acc?.coverage.step_total);
+    bucketRows("spend-buckets", acc?.coverage.spend_buckets || [], acc?.coverage.spend_total);
+    tableRows("model-rows", acc?.accuracy.models || [], 5, (m) => {
+      const row = node("tr");
+      row.append(node("td", m.model, "text-cell"), node("td", number(m.steps)), node("td", number(m.priced_steps)),
+        node("td", round1.format(m.unknown_share * 100) + "%"), node("td", money(m.priced_usd)));
+      return [row];
+    }, "No steps in the window");
+    write(
+      "price-rows",
+      acc
+        ? "Price rows in use: " + (acc.accuracy.price_rows_in_use.map((r) => r.model + " " + r.version + " from " + r.effective).join(", ") || "none") +
+            ". Models without a row: " + (acc.accuracy.models_without_row.join(", ") || "none") + "."
+        : "",
+    );
+    const cov = acc?.coverage;
+    write(
+      "transcript-coverage",
+      cov
+        ? "Transcript files: " + number(cov.files_read) + " read (" + number(cov.main_files) + " main, " + number(cov.subagent_files) + " subagent), " +
+            number(cov.unreadable_files.length) + " unreadable. Assistant lines " + number(cov.assistant_lines) + " = " + number(cov.steps) + " steps + " +
+            Object.entries(cov.skipped).map(([reason, count]) => number(count) + " " + reason.replace(/_/g, " ")).join(", ") + "."
+        : "",
+    );
+    write(
+      "acceptance-window",
+      rep ? new Date(rep.window[0]).toLocaleDateString() + " to " + new Date(rep.window[1]).toLocaleDateString() : "Coverage and accuracy",
+    );
+    write(
+      "estimate-meta",
+      rep
+        ? "Generated " + new Date(rep.generated).toLocaleString() + ", " + ago(rep.generated) + " ago · period " + rep.experiment.period +
+            ", learning " + (rep.experiment.learning ? "on" : "off") + " · holdout " + rep.experiment.settings.holdout_p + ", withhold " +
+            rep.experiment.settings.withhold_p + ", horizon " + rep.experiment.settings.horizon_days + " days · inputs " + rep.inputs.slice(0, 12) +
+            " · model seed " + rep.model.seed + (rep.model.error ? " · model: " + rep.model.error : "")
+        : "",
+    );
+  }
+  const tabs = ["estimate", "activity"];
+  function selectTab(name, focus = false) {
+    for (const tab of tabs) {
+      const on = tab === name;
+      $("tab-" + tab).setAttribute("aria-selected", String(on));
+      $("tab-" + tab).setAttribute("tabindex", on ? "0" : "-1");
+      $("panel-" + tab).hidden = !on;
+      if (on && focus) $("tab-" + tab).focus();
+    }
+    if (name === "activity" && data) {
+      renderAnalytics();
+      renderSparks();
+    }
+  }
+  tabs.forEach((tab, index) => {
+    $("tab-" + tab).addEventListener("click", () => selectTab(tab));
+    $("tab-" + tab).addEventListener("keydown", (event) => {
+      if (event.key === "ArrowRight" || event.key === "ArrowLeft")
+        selectTab(tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length], true);
+    });
+  });
+  selectTab("estimate");
   function tone(el, value) {
     el.classList.toggle("gain", value === "gain");
     el.classList.toggle("loss", value === "loss");
@@ -337,6 +517,7 @@
     if (data.price_error) warnings.push("Price card: " + data.price_error);
     $("price-warning").hidden = !warnings.length;
     write("price-warning", warnings.join(" "));
+    renderEstimate();
     renderAnalytics();
     renderValue();
     renderMinds();

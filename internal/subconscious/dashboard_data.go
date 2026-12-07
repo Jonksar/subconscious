@@ -30,6 +30,7 @@ type dashboardPayload struct {
 	Causes           []dashboardCause `json:"causes"`
 	Utility          dashboardUtility `json:"utility"`
 	Value            dashboardValue   `json:"value"`
+	Estimate         cachedEstimate   `json:"estimate"` // read from estimate.json, never computed here
 
 	LedgerRows      int        `json:"ledger_rows"`
 	UnreadableLines int        `json:"unreadable_lines"`
@@ -366,6 +367,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	analytics.finish(&data)
 
 	data.Value = a.dashboardValue()
+	data.Estimate = a.cachedEstimate()
 	return data, nil
 }
 

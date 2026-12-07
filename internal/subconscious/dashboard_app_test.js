@@ -24,6 +24,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       removeAttribute(key) { delete this.attributes[key]; },
       addEventListener(key, listener) { this.events[key] = listener; },
       after() {},
+      focus() { this.focused = true; },
       remove() { this.removed = true; },
       querySelector(selector) {
         return this.children.find((child) => selector[0] === "." ? child.className === selector.slice(1) : child.tag === selector)
@@ -282,4 +283,106 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   poll();
   await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, utility_usd_per_wake: null, rules: value.latest.rules.slice(1) } } });
   assert.match($("value-summary").textContent, /Utility is unknown.*0 of 1 rules valued, incomplete coverage.*Unknown: research cost unknown/);
+
+  // The estimate tab renders the cached report only. Unknown is "Unknown" with
+  // its reason, never $0; a status chip names its class; blocked-by shows on
+  // hover and in a details row.
+  const texts = (row) => row.children.map((cell) => cell.textContent);
+  poll();
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "missing", reason: "no estimate yet: run subconscious estimate --refresh" } });
+  assert.equal($("estimate-cache").hidden, false);
+  assert.match($("estimate-cache").textContent, /no estimate yet/);
+  assert.equal($("system-n").textContent, "Unknown");
+  assert.equal($("system-status").textContent, "unknown");
+  assert.equal($("rule-rows").children[0].children[0].textContent, "No estimate yet");
+  const unknown = (reason) => ({ mean: null, lo: null, hi: null, status: "unknown", blocked_by: [], reason });
+  const known = (mean, status = "unknown", blocked_by = []) => ({ mean, lo: mean - 1, hi: mean + 1, status, blocked_by });
+  const report = (fields) => ({
+    generated: new Date().toISOString(), window: ["2026-11-23T00:00:00Z", "2026-12-07T00:00:00Z"], inputs: "0123456789abcdef",
+    experiment: { period: 2, learning: true, settings: { holdout_p: 0.1, withhold_p: 0.3, horizon_days: 7 } },
+    model: { seed: 1 }, waiting: null, rules: [], checks: [],
+    system: {
+      n: unknown("no model fit"), gross: unknown("no model fit"), holdout_mean: unknown("no complete holdout outcome"),
+      non_holdout_mean: unknown("no complete non-holdout outcome"), mean_spend: unknown("no model fit"), h: 0.1,
+      clusters: { complete: 0, censored: 0, missing: 0 }, clusters_per_arm: { holdout: 0, "non-holdout": 0 },
+      status: "unknown", blocked_by: [],
+    },
+    acceptance: {
+      coverage: {
+        files_read: 2, main_files: 1, subagent_files: 1, unreadable_files: [], assistant_lines: 5, steps: 4,
+        skipped: { synthetic: 1 }, step_buckets: [{ name: "in a measured cluster window", count: 3, unknown_count: 1, priced_usd: 2 },
+          { name: "session with no segment_started", count: 1, unknown_count: 0, priced_usd: 1 }],
+        step_total: { name: "total", count: 4, unknown_count: 1, priced_usd: 3 }, spend_buckets: [], spend_total: { name: "total", count: 0 },
+      },
+      accuracy: { models: [{ model: "unlisted", steps: 2, priced_steps: 0, unknown_share: 1, priced_usd: 0 }],
+        price_rows_in_use: [], models_without_row: ["unlisted"] },
+      items: [{ name: "B models with a price row", status: "gap", number: 1, detail: "unlisted" },
+        { name: "A4 closed clusters settled", status: "not yet measurable", detail: "0 settled" }],
+    },
+    ...fields,
+  });
+  poll();
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "current", report: report({
+    waiting: { reason: "no settled clusters yet", clusters_started: 2, clusters_closed: 0, first_clusters_can_close: "2026-12-15T10:00:00Z" },
+  }) } });
+  assert.equal($("estimate-cache").hidden, true);
+  assert.equal($("estimate-empty").hidden, false);
+  assert.match($("estimate-empty").textContent, /no settled clusters yet\. 2 clusters started, 0 closed\. The first clusters can close from/);
+  assert.equal($("system-n").textContent, "Unknown");
+  assert.equal($("system-detail").textContent, "Unknown: no model fit");
+  assert.equal($("rule-rows").children[0].children[0].textContent, "No rule has become eligible yet");
+  assert.deepEqual(texts($("step-buckets").children.at(-1)), ["total", "4", "1", "$3.00"]);
+  assert.equal($("step-buckets").children.at(-1).className, "total");
+  assert.deepEqual(texts($("model-rows").children[0]), ["unlisted", "2", "0", "100%", "$0.00"]);
+  assert.equal($("acceptance-rows").children[0].children[1].children[0].className, "chip gap");
+  assert.equal($("acceptance-rows").children[1].children[1].children[0].className, "chip not-yet-measurable");
+  assert.match($("price-rows").textContent, /Models without a row: unlisted\./);
+  poll();
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "stale", reason: "the ledger changed after this estimate was generated", report: report({
+    system: { ...report({}).system, n: known(2.5, "unknown", ["balance (system): not shown"]), status: "unknown", blocked_by: ["balance (system): not shown"],
+      clusters: { complete: 40, censored: 2, missing: 1 } },
+    rules: [
+      { rule: "ma/prompt", g: known(1, "trusted"), c: known(0.5, "trusted"), u: known(0.5, "trusted"), learning_cost: known(0.1, "trusted"),
+        utility_per_wake: known(0.25, "trusted"), clusters_per_arm: { delivered: 30, withheld: 31 }, status: "trusted", blocked_by: [] },
+      { rule: "mb/turns", g: known(3), c: unknown("an operating cost is unknown"), u: unknown("an operating cost is unknown"),
+        learning_cost: unknown("a value is unknown"), utility_per_wake: unknown("an operating cost is unknown"),
+        clusters_per_arm: { delivered: 3, withheld: 2 }, status: "unknown", blocked_by: ["placebo (mb/turns): fail"] },
+    ],
+    checks: [
+      { name: "balance", scope: "system", status: "not shown", reason: "12 and 14 outcomes per arm, need 30", evidence: { splits: 0 }, blocks: ["*"] },
+      { name: "placebo", scope: "mb/turns", status: "fail", reason: "spend before eligibility differs", evidence: { p: 0.0002 }, blocks: ["G/mb/turns", "U/mb/turns"] },
+      { name: "cluster size", scope: "system", status: "pass", evidence: { clusters: 43 }, blocks: ["*"] },
+    ],
+  }) } });
+  assert.equal($("estimate-cache").hidden, false);
+  assert.match($("estimate-cache").textContent, /old: the ledger changed/);
+  assert.equal($("system-n").textContent, "+$2.50 (+$1.50 to +$3.50)");
+  assert.equal($("system-status").className, "chip unknown");
+  assert.match($("system-blocked").textContent, /Not trusted\. Blocked by balance \(system\): not shown/);
+  assert.equal($("system-clusters").textContent, "40 · 2 · 1");
+  const ruleRows = $("rule-rows").children;
+  assert.equal(ruleRows.length, 3); // the trusted rule, then the unknown rule and its details row
+  assert.equal(ruleRows[0].children[7].children[0].className, "chip trusted");
+  assert.equal(ruleRows[0].attributes.title, undefined);
+  assert.equal(ruleRows[1].children[2].textContent, "Unknown");
+  assert.equal(ruleRows[1].children[2].children[0].textContent, "an operating cost is unknown");
+  assert.doesNotMatch(texts(ruleRows[1]).join(" "), /\$0\.00/);
+  assert.equal(ruleRows[1].children[7].children[0].className, "chip unknown");
+  assert.equal(ruleRows[1].attributes.title, "Blocked by placebo (mb/turns): fail");
+  assert.equal(ruleRows[2].className, "details");
+  assert.equal(ruleRows[2].children[0].textContent, "Blocked by placebo (mb/turns): fail");
+  const checkRows = $("check-rows").children;
+  assert.deepEqual(checkRows.map((row) => row.children[2].children[0].className), ["chip not-shown", "chip fail", "chip pass"]);
+  assert.equal(checkRows[0].children[4].textContent, "all learning decisions");
+  assert.match(checkRows[1].children[3].textContent, /^p 0\.0002$/);
+  assert.equal(checkRows[1].children[3].children[0].textContent, "spend before eligibility differs");
+  // Tabs: Estimate first, Activity keeps the existing board.
+  assert.equal($("panel-estimate").hidden, false);
+  assert.equal($("panel-activity").hidden, true);
+  $("tab-activity").events.click();
+  assert.equal($("panel-activity").hidden, false);
+  assert.equal($("panel-estimate").hidden, true);
+  assert.equal($("tab-activity").attributes["aria-selected"], "true");
+  $("tab-activity").events.keydown({ key: "ArrowRight" });
+  assert.equal($("panel-estimate").hidden, false);
 });
