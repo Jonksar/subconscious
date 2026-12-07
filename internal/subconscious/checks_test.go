@@ -35,9 +35,6 @@ type deployment struct {
 	workspaceSD       float64 // a log-cost term per workspace, the same in every period
 }
 
-// quietSim has narrow costs (log sd about 0.27), so a deployment of 1,200
-// clusters has the power the checks need, no rule effect, one rule eligible in
-// every non-holdout cluster.
 func quietSim(clusters int) simParams {
 	p := fixedSim(clusters, 2, testRules(1, 1), 0)
 	p.Cost.Sigma, p.Cost.SigmaOverall, p.Cost.UnitSD, p.Cost.CellSD = 0.25, 0.25, 0.1, 0.05
@@ -168,7 +165,7 @@ func logResults(t *testing.T, results []checkResult) {
 // check; with enough clusters the directly observed checks pass, and with few
 // clusters every model-based check is not shown and nothing is trusted.
 func TestChecksNoEffectDeployment(t *testing.T) {
-	outs, rows := newDeployment(1200).rows(t)
+	outs, rows := newDeployment(2400).rows(t)
 	results := runChecks(outs, rows, quickCheckSettings())
 	if f := failing(results); len(f) > 0 {
 		logResults(t, results)
@@ -183,7 +180,7 @@ func TestChecksNoEffectDeployment(t *testing.T) {
 	// Workspace dependence counts pass; its residual correlation over six
 	// workspaces and two periods is too noisy to show below 0.05, so the check
 	// stays not shown, as it should.
-	for _, name := range []string{"assignment audit | system", "cluster size | system", "placebo | ma/saa", "power | ma/saa",
+	for _, name := range []string{"assignment audit | system", "cluster size | system", "placebo | ma/saa", "power | ma/saa", "power | system",
 		"censored and missing shares | system"} {
 		if st[name] != checkPass {
 			logResults(t, results)

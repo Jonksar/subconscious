@@ -1079,11 +1079,7 @@ func acceptanceSensitivity(sceptical, neutral []float64, missing [2]float64, mar
 
 // power compares the minimum detectable change in mean cost with the
 // sensitivity margin (a share of mean cluster cost), and the smallest
-// later-work margin the guard can pass with its margin. The model compares
-// log-normal arms, so the closed form runs on log cost, where a shift of δ
-// changes the arm mean by the ratio exp(δ). The cluster is the randomised unit
-// and carries one outcome per scope, so m = 1; workspace-period cells hold
-// both arms (strata), and their term cancels in the contrast. Below the
+// later-work margin the guard can pass with its margin. Below the
 // minimum cohorts per arm it is not shown: no call is made there anyway.
 func (d *checkData) power(sc checkScope) checkResult {
 	sc.rows = d.evidenceRows(sc, 2)
@@ -1095,12 +1091,23 @@ func (d *checkData) power(sc checkScope) checkResult {
 	if !enough(a, d.s.MinPerArm) {
 		return result("power", sc.name, sc.keep, ev, []part{d.tooFew(a)})
 	}
-	var logs []float64
-	for _, i := range append(slices.Clone(a[0]), a[1]...) {
-		logs = append(logs, math.Log(d.outcomes[i].USD))
+	if !enough(a, 2) {
+		return result("power", sc.name, sc.keep, ev, []part{{verdictNotShown, "power needs two observed outcomes per arm to estimate scale"}})
 	}
-	mdeLog := minimumDetectable(float64(len(a[0])), float64(len(a[1])), 1, 0, stat.StdDev(logs, nil), d.s.PowerAlpha, d.s.Power)
-	relative := math.Expm1(mdeLog)
+	meanVariance := 0.0
+	for _, rows := range a {
+		logs := make([]float64, len(rows))
+		for j, i := range rows {
+			logs[j] = math.Log(d.outcomes[i].USD)
+		}
+		n, v := float64(len(rows)), stat.Variance(logs, nil)
+		meanVariance += v/n + v*v/(2*(n-1))
+	}
+	z := distuv.UnitNormal.Quantile
+	relative := math.Expm1((z(1-d.s.PowerAlpha/2) + z(d.s.Power)) * math.Sqrt(meanVariance))
+	if math.IsNaN(relative) || math.IsInf(relative, 0) {
+		return result("power", sc.name, sc.keep, ev, []part{{verdictNotShown, "cost power could not be estimated"}})
+	}
 	ev["minimum detectable relative change"], ev["decision relative change"] = relative, d.s.SensitivityMargin
 	parts := []part{{powered(relative, d.s.SensitivityMargin), fmt.Sprintf("detectable change %.1f%% of mean cost, need below %.0f%%", 100*relative, 100*d.s.SensitivityMargin)}}
 	if draws, _ := d.laterDraws(sc); draws != nil {

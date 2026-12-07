@@ -122,7 +122,8 @@ func TestPowerUsesDecisionPeriodEvidence(t *testing.T) {
 					want = checkPass
 				} else {
 					normalQuantileSum := 1.959963984540054 + 0.8416212335729143
-					relative = math.Expm1(normalQuantileSum * math.Sqrt(4/float64(2*n-1)))
+					logVariance := float64(n) / float64(n-1)
+					relative = math.Expm1(normalQuantileSum * math.Sqrt(2*logVariance/float64(n)+logVariance*logVariance/float64(n-1)))
 				}
 				if got.Status != want || math.Abs(got.Evidence["minimum detectable relative change"]-relative) > 1e-10 {
 					t.Errorf("period %d: %+v, want %s and detectable change %v", period, got, want, relative)
