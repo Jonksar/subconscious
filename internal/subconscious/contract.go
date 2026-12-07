@@ -382,6 +382,11 @@ func (a app) recordSighting(event hookEvent) error {
 		ctx.Tasks = append(ctx.Tasks, id)
 		store.putContext(session, ctx)
 	}
+	for _, row := range rows { // the step that made the sighting, so settlement can find it
+		if event.ToolUseID != "" && (row["event"] == "task_started" || row["event"] == "task_seen") {
+			row["step"] = event.ToolUseID
+		}
+	}
 	return store.publish(rows, session)
 }
 

@@ -43,6 +43,7 @@ type hookEvent struct {
 	ToolResponse   json.RawMessage `json:"tool_response"`
 	Source         string          `json:"source"`
 	Model          json.RawMessage `json:"model"`
+	ToolUseID      string          `json:"tool_use_id"`
 }
 
 func safeSession(session string) string {

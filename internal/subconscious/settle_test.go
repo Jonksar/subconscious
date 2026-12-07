@@ -58,6 +58,12 @@ func (f *settleFixture) rows(rows ...map[string]any) {
 
 // step adds one main-agent step; agent names a subagent of the session.
 func (f *settleFixture) step(session, agent, id string, at float64, branch string, usd float64, model string) {
+	f.toolStep(session, agent, id, at, branch, usd, model, "")
+}
+
+// toolStep is a step whose message holds a tool_use block with id toolID,
+// written on a second line under the same message id, as the host does.
+func (f *settleFixture) toolStep(session, agent, id string, at float64, branch string, usd float64, model, toolID string) {
 	path := filepath.Join(f.root, "p", session+".jsonl")
 	if agent != "" {
 		path = filepath.Join(f.root, "p", session, "subagents", "agent-"+agent+".jsonl")
@@ -69,6 +75,15 @@ func (f *settleFixture) step(session, agent, id string, at float64, branch strin
 			"usage": map[string]any{"input_tokens": int64(math.Round(usd * 1e6)), "output_tokens": 0}},
 	})
 	f.files[path] = append(f.files[path], string(line))
+	if toolID != "" {
+		line, _ = json.Marshal(map[string]any{
+			"type": "assistant", "timestamp": time.Unix(0, int64(at*1e9)).UTC(), "sessionId": session,
+			"cwd": "/r/wt-" + strings.TrimPrefix(branch, "feat/"), "gitBranch": branch, "isSidechain": agent != "", "agentId": agent,
+			"message": map[string]any{"id": id, "model": model, "content": []any{map[string]any{"type": "tool_use", "id": toolID, "name": "Bash", "input": map[string]any{}}},
+				"usage": map[string]any{"input_tokens": int64(math.Round(usd * 1e6)), "output_tokens": 0}},
+		})
+		f.files[path] = append(f.files[path], string(line))
+	}
 }
 
 func (f *settleFixture) flush() {
@@ -146,7 +161,10 @@ func (r *fakeRunner) run(dir string, timeout time.Duration, name string, args ..
 // ruleFixture: one cluster C in session s1 opened by task A at T+10. Three rules
 // become eligible at T+100: research/prompt and third/turns delivered,
 // other/word:x withheld. Task B starts late, at T+2 days.
-func ruleFixture(t *testing.T) (*settleFixture, string) {
+func ruleFixture(t *testing.T) (*settleFixture, string) { return ruleFixtureWith(t, true) }
+
+// ruleFixtureWith leaves out j1's judging when judged is false.
+func ruleFixtureWith(t *testing.T, judged bool) (*settleFixture, string) {
 	f := newSettleFixture(t)
 	c := clusterID("s1", 1, settleT+10)
 	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10),
@@ -158,7 +176,9 @@ func ruleFixture(t *testing.T) (*settleFixture, string) {
 		started("j1", "research", "prompt", "", "g1", settleT+100),
 		map[string]any{"event": "finished", "job": "j1", "note": "n", "priced_calls": bill(.10), "at": settleT + 110})
 	f.rows(attempt("binding", "j1", "b1", settleT+120, .04)...)
-	f.rows(attempt("judge", "j1", "k1", settleT+3600, .02)...)
+	if judged {
+		f.rows(attempt("judge", "j1", "k1", settleT+3600, .02)...)
+	}
 	f.rows(started("j2", "research", "prompt", "", "g2", settleT+150), started("j3", "other", "word", "x", "g2", settleT+150),
 		started("j4", "third", "turns", "", "g2", settleT+150),
 		map[string]any{"event": "finished", "job": "j2", "note": "n", "priced_calls": bill(.05), "at": settleT + 155},
@@ -560,5 +580,113 @@ func TestHookStartsSettlementWithoutWaitingOrReadingLedger(t *testing.T) {
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
 	if len(spawned) != 1 {
 		t.Fatalf("spawned for a settled cluster: %v", spawned)
+	}
+}
+
+// attribution sets up one task A whose sighting row carries step (or none) at
+// T+10, with steps around it, and returns each step's attributed task by id.
+func attribution(t *testing.T, step string, steps func(f *settleFixture)) map[string]string {
+	t.Helper()
+	f := newSettleFixture(t)
+	seen := taskSeen(taskA, "s1", 1, settleT+10)
+	start := taskStarted(taskA, "feat/a", settleT+10, "s1")
+	if step != "" {
+		seen["step"], start["step"] = step, step
+	}
+	f.rows(segmentStarted("s1", 1, settleT), start, seen)
+	steps(f)
+	f.flush()
+	rows, err := f.a.settleLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := f.a.settleInput(rows, f.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := newSettleIndex(in)
+	got := map[string]string{}
+	for i, st := range x.in.steps {
+		got[st.id] = x.stepTask[i].task
+	}
+	return got
+}
+
+func TestSettleToolSightingAttributesItsTriggeringStep(t *testing.T) {
+	// The tool hook writes its rows at T+10, after the step at T+8 that ran the tool.
+	got := attribution(t, "tu1", func(f *settleFixture) {
+		f.step("s1", "", "x0", settleT+5, "feat/a", 1, "m")
+		f.toolStep("s1", "", "x1", settleT+8, "feat/a", 1, "m", "tu1")
+		f.step("s1", "", "x2", settleT+30, "feat/a", 1, "m")
+	})
+	if got["x0"] != "" || got["x1"] != taskA || got["x2"] != taskA {
+		t.Fatalf("attributed = %v", got)
+	}
+}
+
+func TestSettlePromptSightingAttributesFollowingSteps(t *testing.T) {
+	// A prompt hook precedes the steps: no step id, the first step at or after T+10 starts the task.
+	got := attribution(t, "", func(f *settleFixture) {
+		f.step("s1", "", "x0", settleT+5, "feat/a", 1, "m")
+		f.step("s1", "", "x1", settleT+12, "feat/a", 1, "m")
+		f.step("s1", "", "x2", settleT+20, "feat/a", 1, "m")
+	})
+	if got["x0"] != "" || got["x1"] != taskA || got["x2"] != taskA {
+		t.Fatalf("attributed = %v", got)
+	}
+}
+
+func TestSettleUnknownStepIDFallsBackByTime(t *testing.T) {
+	got := attribution(t, "tu-not-in-transcript", func(f *settleFixture) {
+		f.toolStep("s1", "", "x0", settleT+8, "feat/a", 1, "m", "tu-other")
+		f.step("s1", "", "x1", settleT+12, "feat/a", 1, "m")
+	})
+	if got["x0"] != "" || got["x1"] != taskA {
+		t.Fatalf("attributed = %v", got)
+	}
+}
+
+func TestHookRecordsTheSightingStep(t *testing.T) {
+	h := newHookHarness(t)
+	cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
+	event := contractEvent("s1", cwd)
+	event["tool_use_id"] = "toolu_1"
+	hookRun(t, h.a, []string{"hook", "tool"}, event)
+	for _, kind := range []string{"task_started", "task_seen"} {
+		if rows := hookEvents(t, h.a.state, kind); len(rows) != 1 || rows[0]["step"] != "toolu_1" {
+			t.Fatalf("%s = %v", kind, rows)
+		}
+	}
+}
+
+func TestSettleHoldsSpendOutcomesUntilJudged(t *testing.T) {
+	f, _ := ruleFixtureWith(t, false)
+	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "via": "prompt", "at": settleT + 130})
+	if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130, TurnsLeft: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	_, dry := f.settle(true, &fakeRunner{})
+	if !strings.Contains(dry, `"waiting":"judging"`) {
+		t.Fatalf("dry run does not list the held outcomes:\n%s", dry)
+	}
+	run, _ := f.settle(false, &fakeRunner{})
+	got := outcomesBy(run.rows)
+	for _, kind := range []string{"system_cost ", "rule_cost research", "rule_cost other", "rule_cost third"} {
+		if _, ok := got[kind]; ok {
+			t.Errorf("%s written while a follow-up is pending", kind)
+		}
+	}
+	if _, ok := got["system_acceptance "]; !ok {
+		t.Error("acceptance outcomes are not held")
+	}
+	// The judge runs and records its verdict: the held outcomes are written with its cost.
+	f.rows(attempt("judge", "j1", "k1", settleT+10*day, .02)...)
+	f.rows(map[string]any{"event": "reviewed", "job": "j1", "agent": "research", "verdict": "used", "at": settleT + 10*day + 20})
+	run, _ = f.settle(false, &fakeRunner{})
+	got = outcomesBy(run.rows)
+	settleNear(t, "system spend", got["system_cost "]["spend_usd"], .39)
+	settleNear(t, "research learning", got["rule_cost research"]["learning_usd"], .02)
+	if len(got) != 4 {
+		t.Fatalf("second run wrote %v", got)
 	}
 }

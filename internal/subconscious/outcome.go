@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -16,10 +17,6 @@ import (
 // Outcomes of the design's "Outcome" section, computed from ledger rows and
 // main-agent steps alone. Nothing here reads files except codex logs used to
 // reprice historical calls, and nothing here writes. settle.go does the I/O.
-
-// taskStartGrace is how long a step may precede its task's task_started row
-// and still count as attributed. The plan reads "at or before the step", so 0.
-const taskStartGrace = 0.0
 
 // segKey names one segment of one context.
 type segKey struct {
@@ -53,6 +50,7 @@ type settleExtra struct {
 	SpendUSD     *float64        `json:"spend_usd"`
 	OperatingUSD *float64        `json:"operating_usd"`
 	MissingTasks int             `json:"missing_tasks"`
+	Step         string          `json:"step"` // task_started, task_seen: the tool_use id of the sighting's step
 }
 
 func parseSettleRow(line int, raw []byte) (settleRow, bool) {
@@ -104,6 +102,9 @@ type settleInput struct {
 	now   float64
 	book  priceBook
 	state string
+	// judging holds the delivered jobs whose follow-up judge has not reported:
+	// outcomes carrying their judging spend wait for it.
+	judging map[string]bool
 }
 
 // settleCluster is a replayed cluster with what the ledger adds to it.
@@ -412,7 +413,7 @@ func (x *settleIndex) attributeSteps() {
 		}
 		branch := st.branch
 		if branch == "" || branch == "HEAD" {
-			x.stepTask[i] = x.attributed(taskOfBranch(st.session, "", "", ""), st.at)
+			x.stepTask[i] = x.attributed(taskOfBranch(st.session, "", "", ""))
 			continue
 		}
 		repo, seen := repoOf[st.cwd]
@@ -426,7 +427,7 @@ func (x *settleIndex) attributeSteps() {
 			if repos := byBranch[branch]; len(repos) == 1 {
 				repo = slices.Collect(maps.Keys(repos))[0]
 			} else if len(repos) == 0 && knownBase[branch] {
-				x.stepTask[i] = x.attributed(taskOfBranch(st.session, "", "", ""), st.at)
+				x.stepTask[i] = x.attributed(taskOfBranch(st.session, "", "", ""))
 				continue
 			} else {
 				continue // no task can be named: unattributed
@@ -436,17 +437,63 @@ func (x *settleIndex) attributeSteps() {
 		if !ok {
 			base = defaultBranch(repo)
 		}
-		x.stepTask[i] = x.attributed(taskOfBranch(st.session, repo, branch, base), st.at)
+		x.stepTask[i] = x.attributed(taskOfBranch(st.session, repo, branch, base))
 	}
+	x.dropBeforeFirstStep()
 }
 
-// attributed names t when its task_started is at or before the step.
-func (x *settleIndex) attributed(t task, at time.Time) stepTask {
-	id := t.id()
-	if row, ok := x.started[id]; !ok || row.At > seconds(at)+taskStartGrace {
-		return stepTask{}
+// attributed names t as the step's candidate task; dropBeforeFirstStep decides.
+func (x *settleIndex) attributed(t task) stepTask { return stepTask{task: t.id()} }
+
+// dropBeforeFirstStep unattributes every step that precedes its task's first
+// step in its session. The first step is the one holding the tool_use the
+// session's first task_started or task_seen row names as step; without one
+// (a prompt hook precedes the steps), the first step on the task at or after
+// that row. A task never started, or never sighted in the session, has none.
+func (x *settleIndex) dropBeforeFirstStep() {
+	type pair struct{ session, task string }
+	sighting := map[pair]settleRow{}
+	for _, row := range x.in.rows {
+		if row.Event == "task_started" || row.Event == "task_seen" {
+			if _, ok := sighting[pair{row.Session, row.Task}]; !ok {
+				sighting[pair{row.Session, row.Task}] = row
+			}
+		}
 	}
-	return stepTask{task: id}
+	byTool := map[pair]int{} // (session, tool_use id) → step index
+	for i, st := range x.in.steps {
+		for _, id := range st.toolUses {
+			byTool[pair{st.session, id}] = i
+		}
+	}
+	first := map[pair]float64{}
+	for i, st := range x.in.steps {
+		key := pair{st.session, x.stepTask[i].task}
+		if key.task == "" {
+			continue
+		}
+		start, seen := first[key]
+		if !seen {
+			row, ok := sighting[key]
+			if _, started := x.started[key.task]; !ok || !started {
+				start = math.Inf(1)
+			} else if j, found := byTool[pair{st.session, row.extra.Step}]; row.extra.Step != "" && found && x.in.steps[j].session == st.session {
+				start = seconds(x.in.steps[j].at)
+			} else {
+				start = row.At
+				for k, other := range x.in.steps { // steps are in time order
+					if other.session == st.session && x.stepTask[k].task == key.task && seconds(other.at) >= row.At {
+						start = seconds(other.at)
+						break
+					}
+				}
+			}
+			first[key] = start
+		}
+		if seconds(st.at) < start {
+			x.stepTask[i] = stepTask{}
+		}
+	}
 }
 
 func seconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
@@ -593,9 +640,20 @@ func coversWindow(spans [][2]float64, from, to float64) bool {
 
 // pendingOutcome is one outcome a cluster has, ready or not.
 type pendingOutcome struct {
-	key   string
-	ended bool
-	row   func() map[string]any
+	key     string
+	ended   bool
+	waiting string // why an ended outcome is not written yet
+	row     func() map[string]any
+}
+
+// waitingFor reports judging when any of the cluster's notes awaits its judge.
+func (x *settleIndex) waitingFor(c *settleCluster) string {
+	for _, id := range x.jobOrder {
+		if j := x.jobs[id]; j.cluster == c.ID && x.in.judging[id] {
+			return "judging"
+		}
+	}
+	return ""
 }
 
 func (x *settleIndex) systemCohort(c *settleCluster) []string {
@@ -626,7 +684,8 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 	to, status := x.window(c, from)
 	ended := x.in.now >= to
 	cohort := x.systemCohort(c)
-	out = append(out, pendingOutcome{outcomeKey("system_cost", c.ID, "", ""), ended, func() map[string]any {
+	waiting := x.waitingFor(c)
+	out = append(out, pendingOutcome{outcomeKey("system_cost", c.ID, "", ""), ended, waiting, func() map[string]any {
 		w := x.windowCost(c, from, to, cohort)
 		row := x.outcomeRow("system_cost", c, "", "", from, to, status, w.reason)
 		row["usd"], row["cohort_usd"] = w.total.pointer(), w.cohort.pointer()
@@ -641,7 +700,7 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 		}
 		return x.finish(row, lines, w.steps)
 	}})
-	out = append(out, pendingOutcome{outcomeKey("system_acceptance", c.ID, "", ""), ended, func() map[string]any {
+	out = append(out, pendingOutcome{outcomeKey("system_acceptance", c.ID, "", ""), ended, "", func() map[string]any {
 		accepted, missing, lines := x.acceptance(cohort, from, to, status == statusCensored)
 		return x.acceptanceRow("system_acceptance", c, "", "", from, to, status, cohort, accepted, missing, lines)
 	}})
@@ -651,7 +710,7 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 		ended := x.in.now >= to
 		cohort := rule.cohort()
 		key := agent + "\x00" + stimulus
-		out = append(out, pendingOutcome{outcomeKey("rule_cost", c.ID, agent, stimulus), ended, func() map[string]any {
+		out = append(out, pendingOutcome{outcomeKey("rule_cost", c.ID, agent, stimulus), ended, waiting, func() map[string]any {
 			w := x.windowCost(c, te, to, cohort)
 			row := x.outcomeRow("rule_cost", c, agent, stimulus, te, to, status, w.reason)
 			row["arm"] = armDelivered
@@ -675,7 +734,7 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 			lines := append(append(slices.Clone(c.lines), rule.line), s.lines...)
 			return x.finish(row, lines, append(w.steps, pre.steps...))
 		}})
-		out = append(out, pendingOutcome{outcomeKey("rule_acceptance", c.ID, agent, stimulus), ended, func() map[string]any {
+		out = append(out, pendingOutcome{outcomeKey("rule_acceptance", c.ID, agent, stimulus), ended, "", func() map[string]any {
 			accepted, missing, lines := x.acceptance(cohort, te, to, status == statusCensored)
 			return x.acceptanceRow("rule_acceptance", c, agent, stimulus, te, to, status, cohort, accepted, missing, append(lines, rule.line))
 		}})

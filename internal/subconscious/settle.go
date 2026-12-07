@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -172,11 +173,12 @@ type settleOptions struct {
 
 type settleRun struct {
 	rows    []map[string]any // acceptance_checked then outcome_settled, in order
+	waiting []map[string]any // ended outcomes held for late spend; never written
 	settled []string         // clusters with every outcome written after this run
 }
 
 func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
-	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state}
+	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state, judging: a.pendingJudging(rows)}
 	book, err := readPrices()
 	if err != nil {
 		return in, err
@@ -239,7 +241,13 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 	// 2. Outcomes whose windows have ended.
 	for _, c := range x.clusters {
 		for _, o := range x.outcomes(c) {
-			if o.ended && !x.written[o.key] {
+			switch {
+			case !o.ended || x.written[o.key]:
+			case o.waiting != "":
+				parts := strings.Split(o.key, "\x00") // kind, cluster, agent, stimulus
+				run.waiting = append(run.waiting, map[string]any{"waiting": o.waiting, "kind": parts[0],
+					"cluster": parts[1], "agent": parts[2], "stimulus": parts[3]})
+			default:
 				run.rows = append(run.rows, o.row())
 				x.written[o.key] = true
 			}
@@ -249,7 +257,7 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 		}
 	}
 	if opts.dryRun {
-		for _, row := range run.rows {
+		for _, row := range append(slices.Clone(run.rows), run.waiting...) {
 			if err := encodeJSON(out, row); err != nil {
 				return run, err
 			}
@@ -269,6 +277,49 @@ func (x *settleIndex) settledCluster(c *settleCluster) bool {
 		}
 	}
 	return true
+}
+
+// pendingJudging lists the delivered jobs whose follow-up judge has neither
+// recorded a verdict nor given up: the job is still in its session's follow-up
+// queue, or its follow-up is running.
+func (a app) pendingJudging(rows []settleRow) map[string]bool {
+	session, agent, done := map[string]string{}, map[string]string{}, map[string]bool{}
+	var delivered []string
+	for _, row := range rows {
+		switch row.Event {
+		case "started":
+			session[row.Job] = row.Session
+		case "delivered":
+			if agent[row.Job] == "" {
+				delivered = append(delivered, row.Job)
+			}
+			agent[row.Job] = row.Agent
+		case "reviewed", "checked", "expired":
+			done[row.Job] = true
+		}
+	}
+	pending := map[string]bool{}
+	queues := map[string][]followup{}
+	for _, job := range delivered {
+		s := safeSession(session[job])
+		if done[job] || s == "" {
+			continue
+		}
+		queue, ok := queues[s]
+		if !ok {
+			queue, _ = a.readFollowups(s)
+			queues[s] = queue
+		}
+		if slices.ContainsFunc(queue, func(f followup) bool { return f.Job == job }) {
+			pending[job] = true
+			continue
+		}
+		pid, err := lockPID(filepath.Join(a.state, "running", followupLock(s, agent[job])))
+		if _, statErr := os.Stat(filepath.Join(a.state, "runs", job, "followup.json")); err == nil && pid > 0 && !processGone(pid) && statErr == nil {
+			pending[job] = true
+		}
+	}
+	return pending
 }
 
 // acceptanceCheck returns the acceptance_checked row for an open branch task, or nil.
