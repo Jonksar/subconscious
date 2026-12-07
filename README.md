@@ -31,15 +31,17 @@ irm https://github.com/Jonksar/subconscious/releases/latest/download/install.ps1
 ```
 
 The installers verify the download's SHA-256 and print hook settings with the full path for your
-machine. On macOS and Linux, put `~/.local/bin` on `PATH`. Check that the CLI can list its researchers
-before enabling automatic research:
+machine. They do not edit Claude's settings. On macOS and Linux, put `~/.local/bin` on `PATH`. Check that
+the CLI can list its researchers before enabling automatic research:
 
 ```bash
 subconscious agents
 ```
 
 Add the printed settings to `~/.claude/settings.json`, keeping any hooks already there. On Windows,
-the printed commands quote the full path and use forward slashes. See [Updates](docs/how-it-works.md#updates)
+the printed commands quote the full path and use forward slashes. When upgrading an existing setup,
+keep its `UserPromptSubmit` and `PostToolUse` entries and add `SessionStart` if missing.
+See [Updates](docs/how-it-works.md#updates)
 for automatic and manual updates.
 
 To build from source with Go 1.27 or newer, run `make install` in a clone. It writes
@@ -51,7 +53,8 @@ replace `subconscious` in each command with the quoted absolute path to the bina
 {
   "hooks": {
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "subconscious hook prompt", "timeout": 5}]}],
-    "PostToolUse": [{"hooks": [{"type": "command", "command": "subconscious hook tool", "timeout": 5}]}]
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "subconscious hook tool", "timeout": 5}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": "subconscious hook session", "timeout": 5}]}]
   }
 }
 ```
@@ -72,6 +75,7 @@ replace `subconscious` in each command with the quoted absolute path to the bina
 | `subconscious eval FILE` | Run an eval set against the decision bar |
 | `subconscious utility` | Report recorded spend and comparable decision evidence; [price, record and replay](docs/inventor-utility.md#record-and-replay-comparable-decisions) |
 | `subconscious value [DAYS]` | Estimate each rule's utility per wake from logs alone; without DAYS, also publish the learned wake shares; [method](docs/inventor-utility.md#rule-value), [paper](docs/paper/proactive-agents.html) |
+| `subconscious experiment show [SESSION]` | Inspect recorded segments and tasks; [observation rules](docs/how-it-works.md#sessions-segments-and-tasks) |
 | `subconscious inventor` | Inspect, run and explicitly admit optional inventor candidates; [runbook](docs/inventor-utility.md#run-the-inventor) |
 | `subconscious off` / `on` | Stop or resume research |
 
