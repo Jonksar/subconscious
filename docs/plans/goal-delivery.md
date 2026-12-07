@@ -302,6 +302,33 @@ on the live ledger and verifies each panel against `subconscious estimate` and t
 S9 is called done. The coverage and accuracy panels are added to the dashboard as their slices
 land (S1, S3, S5), so they can be reviewed before the estimate exists.
 
+## Abstract modules
+
+Owner direction (2026-12-07): build each technique as a domain-neutral module named after the
+established method it implements, and prefer an existing library or a published method over an
+invention. A proven concept comes with known properties, known failure modes and reference
+implementations to validate against.
+
+The statistical code knows units, arms, outcomes and costs. It does not know rules, notes,
+sub-minds or sessions. One adapter (`settle.go` and the report) translates between the two.
+
+| Module | Established concept | Design section it serves | Generic interface |
+|---|---|---|---|
+| `assign` | Cluster-randomised trial with Bernoulli assignment, keyed-hash draws, sample-ratio-mismatch audit | Assignment, Assignment audit | unit id, factor, probabilities → arm, recorded draw |
+| `sampler` | NUTS (Hoffman and Gelman), split R-hat and effective sample size (Vehtari et al.) | Inference | log density and gradient → draws, diagnostics |
+| `model` | Multilevel (hierarchical) regression with partial pooling; censored likelihood (Tobit / survival) | Inference, Missing Data | rows of unit, group, arm, outcome, censoring → posterior of arm contrasts |
+| `guard` | Equivalence and non-inferiority testing by region of practical equivalence (ROPE) | Outcome guards, Guard form | posterior draws, margin → pass, fail, not shown |
+| `sensitivity` | Delta adjustment and tipping-point analysis for missing data | Missing Data | fitted model, per-arm shifts → smallest shift that flips a decision |
+| `calibrate` | Simulation-based calibration (Talts et al.), A/A testing, cluster bootstrap, operating characteristics of a sequential rule by replay | Trusting the Estimate | decision rule, data or simulator → error rates, coverage |
+| `power` | Minimum detectable effect for a cluster-randomised design, with intraclass correlation | Power, Workspace dependence | variance components, sizes → detectable effect |
+| `policy` (stage 2) | Bayesian bandit: probability-matching (Thompson) allocation with a floor and a ceiling, posterior-threshold stopping | Calls, Withholding, Wakes | posterior per arm → allocation probabilities, decisions |
+| `budget` (stage 2) | Budgeted exploration (knapsack-constrained sampling) | Exploration budget | costs, cap → sampling shares |
+
+Each module is tested against a reference before it is trusted: published examples or a
+reference implementation run offline (Stan, R `lme4`, `statsmodels`). Where a maintained pure-Go
+library implements the concept, the module wraps it. The library review started on 2026-12-07
+decides that per module, and S6's code is regrouped along these lines before the single gate.
+
 ## Orchestrator acceptance
 
 The orchestrating session is responsible that the numbers are accurate, complete for all sessions
