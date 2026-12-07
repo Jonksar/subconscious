@@ -15,8 +15,21 @@ package subconscious
 //     and under a sceptical prior centred on a harm equal to the acceptance
 //     margin.
 //   - Spend: bootstrap.go. The operating cost C_r and the system's sub-mind
-//     spend S are means of observed per-outcome spend; U_r = G_r − C_r and
+//     spend S are means of per-outcome spend; U_r = G_r − C_r and
 //     N = (1 − h)·gross − S per draw.
+//
+// Censored spend ("Missing Data"). A truncated outcome's spend stops at the
+// same moment as its cost, so the recorded spend is a lower bound too. One
+// assumption covers both: within the window, sub-mind spend accrues in
+// proportion to main-agent cost, so the unobserved remainder of the window
+// would have added the same fraction to each. A truncated row's full spend is
+// therefore its recorded spend times its cost completion factor
+// E[cost | cost > recorded, θ, cluster and workspace-period terms] / recorded,
+// taken from the same posterior draw of the cost model (multilevel.go,
+// completion), which already models the censored cost under uninformative
+// censoring. Each draw of C_r and S is one Bayesian-bootstrap mean of the rows'
+// completed spend, so imputation and sampling uncertainty are both carried.
+// Spend on a missing outcome is used as recorded.
 //
 // Draw names: G/<rule>, C/<rule>, U/<rule>, A/<rule>/<prior>, A/system/<prior>,
 // N/gross, S, N.
@@ -135,6 +148,9 @@ type modelOptions struct {
 	SkipAcceptance  bool // fit the cost model only (tests)
 	NeutralOnly     bool // skip the sceptical acceptance fit (tests)
 	IgnoreCensoring bool // drop censored rows instead of modelling them (tests)
+	// IgnoreSpendCensoring takes a truncated outcome's recorded spend as
+	// complete, as 7d2a067 did (tests).
+	IgnoreSpendCensoring bool
 }
 
 func defaultModelOptions() modelOptions {
@@ -249,6 +265,9 @@ type modelFit struct {
 	Seed      uint64
 	InputHash string
 	Unknown   map[string]string // reported quantities that are unknown, with the reason
+	// completion is the cost completion factor of each censored outcome (by
+	// row index) in every draw, in the order of Draws.
+	completion map[int][]float64
 }
 
 // summary gives the posterior mean and 90% interval of a reported quantity.
@@ -293,9 +312,11 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 		}
 		return "G/" + child
 	}
-	if err := fitMultilevel(d, o.Priors.cost(), o.IgnoreCensoring, o.sampler(0), gain, &fit.drawSet); err != nil {
+	completion, err := fitMultilevel(d, o.Priors.cost(), o.IgnoreCensoring, o.sampler(0), gain, &fit.drawSet)
+	if err != nil {
 		return nil, fmt.Errorf("cost %w", err)
 	}
+	fit.completion = completion
 	gross := fit.Draws["N/gross"]
 	for j := range gross {
 		gross[j] = (1 - o.Holdout) * gross[j] // the overall contrast is per non-holdout cluster
@@ -324,23 +345,36 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 	return fit, nil
 }
 
-// addSpend adds C_r, U_r, S and N. Operating cost and system spend are observed
-// per outcome; their uncertainty is a Bayesian bootstrap of the mean, one weight
-// vector per posterior draw, seeded from the fit seed. An unknown cost makes the
-// mean, and every quantity built on it, unknown.
+// addSpend adds C_r, U_r, S and N. Operating cost and system spend are recorded
+// per outcome and completed for truncated outcomes (see the file comment);
+// their uncertainty is a Bayesian bootstrap of the mean, one weight vector per
+// posterior draw, seeded from the fit seed. An unknown cost makes the mean, and
+// every quantity built on it, unknown.
 func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 	boot := bayesianBootstrap{rng: rand.New(rand.NewPCG(o.Seed, 0xc057))}
 	n := o.Chains * o.Draws
 	mean := func(idx []int, cost func(clusterOutcome) apiCost) ([]float64, bool) {
 		values := make([]float64, len(idx))
+		factors := make([][]float64, len(idx)) // nil: recorded spend is complete
 		for i, r := range idx {
 			c := cost(rows[r])
 			if !c.known {
 				return nil, false
 			}
 			values[i] = c.usd
+			if !o.IgnoreSpendCensoring && rows[r].Status == statusCensored {
+				factors[i] = fit.completion[r]
+				if len(factors[i]) != n {
+					return nil, false
+				}
+			}
 		}
-		return boot.means(values, n), true
+		return boot.means(n, len(values), func(j, i int) float64 {
+			if factors[i] == nil {
+				return values[i]
+			}
+			return values[i] * factors[i][j]
+		}), true
 	}
 	for c, name := range d.children {
 		if len(d.byChild[c]) == 0 {

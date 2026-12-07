@@ -38,6 +38,19 @@ type simParams struct {
 	TasksMean       float64 // cohort size is 1 + Poisson(TasksMean)
 	OperatingUSD    float64 // mean operating cost per rule outcome; 0 gives a known zero
 	SpendUSD        float64 // mean sub-mind spend per non-holdout cluster; 0 gives a known zero
+	// OperatingShare and SpendShare, when positive, replace OperatingUSD and
+	// SpendUSD: the full spend is the share, times log-normal noise of mean 1,
+	// times the outcome's full cost. This is the model's spend assumption: spend
+	// accrues in proportion to cost at a rate unrelated to how long the window
+	// runs. With OperatingUSD and SpendUSD the full spend is unrelated to the
+	// cost, so the rate falls as the window grows and the assumption fails
+	// under censoring.
+	OperatingShare, SpendShare float64
+	// A truncated window reports only the spend incurred before truncation:
+	// spend accrues in proportion to cost, so it is cut by the same fraction
+	// (observed cost / full cost). UncensoredSpend reports the full spend
+	// instead, as the simulator did before spend was censored.
+	UncensoredSpend bool
 }
 
 func (p simParams) ruleNames() []string {
@@ -92,12 +105,16 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 		if !holdout {
 			arm, effect, lam = 1, ct.OverallEffect[period], ct.LambdaOverall
 		}
-		p.drawCost(rng, &sys, arm, loc, scale, effect, lam, cut)
+		observed, full := p.drawCost(rng, &sys, arm, loc, scale, effect, lam, cut)
 		p.drawAcceptance(rng, &sys, arm, at.InterceptOverall+at.Block[period]+v+xa, at.OverallEffect)
 		sys.Operating = apiCost{known: true}
 		sys.Spend = apiCost{known: true}
-		if !holdout && p.SpendUSD > 0 {
-			sys.Spend.usd = p.SpendUSD * math.Exp(0.5*rng.NormFloat64()-0.125)
+		switch {
+		case holdout:
+		case p.SpendShare > 0:
+			sys.Spend.usd = p.SpendShare * math.Exp(0.5*rng.NormFloat64()-0.125) * full * observed
+		case p.SpendUSD > 0:
+			sys.Spend.usd = p.SpendUSD * math.Exp(0.5*rng.NormFloat64()-0.125) * observed
 		}
 		rows = append(rows, sys)
 		if holdout {
@@ -117,15 +134,18 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 			if arm == 1 {
 				effect, lam = ct.Effect[r*P+period], ct.Lambda[r]
 			}
-			p.drawCost(rng, &o, arm, ct.Alpha+ct.Base[r]+common, ct.Sigma, effect, lam, cut)
+			observed, full := p.drawCost(rng, &o, arm, ct.Alpha+ct.Base[r]+common, ct.Sigma, effect, lam, cut)
 			effA := 0.0
 			if arm == 1 {
 				effA = at.Effect[r]
 			}
 			p.drawAcceptance(rng, &o, arm, at.Intercept+at.Block[period]+at.Base[r]+v+xa, effA)
 			o.Operating = apiCost{known: true}
-			if p.OperatingUSD > 0 {
-				o.Operating.usd = p.OperatingUSD * math.Exp(0.5*rng.NormFloat64()-0.125)
+			switch {
+			case p.OperatingShare > 0:
+				o.Operating.usd = p.OperatingShare * math.Exp(0.5*rng.NormFloat64()-0.125) * full * observed
+			case p.OperatingUSD > 0:
+				o.Operating.usd = p.OperatingUSD * math.Exp(0.5*rng.NormFloat64()-0.125) * observed
 			}
 			o.Spend = apiCost{known: true}
 			rows = append(rows, o)
@@ -134,8 +154,11 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 	return rows
 }
 
-// drawCost sets USD and Status. loc and scale are the withheld arm's; arm 1 is treated.
-func (p simParams) drawCost(rng *rand.Rand, o *clusterOutcome, arm int, loc, scale, effect, lam, cut float64) {
+// drawCost sets USD and Status. loc and scale are the withheld arm's; arm 1 is
+// treated. It returns the share of the window's spend that is observed (the
+// observed over the full cost for a censored outcome, 1 otherwise) and the full
+// cost.
+func (p simParams) drawCost(rng *rand.Rand, o *clusterOutcome, arm int, loc, scale, effect, lam, cut float64) (float64, float64) {
 	z := rng.NormFloat64()
 	var logY, cLoc, cScale float64
 	if p.TailOnly {
@@ -152,12 +175,17 @@ func (p simParams) drawCost(rng *rand.Rand, o *clusterOutcome, arm int, loc, sca
 	// from the same distribution falls below the cost half the time.
 	censorDraw, missingDraw := rng.Float64(), rng.Float64()
 	censorAt := cLoc + cScale*rng.NormFloat64()
+	observed := 1.0
 	if censorDraw < 2*p.Censor[arm] && censorAt < logY {
 		o.Status, o.USD = statusCensored, math.Exp(censorAt)
+		if !p.UncensoredSpend {
+			observed = math.Exp(censorAt - logY)
+		}
 	}
 	if missingDraw < p.Missing[arm] {
-		o.Status, o.USD = statusMissing, 0
+		o.Status, o.USD, observed = statusMissing, 0, 1
 	}
+	return observed, math.Exp(logY)
 }
 
 func (p simParams) drawAcceptance(rng *rand.Rand, o *clusterOutcome, arm int, eta, effect float64) {

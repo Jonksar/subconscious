@@ -102,6 +102,7 @@ type multilevelTarget struct {
 	// a zero slot; scale indexes sigma, sigmaOverall, sigmaOverall·e^lambdaOverall,
 	// then sigma·e^lambda[c].
 	packed                []packedRow
+	src                   []int // design row of each packed row
 	groups                []unitGroup
 	xs                    []float64 // covariates of packed rows, k per row
 	resid                 []float64 // scratch: residuals of rows in integrated units
@@ -159,6 +160,7 @@ func (t *multilevelTarget) pack() int {
 				explicit++
 			}
 			t.packed = append(t.packed, pr)
+			t.src = append(t.src, i)
 			t.xs = append(t.xs, row.x...)
 		}
 		g.end = int32(len(t.packed))
@@ -510,16 +512,82 @@ func armMeanContrasts(d *design, t multilevelTruth) map[string]float64 {
 	return out
 }
 
+// completion gives, for every censored row this draw models, its design row and
+// the completion factor E[Value | Value > bound, θ, u, w] / bound: the expected
+// full value over the observed bound given this draw's parameters, its unit term
+// u and its cell term w. For log(Value) ~ N(μ, s²) truncated below at log c,
+//
+//	E[Value | Value > c] = exp(μ + s²/2) · Φ((μ + s² − log c)/s) / Φ((μ − log c)/s).
+//
+// A quantity that accrues in proportion to Value over the same truncated span
+// grows by the same factor had the span run to completion.
+func (t *multilevelTarget) completion(q []float64) ([]int, []float64) {
+	scratch := make([]float64, t.dim())
+	t.logp(q, scratch) // sets level, shift, scale, w and the residuals of uncensored rows
+	k := t.d.k
+	beta := q[t.oBeta : t.oBeta+k]
+	location := func(i int) float64 {
+		row := &t.packed[i]
+		loc := t.level[row.level] + t.blockEff[row.block] + t.w[row.wp] - t.shift[row.shift]
+		for j, xv := range t.xs[i*k : i*k+k] {
+			loc += xv * beta[j]
+		}
+		return loc
+	}
+	sdU := math.Exp(q[t.oLsdU])
+	tau2 := sdU * sdU
+	var rows []int
+	var factors []float64
+	for _, g := range t.groups {
+		if g.explicit < 0 {
+			continue
+		}
+		// The unit term as logp builds it: u = m + √v·z given the uncensored rows.
+		var a, b float64
+		for i := int(g.start); i < int(g.end); i++ {
+			if row := &t.packed[i]; !row.censored {
+				s := t.scale[row.scale]
+				w := 1 / (s * s)
+				a += w
+				b += t.resid[i] * w
+			}
+		}
+		den := 1 + tau2*a
+		u := tau2*b/den + math.Sqrt(tau2/den)*q[t.oZU+int(g.explicit)]
+		for i := int(g.start); i < int(g.end); i++ {
+			row := &t.packed[i]
+			if !row.censored {
+				continue
+			}
+			s := t.scale[row.scale]
+			mu := location(i) + u
+			upper, _ := logPhiAndHazard((mu + s*s - row.logY) / s)
+			lower, _ := logPhiAndHazard((mu - row.logY) / s)
+			rows = append(rows, t.src[i])
+			factors = append(factors, math.Exp(mu+s*s/2-row.logY+upper-lower))
+		}
+	}
+	return rows, factors
+}
+
 // fitMultilevel samples the model and adds draws of each arm contrast to ds,
-// named key(child), key("") for the overall comparison.
+// named key(child), key("") for the overall comparison. It also returns, per
+// censored design row, the completion factor of every draw in the order of ds.
 func fitMultilevel(d *design, pr multilevelPriors, ignoreCensoring bool, so samplerOptions,
-	key func(child string) string, ds *drawSet) error {
+	key func(child string) string, ds *drawSet) (map[int][]float64, error) {
+	completion := map[int][]float64{}
 	quantities := func(t logDensity, q []float64) map[string]float64 {
+		target := t.(*multilevelTarget)
 		out := map[string]float64{}
-		for name, c := range armMeanContrasts(d, t.(*multilevelTarget).truth(q)) {
+		for name, c := range armMeanContrasts(d, target.truth(q)) {
 			out[key(name)] = c
+		}
+		rows, factors := target.completion(q)
+		for j, r := range rows {
+			completion[r] = append(completion[r], factors[j])
 		}
 		return out
 	}
-	return runTarget(func() logDensity { return newMultilevelTarget(d, pr, ignoreCensoring) }, quantities, so, ds)
+	err := runTarget(func() logDensity { return newMultilevelTarget(d, pr, ignoreCensoring) }, quantities, so, ds)
+	return completion, err
 }

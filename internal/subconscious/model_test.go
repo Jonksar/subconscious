@@ -670,10 +670,12 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 	p.Censor = [2]float64{0.15, 0.05}
 	p.Missing = [2]float64{0.05, 0.05}
 	p.OperatingUSD, p.SpendUSD = 0.03, 0.2
+	p.UncensoredSpend = true // the data as 7d2a067 simulated it
 	rows := simulate(p, 17)
 	o := defaultModelOptions()
 	o.Seed = 5
 	o.Warmup, o.Draws = 400, 600
+	o.IgnoreSpendCensoring = true // as 7d2a067 modelled spend
 	fit, err := fitModel(rows, o)
 	if err != nil {
 		t.Fatal(err)
@@ -719,6 +721,80 @@ func TestStatisticalCodeIsDomainNeutral(t *testing.T) {
 			if m := banned.FindString(line); m != "" {
 				t.Errorf("%s:%d mentions %q: %s", file, i+1, m, strings.TrimSpace(line))
 			}
+		}
+	}
+}
+
+// TestModelCensorsSpendWithItsOutcome: when the delivered arm is cut short far
+// more often than the withheld arm, taking a truncated window's spend as
+// complete understates C_r and S and so overstates U_r and N; completing it with
+// the cost model's remaining fraction recovers them.
+func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
+	t.Parallel()
+	p := fixedSim(1000, 2, testRules(1, 1), 0.2)
+	p.Censor = [2]float64{0.05, 0.4}
+	p.OperatingShare, p.SpendShare = 0.3, 0.25
+	rows := simulate(p, 51)
+	d, _ := newModelDesign(rows)
+	// The truth is this sample's full spend: the same draws, never truncated.
+	full := p
+	full.UncensoredSpend = true
+	sampleMean := func(spend func(clusterOutcome) float64, keep func(clusterOutcome) bool) float64 {
+		s, n := 0.0, 0
+		for _, r := range simulate(full, 51) {
+			if keep(r) {
+				s += spend(r)
+				n++
+			}
+		}
+		return s / float64(n)
+	}
+	trueC := sampleMean(func(r clusterOutcome) float64 { return r.Operating.usd }, func(r clusterOutcome) bool { return !r.system() })
+	trueS := sampleMean(func(r clusterOutcome) float64 { return r.Spend.usd }, clusterOutcome.system)
+	o := testModelOptions(51)
+	o.SkipAcceptance = true
+	fit, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same posterior, spend taken as observed.
+	ignored := &modelFit{drawSet: drawSet{Draws: map[string][]float64{}}, Unknown: map[string]string{}}
+	for _, k := range []string{"G/" + p.ruleNames()[0], "N/gross"} {
+		ignored.Draws[k] = fit.Draws[k]
+	}
+	oi := o
+	oi.IgnoreSpendCensoring = true
+	addSpend(rows, d, oi, ignored)
+
+	name := p.ruleNames()[0]
+	gains := p.trueGains(d)
+	truth := map[string]float64{
+		"C/" + name: trueC,
+		"U/" + name: gains[name] - trueC,
+		"S":         trueS,
+		"N":         (1-o.Holdout)*gains[""] - trueS,
+	}
+	for _, q := range []string{"C/" + name, "S"} {
+		m, lo, hi, _ := fit.summary(q)
+		im, ilo, ihi, _ := ignored.summary(q)
+		t.Logf("%s true %.4f; modelled %.4f [%.4f, %.4f]; taken as observed %.4f [%.4f, %.4f]", q, truth[q], m, lo, hi, im, ilo, ihi)
+		if truth[q] < lo || truth[q] > hi {
+			t.Errorf("%s: true %.4f outside the modelled interval [%.4f, %.4f]", q, truth[q], lo, hi)
+		}
+		if !(ihi < truth[q]) {
+			t.Errorf("%s: taken as observed, interval [%.4f, %.4f] does not lie below the true %.4f", q, ilo, ihi, truth[q])
+		}
+	}
+	for _, q := range []string{"U/" + name, "N"} {
+		m, lo, hi, _ := fit.summary(q)
+		im, _, _, _ := ignored.summary(q)
+		t.Logf("%s true %.4f; modelled %.4f [%.4f, %.4f]; taken as observed %.4f", q, truth[q], m, lo, hi, im)
+		if truth[q] < lo || truth[q] > hi {
+			t.Errorf("%s: true %.4f outside the modelled interval [%.4f, %.4f]", q, truth[q], lo, hi)
+		}
+		// Same cost posterior, so the whole gap is the spend bias.
+		if gap := im - m; gap < 0.05 {
+			t.Errorf("%s: ignoring spend censoring moved the mean by only %.4f", q, gap)
 		}
 	}
 }
