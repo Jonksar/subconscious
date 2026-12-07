@@ -370,25 +370,53 @@ type ledgerRow struct {
 	Arm         *bool               `json:"arm"`
 	Draw        float64             `json:"draw"`
 	CohortTasks []string            `json:"-"` // rule_eligible's cohort; see UnmarshalJSON
+	TaskCount   int                 `json:"-"` // outcome_settled's tasks, a count; see UnmarshalJSON
 }
 
-// UnmarshalJSON reads "cohort" in both shapes the ledger holds: an inventor
-// cohort name into Cohort, rule_eligible's task ids into CohortTasks.
+// UnmarshalJSON reads the three fields the ledger holds in two shapes each:
+// cohort is an inventor cohort name (Cohort) or rule_eligible's task ids
+// (CohortTasks); tasks is a list of task ids (Tasks) or outcome_settled's count
+// (TaskCount); arm is rule_eligible's bool or outcome_settled's arm name, both
+// read into Arm as true for the withheld arm. Any other mismatch is an error.
 func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 	type plain ledgerRow
 	row := struct {
 		*plain
 		Cohort json.RawMessage `json:"cohort"`
+		Tasks  json.RawMessage `json:"tasks"`
+		Arm    json.RawMessage `json:"arm"`
 	}{plain: (*plain)(r)}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
 	}
-	if text := bytes.TrimSpace(row.Cohort); len(text) > 0 && text[0] == '[' {
-		return json.Unmarshal(text, &r.CohortTasks)
-	} else if len(text) > 0 && string(text) != "null" {
-		return json.Unmarshal(text, &r.Cohort)
+	present := func(raw json.RawMessage) []byte {
+		if text := bytes.TrimSpace(raw); len(text) > 0 && string(text) != "null" {
+			return text
+		}
+		return nil
 	}
-	return nil
+	// The second shape is accepted only on the event the plan gives it to;
+	// anywhere else a mistyped field stays an error.
+	var errs []error
+	if text := present(row.Cohort); text != nil && r.Event == "rule_eligible" {
+		errs = append(errs, json.Unmarshal(text, &r.CohortTasks))
+	} else if text != nil {
+		errs = append(errs, json.Unmarshal(text, &r.Cohort))
+	}
+	if text := present(row.Tasks); text != nil && r.Event == "outcome_settled" {
+		errs = append(errs, json.Unmarshal(text, &r.TaskCount))
+	} else if text != nil {
+		errs = append(errs, json.Unmarshal(text, &r.Tasks))
+	}
+	if text := present(row.Arm); text != nil && r.Event == "outcome_settled" {
+		var name string
+		errs = append(errs, json.Unmarshal(text, &name))
+		withheld := name == armWithheld
+		r.Arm = &withheld
+	} else if text != nil {
+		errs = append(errs, json.Unmarshal(text, &r.Arm))
+	}
+	return errors.Join(errs...)
 }
 
 func (a app) readLedger() ([]ledgerRow, error) {

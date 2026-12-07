@@ -47,7 +47,8 @@ type cluster struct {
 	Closed        string             `json:"closed,omitempty"` // complete or collision
 	Measured      bool               `json:"measured"`         // started while learning was on
 	Holdout       bool               `json:"holdout"`
-	Arms          map[string]ruleArm `json:"arms,omitempty"` // by agent/stimulus
+	Settled       bool               `json:"settled,omitempty"` // every outcome written by settlement
+	Arms          map[string]ruleArm `json:"arms,omitempty"`    // by agent/stimulus
 }
 
 // ruleArm is a rule's assignment in a cluster, drawn when it became eligible.
@@ -399,6 +400,7 @@ type memClusters struct {
 	order    []string
 	started  int
 	segments map[[2]string]string // (session, segment) → coverage bucket
+	owners   map[segKey]string    // (session, segment) → the cluster it ran in, for settlement
 }
 
 func (m *memClusters) context(session string) contextState { return m.contexts[session] }
@@ -425,6 +427,9 @@ func (m *memClusters) cover(session string, ctx contextState) {
 	}
 	if current := m.segments[key]; current == "" || rank[bucket] > rank[current] {
 		m.segments[key] = bucket
+	}
+	if own := (segKey{session, ctx.Segment}); ctx.Cluster != "" && m.owners[own] == "" {
+		m.owners[own] = ctx.Cluster
 	}
 }
 
@@ -457,7 +462,7 @@ type replayed struct {
 
 func replayClusters(rows []ledgerRow, set clusterSettings) replayed {
 	m := &memClusters{contexts: map[string]contextState{}, tasks: map[string]taskState{},
-		clusters: map[string]cluster{}, segments: map[[2]string]string{}}
+		clusters: map[string]cluster{}, segments: map[[2]string]string{}, owners: map[segKey]string{}}
 	out := replayed{store: m}
 	type info struct{ kind, workspace string }
 	tasks := map[string]info{}

@@ -1,11 +1,15 @@
 package subconscious
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,23 +36,23 @@ func testRules(n int, rate float64) []simRule {
 func fixedSim(clusters, periods int, rules []simRule, effect float64) simParams {
 	names := simParams{Rules: rules}.ruleNames()
 	P, R := periods, len(rules)
-	ct := costTruth{Rules: names, Periods: simParams{Periods: P}.periodList(),
-		Alpha: 0.5, AlphaSys: 1.2, Sigma: 0.9, SigmaSys: 0.9,
-		Period: make([]float64, P), Base: make([]float64, R), Effect: make([]float64, R*P),
-		Lambda: make([]float64, R), SysEffect: make([]float64, P), ClusterSD: 0.3, WPSD: 0.2,
+	ct := multilevelTruth{Children: names, Blocks: simParams{Periods: P}.periodList(),
+		Alpha: 0.5, AlphaOverall: 1.2, Sigma: 0.9, SigmaOverall: 0.9,
+		Block: make([]float64, P), Base: make([]float64, R), Effect: make([]float64, R*P),
+		Lambda: make([]float64, R), OverallEffect: make([]float64, P), UnitSD: 0.3, CellSD: 0.2,
 		Beta: []float64{0.3, -0.2}}
 	for i := range ct.Effect {
 		ct.Effect[i] = effect
 	}
-	for p := range ct.SysEffect {
-		ct.SysEffect[p] = effect
+	for p := range ct.OverallEffect {
+		ct.OverallEffect[p] = effect
 	}
 	for r := range ct.Base {
 		ct.Base[r] = 0.1 * float64(r%3-1)
 	}
-	at := acceptTruth{Rules: names, Periods: ct.Periods, Intercept: 1.4, InterceptSys: 1.4,
-		Period: make([]float64, P), Base: make([]float64, R), Effect: make([]float64, R),
-		ClusterSD: 0.3, Beta: []float64{0.2, 0}}
+	at := logisticTruth{Children: names, Blocks: ct.Blocks, Intercept: 1.4, InterceptOverall: 1.4,
+		Block: make([]float64, P), Base: make([]float64, R), Effect: make([]float64, R),
+		UnitSD: 0.3, Beta: []float64{0.2, 0}}
 	return simParams{Clusters: clusters, Periods: P, Workspaces: 6, Rules: rules, Holdout: 0.1,
 		Withhold: 0.3, Features: 2, Cost: ct, Accept: at, TailCut: 0.9, TailFactor: 1, TasksMean: 2}
 }
@@ -56,7 +60,7 @@ func fixedSim(clusters, periods int, rules []simRule, effect float64) simParams 
 func testModelOptions(seed uint64) modelOptions {
 	o := defaultModelOptions()
 	o.Seed = seed
-	o.Warmup, o.Draws = 300, 250
+	o.Warmup, o.Draws = 300, 500
 	return o
 }
 
@@ -71,20 +75,20 @@ func TestModelGradientsMatchFiniteDifferences(t *testing.T) {
 	}
 	var censored, missing int
 	for _, r := range d.rows {
-		censored += boolInt(r.status == statusCensored)
-		missing += boolInt(r.status == statusMissing)
+		censored += boolInt(r.censored)
+		missing += boolInt(r.missing)
 	}
 	if censored == 0 || missing == 0 {
 		t.Fatalf("fixture lacks censored (%d) or missing (%d) rows", censored, missing)
 	}
 	for _, ignore := range []bool{false, true} {
-		cost := newCostTarget(d, defaultModelPriors(), ignore)
-		if ignore == (cost.lay.size["zCluster"] > 0) {
-			t.Fatalf("ignoreCensoring %v: %d explicit cluster terms", ignore, cost.lay.size["zCluster"])
+		cost := newMultilevelTarget(d, defaultModelPriors().cost(), ignore)
+		if ignore == (cost.lay.size["zUnit"] > 0) {
+			t.Fatalf("ignoreCensoring %v: %d explicit unit terms", ignore, cost.lay.size["zUnit"])
 		}
 		checkGradients(t, "cost", cost, &cost.lay)
 	}
-	accept := newAcceptTarget(d, defaultModelPriors(), defaultModelPriors().scepticalCentre())
+	accept := newLogisticTarget(d, defaultModelPriors().accept(), defaultModelPriors().scepticalCentre())
 	checkGradients(t, "acceptance", accept, &accept.lay)
 }
 
@@ -192,7 +196,7 @@ func TestSamplerFailsOnDivergencesAndRhat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fit := &modelFit{Draws: map[string][]float64{}}
+	fit := &drawSet{Draws: map[string][]float64{}}
 	if err := collectDraws(res, correlatedNormal{}, q, fit); err == nil || !strings.Contains(err.Error(), "divergent") {
 		t.Fatalf("got %v, want a divergence failure", err)
 	}
@@ -205,9 +209,91 @@ func TestSamplerFailsOnDivergencesAndRhat(t *testing.T) {
 		}
 		stuck = append(stuck, ch)
 	}
-	fit = &modelFit{Draws: map[string][]float64{}}
+	fit = &drawSet{Draws: map[string][]float64{}}
 	if err := collectDraws(stuck, correlatedNormal{}, q, fit); err == nil || !strings.Contains(err.Error(), "R-hat") {
 		t.Fatalf("got %v, want an R-hat failure", err)
+	}
+}
+
+// arChains draws m chains of n values of a stationary AR(1) process with
+// coefficient rho and unit marginal variance.
+func arChains(m, n int, rho float64, seed uint64) [][]float64 {
+	rng := rand.New(rand.NewPCG(seed, 9))
+	chains := make([][]float64, m)
+	innov := math.Sqrt(1 - rho*rho)
+	for c := range chains {
+		x := rng.NormFloat64()
+		for range n {
+			x = rho*x + innov*rng.NormFloat64()
+			chains[c] = append(chains[c], x)
+		}
+	}
+	return chains
+}
+
+func TestEffectiveSampleSizeOfIndependentDraws(t *testing.T) {
+	chains := arChains(4, 1000, 0, 1)
+	n := 4000.0
+	bulk, tail := bulkESS(chains), tailESS(chains)
+	t.Logf("iid: bulk-ESS %.0f tail-ESS %.0f of %.0f", bulk, tail, n)
+	if math.Abs(bulk/n-1) > 0.1 || math.Abs(tail/n-1) > 0.1 {
+		t.Fatalf("bulk-ESS %.0f, tail-ESS %.0f, want %.0f within 10%%", bulk, tail, n)
+	}
+}
+
+func TestEffectiveSampleSizeOfAutocorrelatedDraws(t *testing.T) {
+	const rho = 0.9
+	chains := arChains(4, 10000, rho, 2)
+	want := 40000 * (1 - rho) / (1 + rho)
+	bulk, tail := bulkESS(chains), tailESS(chains)
+	t.Logf("AR(1) rho %.1f: bulk-ESS %.0f tail-ESS %.0f, theory %.0f", rho, bulk, tail, want)
+	if math.Abs(bulk/want-1) > 0.25 {
+		t.Fatalf("bulk-ESS %.0f, want %.0f within 25%%", bulk, want)
+	}
+	// The quantile indicators of an AR(1) mix faster than the values, never slower.
+	if tail < 0.75*want {
+		t.Fatalf("tail-ESS %.0f, want at least %.0f", tail, 0.75*want)
+	}
+}
+
+func TestFitGateFailsOnLowEffectiveSampleSize(t *testing.T) {
+	q := func(_ logDensity, q []float64) map[string]float64 { return map[string]float64{"x": q[0]} }
+	asResults := func(chains [][]float64) []chainResult {
+		var res []chainResult
+		for _, ch := range chains {
+			r := chainResult{}
+			for _, v := range ch {
+				r.draws = append(r.draws, []float64{v, 0})
+			}
+			res = append(res, r)
+		}
+		return res
+	}
+	// Well mixed: passes, and the minima are recorded.
+	fit := &drawSet{Draws: map[string][]float64{}}
+	if err := collectDraws(asResults(arChains(4, 500, 0, 3)), correlatedNormal{}, q, fit); err != nil {
+		t.Fatalf("iid draws failed the gate: %v", err)
+	}
+	if fit.MinBulkESS < 400 || fit.MinTailESS < 400 {
+		t.Fatalf("recorded bulk-ESS %.0f tail-ESS %.0f", fit.MinBulkESS, fit.MinTailESS)
+	}
+	// Sticky chains that agree with each other (R-hat passes) but carry few
+	// independent draws.
+	sticky := arChains(4, 500, 0.98, 4)
+	fit = &drawSet{Draws: map[string][]float64{}}
+	err := collectDraws(asResults(sticky), correlatedNormal{}, q, fit)
+	t.Logf("sticky: R-hat %.4f bulk-ESS %.0f tail-ESS %.0f: %v", splitRhat(sticky), bulkESS(sticky), tailESS(sticky), err)
+	if err == nil || !strings.Contains(err.Error(), "ESS") {
+		t.Fatalf("got %v, want an ESS failure", err)
+	}
+	// One chain stuck at a single value among three that move.
+	stuck := arChains(4, 500, 0, 5)
+	for i := range stuck[0] {
+		stuck[0][i] = 0.1
+	}
+	fit = &drawSet{Draws: map[string][]float64{}}
+	if err := collectDraws(asResults(stuck), correlatedNormal{}, q, fit); err == nil {
+		t.Fatal("a stuck chain passed the gate")
 	}
 }
 
@@ -400,7 +486,7 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 			panic(err)
 		}
 		name := p.ruleNames()[0]
-		if len(d.byRule[slices.Index(d.rules, name)]) == 0 || len(d.system) == 0 {
+		if len(d.byChild[slices.Index(d.children, name)]) == 0 || len(d.overall) == 0 {
 			panic(fmt.Sprintf("rep %d lacks rows for %s or the system", rep, name))
 		}
 		o := testModelOptions(uint64(rep) + 1)
@@ -419,7 +505,7 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 		truths := map[string]float64{
 			"G": gains[name],
 			"N": (1 - p.Holdout) * gains[""],
-			"A": acceptEffects(d, at)[name],
+			"A": probabilityContrasts(d, at)[name],
 		}
 		draws := map[string][]float64{"G": fit.Draws["G/"+name], "N": fit.Draws["N"], "A": fit.Draws["A/"+name+"/neutral"]}
 		for q, truth := range truths {
@@ -539,7 +625,8 @@ func TestModelDeploymentSizeFitTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fit after %s: %v", elapsed, err)
 	}
-	t.Logf("%d rows, %d clusters, %d rules: fit in %s, max R-hat %.4f", len(rows), p.Clusters, len(rules), elapsed, fit.MaxRhat)
+	t.Logf("%d rows, %d clusters, %d rules: fit in %s, max R-hat %.4f, min bulk-ESS %.0f, min tail-ESS %.0f",
+		len(rows), p.Clusters, len(rules), elapsed, fit.MaxRhat, fit.MinBulkESS, fit.MinTailESS)
 	var widths []float64
 	for _, name := range p.ruleNames() {
 		_, lo, hi, _ := fit.summary("G/" + name)
@@ -564,4 +651,150 @@ func meanUSD(rows []clusterOutcome) float64 {
 		}
 	}
 	return s / float64(n)
+}
+
+func drawsDigest(draws []float64) string {
+	h := sha256.New()
+	for _, v := range draws {
+		_ = binary.Write(h, binary.LittleEndian, math.Float64bits(v))
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// TestRegroupedModelGivesPinnedDraws pins the draws of the model as it stood
+// before the domain-neutral split (commit 7d2a067): the split must not change a
+// single bit of any reported quantity.
+func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
+	t.Parallel()
+	p := fixedSim(80, 2, testRules(4, 0.7), 0.15)
+	p.Censor = [2]float64{0.15, 0.05}
+	p.Missing = [2]float64{0.05, 0.05}
+	p.OperatingUSD, p.SpendUSD = 0.03, 0.2
+	p.UncensoredSpend = true // the data as 7d2a067 simulated it
+	rows := simulate(p, 17)
+	o := defaultModelOptions()
+	o.Seed = 5
+	o.Warmup, o.Draws = 400, 600
+	o.IgnoreSpendCensoring = true // as 7d2a067 modelled spend
+	fit, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"A/ma/saa/neutral": "b9aefad511299c6d", "A/ma/saa/sceptical": "0b90b62002443183",
+		"A/ma/sba/neutral": "27aa3c92e683c9a1", "A/ma/sba/sceptical": "af1751a07df9391c",
+		"A/ma/sca/neutral": "2edeb3a3a3cfdc56", "A/ma/sca/sceptical": "ad02a59a2bb3940c",
+		"A/mb/sda/neutral": "ca99716f0d470985", "A/mb/sda/sceptical": "0f1024201f4d6823",
+		"A/system/neutral": "02cdbc27ec21fdd1", "A/system/sceptical": "48a31e712e1f909a",
+		"C/ma/saa": "4a65d1f5098843db", "C/ma/sba": "d02cc3807a1cad91",
+		"C/ma/sca": "e5781c80c04f5ec0", "C/mb/sda": "1ce33cf1cd3fa54d",
+		"G/ma/saa": "a0aa4b2b58724ab6", "G/ma/sba": "691d42bcc684ec66",
+		"G/ma/sca": "73ee9e7e42e4c900", "G/mb/sda": "b975db047b58e5d4",
+		"N": "09cef8b1600154fb", "N/gross": "92ab5a323b52b60b", "S": "6a0c0893d0f79419",
+		"U/ma/saa": "d085071763c379f7", "U/ma/sba": "0d71d9009f5fa9bc",
+		"U/ma/sca": "d9cb469618b5f2a4", "U/mb/sda": "82c1c7ed5004aba0",
+	}
+	got := map[string]string{}
+	for name, draws := range fit.Draws {
+		got[name] = drawsDigest(draws)
+	}
+	if !reflect.DeepEqual(got, want) {
+		for _, name := range sortedKeys(want) {
+			if got[name] != want[name] {
+				t.Errorf("%s: digest %q, want %q", name, got[name], want[name])
+			}
+		}
+		t.Fatalf("draws differ from the pinned model (%d quantities, want %d)", len(got), len(want))
+	}
+}
+
+// TestStatisticalCodeIsDomainNeutral keeps product words out of the generic
+// statistical files; estimate.go is the only adapter.
+func TestStatisticalCodeIsDomainNeutral(t *testing.T) {
+	banned := regexp.MustCompile(`(?i)rule|sub-?minds?|\bnotes?\b|wake|holdout|session|cluster|agent|stimul`)
+	for _, file := range []string{"sampler.go", "design.go", "density.go", "multilevel.go", "logistic.go", "bootstrap.go"} {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(src), "\n") {
+			if m := banned.FindString(line); m != "" {
+				t.Errorf("%s:%d mentions %q: %s", file, i+1, m, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
+// TestModelCensorsSpendWithItsOutcome: when the delivered arm is cut short far
+// more often than the withheld arm, taking a truncated window's spend as
+// complete understates C_r and S and so overstates U_r and N; completing it with
+// the cost model's remaining fraction recovers them.
+func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
+	t.Parallel()
+	p := fixedSim(1000, 2, testRules(1, 1), 0.2)
+	p.Censor = [2]float64{0.05, 0.4}
+	p.OperatingShare, p.SpendShare = 0.3, 0.25
+	rows := simulate(p, 51)
+	d, _ := newModelDesign(rows)
+	// The truth is this sample's full spend: the same draws, never truncated.
+	full := p
+	full.UncensoredSpend = true
+	sampleMean := func(spend func(clusterOutcome) float64, keep func(clusterOutcome) bool) float64 {
+		s, n := 0.0, 0
+		for _, r := range simulate(full, 51) {
+			if keep(r) {
+				s += spend(r)
+				n++
+			}
+		}
+		return s / float64(n)
+	}
+	trueC := sampleMean(func(r clusterOutcome) float64 { return r.Operating.usd }, func(r clusterOutcome) bool { return !r.system() })
+	trueS := sampleMean(func(r clusterOutcome) float64 { return r.Spend.usd }, clusterOutcome.system)
+	o := testModelOptions(51)
+	o.SkipAcceptance = true
+	fit, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same posterior, spend taken as observed.
+	ignored := &modelFit{drawSet: drawSet{Draws: map[string][]float64{}}, Unknown: map[string]string{}}
+	for _, k := range []string{"G/" + p.ruleNames()[0], "N/gross"} {
+		ignored.Draws[k] = fit.Draws[k]
+	}
+	oi := o
+	oi.IgnoreSpendCensoring = true
+	addSpend(rows, d, oi, ignored)
+
+	name := p.ruleNames()[0]
+	gains := p.trueGains(d)
+	truth := map[string]float64{
+		"C/" + name: trueC,
+		"U/" + name: gains[name] - trueC,
+		"S":         trueS,
+		"N":         (1-o.Holdout)*gains[""] - trueS,
+	}
+	for _, q := range []string{"C/" + name, "S"} {
+		m, lo, hi, _ := fit.summary(q)
+		im, ilo, ihi, _ := ignored.summary(q)
+		t.Logf("%s true %.4f; modelled %.4f [%.4f, %.4f]; taken as observed %.4f [%.4f, %.4f]", q, truth[q], m, lo, hi, im, ilo, ihi)
+		if truth[q] < lo || truth[q] > hi {
+			t.Errorf("%s: true %.4f outside the modelled interval [%.4f, %.4f]", q, truth[q], lo, hi)
+		}
+		if !(ihi < truth[q]) {
+			t.Errorf("%s: taken as observed, interval [%.4f, %.4f] does not lie below the true %.4f", q, ilo, ihi, truth[q])
+		}
+	}
+	for _, q := range []string{"U/" + name, "N"} {
+		m, lo, hi, _ := fit.summary(q)
+		im, _, _, _ := ignored.summary(q)
+		t.Logf("%s true %.4f; modelled %.4f [%.4f, %.4f]; taken as observed %.4f", q, truth[q], m, lo, hi, im)
+		if truth[q] < lo || truth[q] > hi {
+			t.Errorf("%s: true %.4f outside the modelled interval [%.4f, %.4f]", q, truth[q], lo, hi)
+		}
+		// Same cost posterior, so the whole gap is the spend bias.
+		if gap := im - m; gap < 0.05 {
+			t.Errorf("%s: ignoring spend censoring moved the mean by only %.4f", q, gap)
+		}
+	}
 }

@@ -43,6 +43,7 @@ type hookEvent struct {
 	ToolResponse   json.RawMessage `json:"tool_response"`
 	Source         string          `json:"source"`
 	Model          json.RawMessage `json:"model"`
+	ToolUseID      string          `json:"tool_use_id"`
 }
 
 func safeSession(session string) string {
@@ -108,6 +109,7 @@ func (a app) runHook(name string, in io.Reader, out, stderr io.Writer) {
 	if event.Session == "" || os.Getenv(childEnv) != "" {
 		return
 	}
+	defer a.scheduleSettle() // starts settlement detached when a window has ended; never waits
 	if name == "session" {
 		if err := a.recordSegment(*event); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -416,8 +418,9 @@ func (a app) startAgent(j job) (bool, string, error) {
 	if !started {
 		return false, "", err
 	}
+	// The contract clock: settlement places the job in its cluster's windows by this time.
 	row := map[string]any{"event": "started", "job": j.ID, "session": j.Session, "agent": j.Agent,
-		"prompt": cut(j.Prompt, 4000), "stimulus": j.Stimulus, "agent_version": j.Version, "group": j.Group}
+		"prompt": cut(j.Prompt, 4000), "stimulus": j.Stimulus, "agent_version": j.Version, "group": j.Group, "at": roundSeconds(a.clock())}
 	if j.When != "" {
 		row["when"] = j.When
 	}
