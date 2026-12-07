@@ -325,9 +325,29 @@ sub-minds or sessions. One adapter (`settle.go` and the report) translates betwe
 | `budget` (stage 2) | Budgeted exploration (knapsack-constrained sampling) | Exploration budget | costs, cap → sampling shares |
 
 Each module is tested against a reference before it is trusted: published examples or a
-reference implementation run offline (Stan, R `lme4`, `statsmodels`). Where a maintained pure-Go
-library implements the concept, the module wraps it. The library review started on 2026-12-07
-decides that per module, and S6's code is regrouped along these lines before the single gate.
+reference implementation run offline (Stan, R `lme4`, `statsmodels`).
+
+**Library review (2026-12-07).** Three reviews found no maintained pure-Go library that replaces a
+module, so the reuse is of methods and reference numbers:
+
+- Sampler: no Go NUTS with adaptation, divergence counts and a seedable generator (infergo lacks
+  all three; gonum has random-walk Metropolis only; Stan needs a toolchain or a browser WASM
+  host). Keep ours. Add bulk and tail effective sample size (Vehtari et al.) to the fit gate, and
+  compare posteriors with CmdStan on simulated data in a development-only test.
+- Statistics: gonum supplies chi-square, Kolmogorov-Smirnov, moments and quantiles. Equivalence
+  tests, delta adjustment, power, calibration and the censored likelihood are small modules
+  validated against `bayestestR`/`TOSTER`, `mice`, `clusterPower`/`simr`, the R `SBC` package and
+  `survreg`/`brms`. A fixture file of numbers produced by R and Stan is committed, and the Go
+  tests reproduce it.
+- Git: `go-git` reads linked worktrees fully only in its v6 beta, has no squash-merge detection
+  and adds a large dependency tree to replace four file reads. Keep the file reader; a reftable
+  repository reports the task as unknown. Acceptance shells out to `gh`, then `git cherry`.
+- Prices: every public table (LiteLLM, models.dev, OpenRouter, genai-prices) lacks dated rows or
+  fills missing prices with guesses, which breaks "unknown stays unknown". Keep the card. Compare
+  it with LiteLLM in an offline check that reports differences and never changes a price.
+- Transcripts: no specification exists. `ccusage` is a cross-check for totals only.
+
+S6's code is regrouped along the module lines above before the single gate.
 
 ## Orchestrator acceptance
 
