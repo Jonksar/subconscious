@@ -268,6 +268,9 @@ type modelFit struct {
 	// completion is the cost completion factor of each censored outcome (by
 	// row index) in every draw, in the order of Draws.
 	completion map[int][]float64
+	// Variance is the posterior mean of the cost model's variance terms and
+	// cell terms (workspace by period), read by the workspace dependence check.
+	Variance varianceTerms
 }
 
 // summary gives the posterior mean and 90% interval of a reported quantity.
@@ -312,11 +315,11 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 		}
 		return "G/" + child
 	}
-	completion, err := fitMultilevel(d, o.Priors.cost(), o.IgnoreCensoring, o.sampler(0), gain, &fit.drawSet)
+	cost, err := fitMultilevel(d, o.Priors.cost(), o.IgnoreCensoring, o.sampler(0), gain, &fit.drawSet)
 	if err != nil {
 		return nil, fmt.Errorf("cost %w", err)
 	}
-	fit.completion = completion
+	fit.completion, fit.Variance = cost.Completion, cost.Variance
 	gross := fit.Draws["N/gross"]
 	for j := range gross {
 		gross[j] = (1 - o.Holdout) * gross[j] // the overall contrast is per non-holdout cluster

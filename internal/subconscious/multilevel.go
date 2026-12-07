@@ -43,6 +43,8 @@ package subconscious
 import (
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // multilevelPriors holds every prior scale. "hn(s)" is a half-normal with scale
@@ -570,24 +572,66 @@ func (t *multilevelTarget) completion(q []float64) ([]int, []float64) {
 	return rows, factors
 }
 
+// varianceTerms is the posterior mean of the model's scale terms and of each
+// stratum-block cell term, over every draw. They are read beside the draws and
+// never enter the sampler's gate, so the reported draws are unchanged.
+type varianceTerms struct {
+	Sigma, SigmaOverall, UnitSD, CellSD float64
+	Cells                               []string  // stratum-block cells: stratum, "\x00", block
+	Cell                                []float64 // posterior mean of each cell term, in Cells order
+	Draws                               int
+}
+
+// stratumBlock splits a cell name into its stratum and block.
+func (v varianceTerms) stratumBlock(i int) (string, int) {
+	stratum, blockText, _ := strings.Cut(v.Cells[i], "\x00")
+	block, _ := strconv.Atoi(blockText)
+	return stratum, block
+}
+
+func (v *varianceTerms) add(t multilevelTruth, cell []float64) {
+	if v.Cell == nil {
+		v.Cell = make([]float64, len(cell))
+	}
+	v.Draws++
+	n := float64(v.Draws)
+	mean := func(m *float64, x float64) { *m += (x - *m) / n }
+	mean(&v.Sigma, t.Sigma)
+	mean(&v.SigmaOverall, t.SigmaOverall)
+	mean(&v.UnitSD, t.UnitSD)
+	mean(&v.CellSD, t.CellSD)
+	for i, w := range cell {
+		mean(&v.Cell[i], w)
+	}
+}
+
+// multilevelOutput is what a fit returns beside the contrast draws: per
+// censored design row, the completion factor of every draw in the order of the
+// draws, and the posterior means of the variance terms.
+type multilevelOutput struct {
+	Completion map[int][]float64
+	Variance   varianceTerms
+}
+
 // fitMultilevel samples the model and adds draws of each arm contrast to ds,
-// named key(child), key("") for the overall comparison. It also returns, per
-// censored design row, the completion factor of every draw in the order of ds.
+// named key(child), key("") for the overall comparison.
 func fitMultilevel(d *design, pr multilevelPriors, ignoreCensoring bool, so samplerOptions,
-	key func(child string) string, ds *drawSet) (map[int][]float64, error) {
-	completion := map[int][]float64{}
+	key func(child string) string, ds *drawSet) (multilevelOutput, error) {
+	out := multilevelOutput{Completion: map[int][]float64{}, Variance: varianceTerms{Cells: d.cells}}
 	quantities := func(t logDensity, q []float64) map[string]float64 {
 		target := t.(*multilevelTarget)
-		out := map[string]float64{}
-		for name, c := range armMeanContrasts(d, target.truth(q)) {
-			out[key(name)] = c
+		named := map[string]float64{}
+		truth := target.truth(q) // sets target.w, the cell terms of this draw
+		for name, c := range armMeanContrasts(d, truth) {
+			named[key(name)] = c
 		}
+		out.Variance.add(truth, target.w)
 		rows, factors := target.completion(q)
 		for j, r := range rows {
-			completion[r] = append(completion[r], factors[j])
+			out.Completion[r] = append(out.Completion[r], factors[j])
 		}
-		return out
+		return named
 	}
 	err := runTarget(func() logDensity { return newMultilevelTarget(d, pr, ignoreCensoring) }, quantities, so, ds)
-	return completion, err
+	return out, err
 }
