@@ -374,7 +374,9 @@ func TestTuneApplyRechecksResolvedAgentsDirectory(t *testing.T) {
 func TestTuneApplyRefusesPendingRetirementDuringGeneration(t *testing.T) {
 	a, path := tuneFixture(t, 10)
 	a.tuneCommand = func(string, string) ([]byte, error) {
-		valueCalls(t, a, map[string]string{"cache": "retire"})
+		if err := a.ledger(map[string]any{"event": "retired", "agent": "cache", "selected_by": "value"}); err != nil {
+			t.Fatal(err)
+		}
 		hookRun(t, a, []string{"review"}, nil)
 		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
 	}

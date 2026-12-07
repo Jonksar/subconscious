@@ -22,33 +22,6 @@ import (
 // rows. It runs detached, started by a hook, and never changes what the main
 // agent sees. Acceptance checks run git and gh here and nowhere else.
 
-// UnmarshalJSON reads a ledger row while tolerating the two fields the plan
-// gives a type other than ledgerRow's: outcome_settled.tasks is a count and
-// rule_eligible.cohort a list of tasks. Any other mismatch is still an error.
-func (r *ledgerRow) UnmarshalJSON(data []byte) error {
-	type plain ledgerRow
-	err := json.Unmarshal(data, (*plain)(r))
-	var typeErr *json.UnmarshalTypeError
-	if !errors.As(err, &typeErr) {
-		return err
-	}
-	drop := map[string]string{"outcome_settled": "tasks", "rule_eligible": "cohort"}[r.Event]
-	if drop == "" || typeErr.Field != drop {
-		return err
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) != nil {
-		return err
-	}
-	delete(fields, drop)
-	trimmed, marshalErr := json.Marshal(fields)
-	if marshalErr != nil {
-		return err
-	}
-	*r = ledgerRow{}
-	return json.Unmarshal(trimmed, (*plain)(r))
-}
-
 // settleLedger reads every ledger line settlement can use, with its raw bytes.
 func (a app) settleLedger() ([]settleRow, error) {
 	data, err := os.ReadFile(filepath.Join(a.state, "ledger.jsonl"))

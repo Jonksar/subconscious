@@ -18,6 +18,7 @@ type app struct {
 	spawn           func(string) (int, error)
 	spawnFollowup   func(string) (int, error)
 	spawnInventor   func(string) (int, error)
+	spawnPeriod     func(string) (int, error) // the detached period command; nil runs subconscious period
 	inventorCommand func(model, prompt string, cap float64) (authorResult, error)
 	tuneCommand     func(model, prompt string) ([]byte, error)
 	now             func() float64 // the contract and cluster clock; nil is the wall clock
@@ -81,6 +82,10 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			a.meteringErrors = nil
 			if len(args) == 2 {
 				return reportError(stderr, a.runWorker(args[1]))
+			}
+		case "period":
+			if len(args) <= 2 {
+				return reportError(stderr, a.runPeriod())
 			}
 		case "recover-notes":
 			if len(args) == 2 {

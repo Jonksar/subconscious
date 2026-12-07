@@ -328,40 +328,16 @@ func TestVaryDoesNotCreateStateWhenEnvironmentDisabled(t *testing.T) {
 	}
 }
 
-func TestValueReportRetiresSubMindOnlyWhenEveryRuleRetires(t *testing.T) {
-	a, _ := tuneFixture(t, 0)
-	report := valueReport{Generated: time.Now().UTC(), Rules: []*ruleValue{
-		{Agent: "cache", Stimulus: "prompt", Call: "retire"}, {Agent: "cache", Stimulus: "word:cache", Call: "explore"},
-		{Agent: "cache", Stimulus: "turns", Call: "retire"}, {Agent: "cache", Stimulus: "word:retry", Call: "retire"},
-	}}
-	if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), report); err != nil {
-		t.Fatal(err)
-	}
-	if retired, err := a.syncRetirements(nil); err != nil || retired["cache"] {
-		t.Fatalf("retired with an exploring rule: %v %v", retired, err)
-	}
-	report.Rules[1].Call = "retire"
-	if err := writeJSONAtomic(filepath.Join(a.state, "value.json"), report); err != nil {
-		t.Fatal(err)
-	}
-	rows, _ := a.readLedger()
-	if retired, err := a.syncRetirements(rows); err != nil || !retired["cache"] {
-		t.Fatalf("not retired: %v %v", retired, err)
-	}
-	// After a revival the same report, measured over days before it, does not retire again.
-	rows, _ = a.readLedger()
-	rows = append(rows, ledgerRow{Event: "revived", Agent: "cache", At: nowSeconds()})
-	if retired, err := a.syncRetirements(rows); err != nil || retired["cache"] {
-		t.Fatalf("retired again right after revival: %v %v", retired, err)
-	}
-}
-
 func TestVaryRewritesRetiredParentsWithoutRevivingThem(t *testing.T) {
 	a, path := tuneFixture(t, 20)
 	a.tuneCommand = func(string, string) ([]byte, error) {
 		return []byte("<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n"), nil
 	}
 	valueCalls(t, a, map[string]string{"cache": "retire"})
+	// The value report retires nothing since S4; the parent's retirement is a ledger row.
+	if err := a.ledger(map[string]any{"event": "retired", "agent": "cache", "selected_by": "value"}); err != nil {
+		t.Fatal(err)
+	}
 	hookRun(t, a, []string{"review"}, nil)
 	var report valueReport
 	if err := readJSON(filepath.Join(a.state, "value.json"), &report); err != nil {

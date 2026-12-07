@@ -169,22 +169,11 @@ func (a app) changeRetirement(row map[string]any, retired map[string]bool) error
 	return a.publishRetired(retired)
 }
 
+// syncRetirements publishes the retirements in the ledger. The value report no
+// longer retires anything: retirement decisions wait for the experiment's
+// settled evidence. Existing retirements stay in force; revive and tune remain.
 func (a app) syncRetirements(rows []ledgerRow) (map[string]bool, error) {
-	statuses := a.mindStatuses(rows)
-	retired := retiredAgents(statuses)
-	for name, status := range statuses {
-		if status.retired || status.call != "retire" {
-			continue
-		}
-		if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
-			return nil, err
-		}
-		if err := a.ledger(map[string]any{"event": "retired", "agent": name, "selected_by": "value",
-			"reason": "every configured rule has negative utility at its optimistic bound"}); err != nil {
-			return nil, err
-		}
-		retired[name] = true
-	}
+	retired := retiredAgents(a.mindStatuses(rows))
 	if err := a.syncRetired(retired); err != nil {
 		return nil, err
 	}

@@ -345,7 +345,6 @@ LOG
 					t.Fatalf("stored note lost structured finding: %#v, error %v", note, err)
 				}
 			}
-			hookDeliveryPolicy(t, a, "research/")
 			output := hookRun(t, a, []string{"hook", "tool"}, map[string]any{"session_id": "s1"})
 			if tc.deliver {
 				if !strings.Contains(output, tc.wantNote) {

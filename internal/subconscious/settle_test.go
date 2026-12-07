@@ -517,11 +517,17 @@ func TestReconcileBucketsSumToTotals(t *testing.T) {
 
 func TestLedgerRowToleratesPlannedFieldTypes(t *testing.T) {
 	var row ledgerRow
-	if err := json.Unmarshal([]byte(`{"event":"rule_eligible","cohort":["a"],"cluster":"c"}`), &row); err != nil || row.Cluster != "c" {
+	if err := json.Unmarshal([]byte(`{"event":"rule_eligible","cohort":["a"],"cluster":"c","arm":true}`), &row); err != nil || row.Cluster != "c" ||
+		len(row.CohortTasks) != 1 || row.Arm == nil || !*row.Arm {
 		t.Fatalf("rule_eligible: %+v, %v", row, err)
 	}
-	if err := json.Unmarshal([]byte(`{"event":"outcome_settled","tasks":3,"cluster":"c"}`), &row); err != nil || row.Cluster != "c" {
+	row = ledgerRow{}
+	if err := json.Unmarshal([]byte(`{"event":"outcome_settled","tasks":3,"cluster":"c","arm":"withheld"}`), &row); err != nil || row.Cluster != "c" ||
+		row.TaskCount != 3 || row.Arm == nil || !*row.Arm {
 		t.Fatalf("outcome_settled: %+v, %v", row, err)
+	}
+	if err := json.Unmarshal([]byte(`{"event":"inventor_run","cohort":"cache"}`), &row); err != nil || row.Cohort != "cache" {
+		t.Fatalf("inventor cohort: %+v, %v", row, err)
 	}
 	if err := json.Unmarshal([]byte(`{"event":"started","tasks":3}`), &row); err == nil {
 		t.Fatal("another event's mistyped field must stay an error")

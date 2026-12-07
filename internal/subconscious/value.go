@@ -15,8 +15,7 @@ package subconscious
 import (
 	"bufio"
 	"cmp"
-	"crypto/sha256"
-	"encoding/binary"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -417,8 +416,8 @@ type ruleValue struct {
 	BreakEven *float64    `json:"break_even_usd_per_used_note"`
 	Utility   *[3]float64 `json:"utility_usd_per_wake"`
 	Call      string      `json:"call"`              // keep, retire, explore
-	Need      float64     `json:"need_for_learning"` // scales how many of this rule's notes are withheld
-	Wake      float64     `json:"wake_share"`        // share of this rule's stimuli that wake it
+	Need      float64     `json:"need_for_learning"` // old estimate's need; nothing reads it since the experiment
+	Wake      float64     `json:"wake_share"`        // always 1: every stimulus wakes its rule
 	research  []apiCost
 	attention []apiCost
 	judging   []apiCost
@@ -855,45 +854,10 @@ func (a app) valueCLI(args []string, out, table io.Writer) error {
 	return printJSON(out, report, "  ")
 }
 
-const withholdMax = 0.5
-
-func (a app) withholdRate(note noteRecord) float64 {
-	if os.Getenv("SUBCONSCIOUS_WITHHOLD") == "0" {
-		return 0
-	}
-	limit := withholdMax
-	rule := agentName(note.Agent) + "/" + ruleStimulus(note.Stimulus, note.Word)
-	if p, known := a.policy()[rule]; known { // no report yet, or a new rule: the need is greatest
-		limit *= p.Need
-	}
-	return limit
-}
-
-// withhold decides from the job ID alone, so a retried delivery decides the same way.
-func (a app) withhold(note noteRecord) (float64, bool) {
-	p := a.withholdRate(note)
-	sum := sha256.Sum256([]byte(note.Job))
-	return p, float64(binary.BigEndian.Uint32(sum[:4]))/(1<<32) < p
-}
-
 const (
 	learnEvery = 6 * time.Hour // how often the detached worker refreshes the value report
 	learnDays  = 7             // window of each refresh, short enough to show change
-	wakeFloor  = 0.05          // a rule is never starved of the evidence it needs to recover
 )
-
-// rulePolicy is what the hook may read about a rule: how much of its work to
-// spend on learning and how often to wake it at all.
-type rulePolicy struct {
-	Need float64 `json:"need_for_learning"`
-	Wake float64 `json:"wake_share"`
-}
-
-func (a app) policy() map[string]rulePolicy {
-	rules := map[string]rulePolicy{}
-	_ = readJSON(filepath.Join(a.state, "rules.json"), &rules)
-	return rules
-}
 
 // ruleStimulus names the trigger condition a rule is valued under: each trigger
 // word is its own rule, so a word that does not pay can be dropped alone.
@@ -904,24 +868,14 @@ func ruleStimulus(stimulus, word string) string {
 	return stimulus
 }
 
-// wakes draws, from the wake's own ID, whether a rule runs this time. A rule
-// with no policy yet always runs.
-func (a app) wakes(agent, stimulus, id string) bool {
-	rule, known := a.policy()[agent+"/"+stimulus]
-	sum := sha256.Sum256([]byte("wake " + agent + id))
-	return !known || float64(binary.BigEndian.Uint32(sum[:4]))/(1<<32) < rule.Wake
-}
+// refreshLearning keeps value.json current for the old report. It no longer
+// writes variants: the experiment decides at period starts.
+func (a app) refreshLearning() { _, _ = a.learn(time.Now(), false) }
 
-func (a app) refreshLearning() {
-	now := time.Now()
-	if report, err := a.learn(now, false); err == nil && !report.Generated.IsZero() && os.Getenv("SUBCONSCIOUS_VARY") != "0" {
-		_ = a.vary(report, now)
-	}
-}
-
-// learn closes the loop: it measures every rule, publishes the policy the hook
-// follows, and appends the report to a history so change over time is visible.
-// Unless forced it does nothing while the last report is fresh.
+// learn measures every rule and appends the report to a history so change over
+// time is visible. The hook no longer reads it: every stimulus wakes its rule,
+// and the experiment's arms decide what is withheld. Unless forced it does
+// nothing while the last report is fresh.
 func (a app) learn(now time.Time, force bool) (valueReport, error) {
 	latest, running := filepath.Join(a.state, "value.json"), filepath.Join(a.state, "value.running")
 	if err := os.MkdirAll(a.state, 0o700); err != nil {
@@ -942,21 +896,12 @@ func (a app) learn(now time.Time, force bool) (valueReport, error) {
 	if err != nil {
 		return report, err
 	}
-	rules, total, wakes := map[string]rulePolicy{}, 0.0, 0
+	total, wakes := 0.0, 0
 	for _, r := range report.Rules {
-		p := rulePolicy{Need: r.Need, Wake: 1}
+		r.Wake = 1 // every stimulus wakes its rule (full wake share)
 		if u := r.Utility; u != nil {
-			// Wake in proportion to how much of the utility interval lies above zero.
-			if r.Call != "keep" && u[2] > u[0] {
-				p.Wake = min(1, max(wakeFloor, u[2]/(u[2]-u[0])))
-			}
-			if r.Call == "retire" {
-				p.Wake = wakeFloor
-			}
 			total, wakes = total+u[1]*float64(r.Wakes), wakes+r.Wakes
 		}
-		r.Wake = p.Wake
-		rules[r.Agent+"/"+r.Stimulus] = p
 	}
 	if wakes > 0 {
 		mean := total / float64(wakes)
@@ -973,11 +918,7 @@ func (a app) learn(now time.Time, force bool) (valueReport, error) {
 		_, err = history.Write(append(line, '\n'))
 		err = errors.Join(err, history.Close())
 	}
-	err = errors.Join(err, writeJSONAtomic(filepath.Join(a.state, "rules.json"), rules), writeJSONAtomic(latest, report))
-	if rows, readErr := a.readLedger(); err == nil && readErr == nil {
-		_, err = a.syncRetirements(rows) // the report's retire calls take effect now
-	}
-	return report, err
+	return report, errors.Join(err, writeJSONAtomic(latest, report))
 }
 
 // dashboardValue is what the dashboard shows of the learning loop: the latest

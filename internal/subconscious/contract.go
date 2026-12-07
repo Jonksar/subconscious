@@ -213,6 +213,9 @@ func (a app) publishContract(publication contractPublication) error {
 		}
 	}
 	info, err := os.Stat(filepath.Join(a.state, "ledger.jsonl"))
+	if err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a file", filepath.Join(a.state, "ledger.jsonl"))
+	}
 	if err == nil {
 		publication.Offset = info.Size()
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -242,8 +245,10 @@ func (a app) recoverContract() error {
 			return err
 		}
 	}
-	if err := a.writeState(a.contextPath(publication.Session), publication.Context); err != nil {
-		return err
+	if publication.Session != "" { // a publication with no session writes no context, as for experiment.json
+		if err := a.writeState(a.contextPath(publication.Session), publication.Context); err != nil {
+			return err
+		}
 	}
 	return os.Remove(filepath.Join(a.state, "contract-pending.json"))
 }
@@ -334,10 +339,14 @@ func (a app) recordSegment(event hookEvent) error {
 	}
 	now := roundSeconds(a.clock())
 	store := a.clusterFiles()
-	keep, rows := clusterSegment(store, session, now)
+	_, rows, err := a.syncExperiment(store, now)
+	if err != nil {
+		return err
+	}
+	keep, closed := clusterSegment(store, session, now)
 	ctx, segment, _ := a.nextSegment(store.context(session), session, cause, rawString(event.Model), keep, now)
 	store.putContext(session, ctx)
-	return store.publish(append(rows, segment...), session)
+	return store.publish(append(append(rows, closed...), segment...), session)
 }
 
 // recordSighting resolves the event's task and writes the first sightings.
@@ -352,15 +361,20 @@ func (a app) recordSighting(event hookEvent) error {
 	}
 	session, cwd := safeSession(event.Session), *event.Cwd
 	now := roundSeconds(a.clock())
-	ctx, rows, err := a.openSegment(session, "first-seen", "", now)
+	store := a.clusterFiles()
+	exp, rows, err := a.syncExperiment(store, now)
+	if err != nil {
+		return err
+	}
+	ctx, segment, err := a.openSegment(session, "first-seen", "", now)
 	if err != nil {
 		return err
 	}
 	t := taskOf(session, cwd)
 	id := t.id()
 	first := !slices.Contains(ctx.Tasks, id)
-	store := a.clusterFiles()
-	if len(rows) > 0 {
+	rows = append(rows, segment...)
+	if len(segment) > 0 {
 		store.putContext(session, ctx)
 	} else {
 		store.contexts[session] = ctx
@@ -375,7 +389,7 @@ func (a app) recordSighting(event hookEvent) error {
 			return err
 		}
 	}
-	rows = append(rows, clusterSighting(store, a.clusterSettings(), sighting{Session: session, Segment: ctx.Segment,
+	rows = append(rows, clusterSighting(store, exp.clusterSettings(), sighting{Session: session, Segment: ctx.Segment,
 		Task: id, Kind: t.Kind, Workspace: t.Workspace, First: first, At: now})...)
 	if first {
 		ctx = store.context(session)
@@ -424,8 +438,20 @@ func (a app) experimentCLI(args []string, out io.Writer) error {
 	}
 	var sessions []string
 	started := map[string]ledgerRow{}
+	clusterSessions := map[string][]string{}
 	for _, row := range rows {
 		switch row.Event {
+		case "period_started":
+			fmt.Fprintf(out, "period %d  seed %s  started %s\n", row.Period, row.Seed, time.Unix(int64(row.At), 0).Format("2006-01-02 15:04:05"))
+			continue
+		case "learning_switched":
+			if row.On != nil {
+				fmt.Fprintf(out, "learning %s  %s\n", map[bool]string{true: "on", false: "off"}[*row.On], time.Unix(int64(row.At), 0).Format("2006-01-02 15:04:05"))
+			}
+			continue
+		case "cluster_started", "cluster_joined":
+			clusterSessions[row.Cluster] = append(clusterSessions[row.Cluster], row.Session)
+			continue
 		case "task_started":
 			started[row.Task] = row
 		case "segment_started", "task_seen":
@@ -469,7 +495,23 @@ func (a app) experimentCLI(args []string, out io.Writer) error {
 					branch = "-"
 				}
 				fmt.Fprintf(out, "  %-8s %s  workspace %s  first seen %s\n", info.Kind, branch, info.Workspace, when(info.At))
+			case "cluster_started":
+				if row.Period == 0 || row.Learning != nil && !*row.Learning {
+					fmt.Fprintf(out, "  cluster %s  period %d  unmeasured\n", row.Cluster, row.Period)
+				} else {
+					fmt.Fprintf(out, "  cluster %s  period %d  holdout %t  p %.2f  draw %.6f\n", row.Cluster, row.Period, row.Holdout != nil && *row.Holdout, row.HoldoutP, row.Draw)
+				}
 			}
+		}
+		for _, row := range rows {
+			if row.Event != "rule_eligible" || !slices.Contains(clusterSessions[row.Cluster], session) {
+				continue
+			}
+			arm := "delivered"
+			if row.Arm != nil && *row.Arm {
+				arm = "withheld"
+			}
+			fmt.Fprintf(out, "  rule %s/%s  cluster %s  period %d  %s  p %.2f  draw %.6f\n", row.Agent, row.Stimulus, row.Cluster, row.Period, arm, row.WithholdP, row.Draw)
 		}
 	}
 	if len(sessions) == 0 {

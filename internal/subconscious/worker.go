@@ -31,6 +31,8 @@ type job struct {
 	Stimulus       string        `json:"stimulus,omitempty"`
 	Word           string        `json:"word,omitempty"`
 	Steps          int           `json:"steps,omitempty"`
+	Cluster        string        `json:"cluster,omitempty"`
+	Arm            *bool         `json:"arm,omitempty"` // true: the withheld arm; nil: the rule drew no arm
 	record         string
 	awareness      string
 	Agent          string  `json:"agent"`

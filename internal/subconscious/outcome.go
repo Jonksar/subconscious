@@ -34,13 +34,7 @@ type settleRow struct {
 }
 
 type settleExtra struct {
-	Cohort       json.RawMessage `json:"cohort"`   // rule_eligible: the cohort's task ids
-	Tasks        json.RawMessage `json:"tasks"`    // outcome_settled: cohort size
 	Accepted     json.RawMessage `json:"accepted"` // acceptance_checked: bool; outcome_settled: count
-	Arm          json.RawMessage `json:"arm"`      // rule_eligible: true or "withheld" for the withheld arm
-	Holdout      *bool           `json:"holdout"`
-	Learning     *bool           `json:"learning"`
-	Period       int             `json:"period"`
 	AcceptedAt   *float64        `json:"accepted_at"`
 	CoveredFrom  *float64        `json:"covered_from"`
 	CoveredTo    *float64        `json:"covered_to"`
@@ -65,20 +59,10 @@ func parseSettleRow(line int, raw []byte) (settleRow, bool) {
 	return row, true
 }
 
-func (r settleRow) cohort() []string {
-	var tasks []string
-	_ = json.Unmarshal(r.extra.Cohort, &tasks)
-	return tasks
-}
+// cohort and withheld read the fields ledgerRow.UnmarshalJSON normalises.
+func (r settleRow) cohort() []string { return r.CohortTasks }
 
-func (r settleRow) withheld() bool {
-	var flag bool
-	if json.Unmarshal(r.extra.Arm, &flag) == nil {
-		return flag
-	}
-	var name string
-	return json.Unmarshal(r.extra.Arm, &name) == nil && name == armWithheld
-}
+func (r settleRow) withheld() bool { return r.Arm != nil && *r.Arm }
 
 func (r settleRow) acceptedFlag() bool {
 	var flag bool
@@ -192,9 +176,9 @@ func newSettleIndex(in settleInput) *settleIndex {
 			}
 		case "cluster_started":
 			if c := x.byID[row.Cluster]; c != nil {
-				c.holdout = row.extra.Holdout != nil && *row.extra.Holdout
-				c.unmeasured = row.extra.Learning != nil && !*row.extra.Learning
-				c.period, c.workspace = row.extra.Period, row.Workspace
+				c.holdout = row.Holdout != nil && *row.Holdout
+				c.unmeasured = row.Learning != nil && !*row.Learning
+				c.period, c.workspace = row.Period, row.Workspace
 				c.lines = append(c.lines, row.line)
 			}
 		case "cluster_joined", "task_admitted", "cluster_closed":
@@ -822,8 +806,8 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 			return &out[i]
 		}
 		index[key] = len(out)
-		out = append(out, clusterOutcome{Cluster: r.Cluster, Workspace: r.Workspace, Period: r.extra.Period,
-			Holdout: r.extra.Holdout != nil && *r.extra.Holdout, Agent: r.Agent, Stimulus: r.Stimulus, Status: statusMissing})
+		out = append(out, clusterOutcome{Cluster: r.Cluster, Workspace: r.Workspace, Period: r.Period,
+			Holdout: r.Holdout != nil && *r.Holdout, Agent: r.Agent, Stimulus: r.Stimulus, Status: statusMissing})
 		return &out[len(out)-1]
 	}
 	cost := func(p *float64) apiCost {
@@ -855,7 +839,7 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 		case "system_acceptance", "rule_acceptance":
 			o := get(r)
 			o.Accepted = r.count(r.extra.Accepted)
-			o.Tasks = max(0, r.count(r.extra.Tasks)-r.extra.MissingTasks)
+			o.Tasks = max(0, r.TaskCount-r.extra.MissingTasks)
 		}
 	}
 	return out
