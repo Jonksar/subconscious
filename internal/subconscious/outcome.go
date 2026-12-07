@@ -80,27 +80,27 @@ func outcomeKey(kind, cluster, agent, stimulus string) string {
 }
 
 type settleInput struct {
-	rows  []settleRow
-	steps []mainStep
-	set   clusterSettings
-	now   float64
-	book  priceBook
-	state string
-	// judging holds the delivered jobs whose follow-up judge has not reported:
-	// outcomes carrying their judging spend wait for it.
-	judging map[string]bool
+	rows     []settleRow
+	steps    []mainStep
+	set      clusterSettings
+	now      float64
+	book     priceBook
+	state    string
+	coverage *stepCoverage
+	pending  map[string]string
 }
 
 // settleCluster is a replayed cluster with what the ledger adds to it.
 type settleCluster struct {
 	cluster
-	holdout    bool
-	period     int
-	workspace  string
-	unmeasured bool    // started while learning was off
-	censorAt   float64 // first collision or switch after its start; 0 for none
-	rules      []settleRow
-	lines      []int // contract rows about the cluster, for the inputs hash
+	holdout     bool
+	period      int
+	workspace   string
+	unmeasured  bool    // started while learning was off
+	censorAt    float64 // first collision or switch after its start; 0 for none
+	rules       []settleRow
+	lines       []int // contract rows about the cluster, for the inputs hash
+	createdLine int
 }
 
 // settleJob is one research job and the spend it caused.
@@ -109,6 +109,7 @@ type settleJob struct {
 	at                                float64
 	research                          []apiCost
 	note, withheld                    bool
+	finished                          bool
 	binding, judging                  []apiCost
 	lines                             []int
 }
@@ -151,7 +152,7 @@ func newSettleIndex(in settleInput) *settleIndex {
 	replay := replayClusters(ledger, in.set)
 	x.owner = replay.store.owners
 	for _, id := range replay.store.order {
-		c := &settleCluster{cluster: replay.store.clusters[id]}
+		c := &settleCluster{cluster: replay.store.clusters[id], createdLine: -1}
 		x.clusters = append(x.clusters, c)
 		x.byID[id] = c
 	}
@@ -174,11 +175,16 @@ func newSettleIndex(in settleInput) *settleIndex {
 			if _, ok := x.started[row.Task]; !ok {
 				x.started[row.Task] = row
 			}
+		case "task_seen":
+			if c := x.byID[clusterID(row.Session, row.Segment, row.At)]; c != nil && c.createdLine < 0 {
+				c.createdLine = row.line
+			}
 		case "cluster_started":
 			if c := x.byID[row.Cluster]; c != nil {
 				c.holdout = row.Holdout != nil && *row.Holdout
 				c.unmeasured = row.Learning != nil && !*row.Learning
 				c.period, c.workspace = row.Period, row.Workspace
+				c.createdLine = row.line
 				c.lines = append(c.lines, row.line)
 			}
 		case "cluster_joined", "task_admitted", "cluster_closed":
@@ -205,7 +211,7 @@ func newSettleIndex(in settleInput) *settleIndex {
 	}
 	for _, c := range x.clusters {
 		for _, sw := range x.switches {
-			if sw.At >= c.Started && (c.censorAt == 0 || sw.At < c.censorAt) {
+			if sw.line > c.createdLine && sw.At >= c.Started && (c.censorAt == 0 || sw.At < c.censorAt) {
 				c.censorAt = sw.At
 			}
 		}
@@ -274,6 +280,7 @@ func (x *settleIndex) readJobs() {
 			x.jobOrder = append(x.jobOrder, row.Job)
 		case j == nil:
 		case row.Event == "finished":
+			j.finished = true
 			j.research = append(j.research, x.researchCost(row, j))
 			j.note = j.note || strings.TrimSpace(row.Note) != ""
 			j.lines = append(j.lines, row.line)
@@ -300,6 +307,11 @@ func (x *settleIndex) readJobs() {
 				}
 				at.calls, at.finished, at.line = row.Calls, row.Event == "utility_attempt_finished", row.line
 			}
+		}
+	}
+	for _, j := range x.jobs {
+		if !j.finished {
+			j.research = append(j.research, apiCost{})
 		}
 	}
 	for _, key := range attemptKeys {
@@ -494,6 +506,28 @@ type windowCost struct {
 
 func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []string) windowCost {
 	w := windowCost{total: sumCosts(), cohort: sumCosts(), byTask: map[string]bool{}}
+	if coverage := x.in.coverage; coverage != nil {
+		switch {
+		case len(coverage.Unreadable) > 0:
+			w.reason = "unreadable transcript"
+		case coverage.BadLines > 0 || coverage.Skipped.NoID > 0:
+			w.reason = "unparsed transcript call"
+		}
+		for _, session := range c.Sessions {
+			found := false
+			for _, path := range coverage.mainPaths {
+				if strings.TrimSuffix(filepath.Base(path), ".jsonl") == session {
+					found = true
+					if coverage.untimed[path] {
+						w.reason = "untimed transcript call"
+					}
+				}
+			}
+			if !found {
+				w.reason = "missing session transcript"
+			}
+		}
+	}
 	for i, st := range x.in.steps {
 		at := seconds(st.at)
 		if st.boundary || at < from || at >= to || x.clusterAt(st.session, at) != c.ID {
@@ -592,12 +626,12 @@ func (x *settleIndex) acceptance(cohort []string, from, to float64, censored boo
 			switch {
 			case !check.acceptedFlag():
 				covered = append(covered, [2]float64{*cf, *ct})
-			case check.extra.AcceptedAt != nil && *check.extra.AcceptedAt < to:
+			case check.extra.AcceptedAt != nil && *check.extra.AcceptedAt >= from && *check.extra.AcceptedAt < to:
 				done = true
+			case check.extra.AcceptedAt != nil && *check.extra.AcceptedAt < from:
+				covered = append(covered, [2]float64{from, to})
 			case check.extra.AcceptedAt != nil:
 				covered = append(covered, [2]float64{*cf, min(*ct, *check.extra.AcceptedAt)})
-			case *ct <= to: // merged at some time in (cf, ct], inside the window
-				done = true
 			}
 		}
 		switch {
@@ -630,11 +664,10 @@ type pendingOutcome struct {
 	row     func() map[string]any
 }
 
-// waitingFor reports judging when any of the cluster's notes awaits its judge.
 func (x *settleIndex) waitingFor(c *settleCluster) string {
 	for _, id := range x.jobOrder {
-		if j := x.jobs[id]; j.cluster == c.ID && x.in.judging[id] {
-			return "judging"
+		if j := x.jobs[id]; j.cluster == c.ID && x.in.pending[id] != "" {
+			return x.in.pending[id]
 		}
 	}
 	return ""

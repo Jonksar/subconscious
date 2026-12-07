@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -367,6 +369,9 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 			}
 		}
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				coverage.Unreadable = append(coverage.Unreadable, path)
+			}
 			return steps
 		}
 	}

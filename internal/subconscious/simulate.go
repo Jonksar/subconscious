@@ -205,11 +205,35 @@ func (p simParams) drawAcceptance(rng *rand.Rand, o *clusterOutcome, arm int, et
 // model defines them, over the design of the simulated rows.
 func (p simParams) trueGains(d *design) map[string]float64 {
 	if !p.TailOnly {
-		return armMeanContrasts(d, p.Cost)
+		ct := p.Cost
+		cur := slices.Index(ct.Blocks, d.blocks[d.current()])
+		gain := func(level, sigma, effect, lambda float64, rows []int) float64 {
+			mean := 0.0
+			for _, i := range rows {
+				location := level
+				for k, x := range d.rows[i].x {
+					location += x * ct.Beta[k]
+				}
+				untreated := math.Exp(location + (sigma*sigma+ct.UnitSD*ct.UnitSD+ct.CellSD*ct.CellSD)/2)
+				mean += -untreated * math.Expm1(-effect+sigma*sigma*math.Expm1(2*lambda)/2)
+			}
+			return mean / float64(len(rows))
+		}
+		out := map[string]float64{}
+		for r, name := range d.children {
+			i := slices.Index(ct.Children, name)
+			if i >= 0 && len(d.byChild[r]) > 0 {
+				out[name] = gain(ct.Alpha+ct.Block[cur]+ct.Base[i], ct.Sigma, ct.Effect[i*len(ct.Blocks)+cur], ct.Lambda[i], d.byChild[r])
+			}
+		}
+		if len(d.overall) > 0 {
+			out[""] = gain(ct.AlphaOverall+ct.Block[cur], ct.SigmaOverall, ct.OverallEffect[cur], ct.LambdaOverall, d.overall)
+		}
+		return out
 	}
 	// Tail-only: the delivered mean loses (1-f)·E[Y; noise above the cut].
 	ct := p.Cost
-	cur := d.blocks[d.current()]
+	cur := slices.Index(ct.Blocks, d.blocks[d.current()])
 	v := 0.5 * (ct.UnitSD*ct.UnitSD + ct.CellSD*ct.CellSD)
 	cut := distuv.UnitNormal.Quantile(p.TailCut)
 	gain := func(level, s float64, rows []int) float64 {

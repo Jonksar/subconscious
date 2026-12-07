@@ -148,10 +148,11 @@ type settleRun struct {
 	rows    []map[string]any // acceptance_checked then outcome_settled, in order
 	waiting []map[string]any // ended outcomes held for late spend; never written
 	settled []string         // clusters with every outcome written after this run
+	input   settleInput
 }
 
 func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
-	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state, judging: a.pendingJudging(rows)}
+	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state, pending: a.pendingSpend(rows)}
 	book, err := readPrices()
 	if err != nil {
 		return in, err
@@ -166,7 +167,9 @@ func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
 	if from == 0 {
 		return in, nil // no contract rows: no cluster to settle
 	}
-	in.steps, _, err = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Time{}, book)
+	var coverage stepCoverage
+	in.steps, coverage, err = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Time{}, book)
+	in.coverage = &coverage
 	return in, err
 }
 
@@ -212,6 +215,21 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 		x = newSettleIndex(in)
 	}
 	// 2. Outcomes whose windows have ended.
+	run.collect(x)
+	if opts.dryRun {
+		for _, row := range append(slices.Clone(run.rows), run.waiting...) {
+			if err := encodeJSON(out, row); err != nil {
+				return run, err
+			}
+		}
+		return run, nil
+	}
+	run.input = in
+	return run, a.publishSettlement(&run)
+}
+
+func (run *settleRun) collect(x *settleIndex) {
+	run.waiting, run.settled = nil, nil
 	for _, c := range x.clusters {
 		for _, o := range x.outcomes(c) {
 			switch {
@@ -229,15 +247,6 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 			run.settled = append(run.settled, c.ID)
 		}
 	}
-	if opts.dryRun {
-		for _, row := range append(slices.Clone(run.rows), run.waiting...) {
-			if err := encodeJSON(out, row); err != nil {
-				return run, err
-			}
-		}
-		return run, nil
-	}
-	return run, a.publishSettlement(&run)
 }
 
 func (x *settleIndex) settledCluster(c *settleCluster) bool {
@@ -252,26 +261,54 @@ func (x *settleIndex) settledCluster(c *settleCluster) bool {
 	return true
 }
 
-// pendingJudging lists the delivered jobs whose follow-up judge has neither
-// recorded a verdict nor given up: the job is still in its session's follow-up
-// queue, or its follow-up is running.
-func (a app) pendingJudging(rows []settleRow) map[string]bool {
+func (a app) pendingSpend(rows []settleRow) map[string]string {
 	session, agent, done := map[string]string{}, map[string]string{}, map[string]bool{}
+	started, finished, terminal := map[string]settleRow{}, map[string]bool{}, map[string]bool{}
 	var delivered []string
 	for _, row := range rows {
 		switch row.Event {
 		case "started":
 			session[row.Job] = row.Session
-		case "delivered":
-			if agent[row.Job] == "" {
-				delivered = append(delivered, row.Job)
-			}
 			agent[row.Job] = row.Agent
-		case "reviewed", "checked", "expired":
+			started[row.Job] = row
+		case "finished":
+			finished[row.Job] = true
+		case "delivered":
+			delivered = append(delivered, row.Job)
+			agent[row.Job] = row.Agent
+			terminal[row.Job] = true
+		case "withheld", "merged", "expired":
+			terminal[row.Job] = true
+			done[row.Job] = true
+		case "reviewed", "checked":
 			done[row.Job] = true
 		}
 	}
-	pending := map[string]bool{}
+	pending := map[string]string{}
+	for job, row := range started {
+		s := safeSession(row.Session)
+		if s == "" || job != safeSession(job) {
+			continue
+		}
+		path := filepath.Join(a.state, "running", agentLock(s, row.Agent))
+		lock, err := readRunningLock(path)
+		info, statErr := os.Stat(path)
+		if !finished[job] && err == nil && statErr == nil && time.Since(info.ModTime()) <= researchTimeout()+120*time.Second && (lock.Job == "" || lock.Job == job) && (lock.PID <= 0 || !processGone(lock.PID)) {
+			pending[job] = "research"
+		}
+		if !terminal[job] {
+			_, err := os.Stat(filepath.Join(a.state, "notes", s, job+".json"))
+			if err == nil || !errors.Is(err, os.ErrNotExist) {
+				pending[job] = "delivery"
+			}
+		}
+		if row.Group != "" {
+			binding, err := a.readBinding(s, row.Group)
+			if err != nil || binding.PID > 0 && !processGone(binding.PID) {
+				pending[job] = "binding"
+			}
+		}
+	}
 	queues := map[string][]followup{}
 	for _, job := range delivered {
 		s := safeSession(session[job])
@@ -280,16 +317,21 @@ func (a app) pendingJudging(rows []settleRow) map[string]bool {
 		}
 		queue, ok := queues[s]
 		if !ok {
-			queue, _ = a.readFollowups(s)
+			var err error
+			queue, err = a.readFollowups(s)
+			if err != nil {
+				pending[job] = "judging"
+				continue
+			}
 			queues[s] = queue
 		}
 		if slices.ContainsFunc(queue, func(f followup) bool { return f.Job == job }) {
-			pending[job] = true
+			pending[job] = "judging"
 			continue
 		}
 		pid, err := lockPID(filepath.Join(a.state, "running", followupLock(s, agent[job])))
 		if _, statErr := os.Stat(filepath.Join(a.state, "runs", job, "followup.json")); err == nil && pid > 0 && !processGone(pid) && statErr == nil {
-			pending[job] = true
+			pending[job] = "judging"
 		}
 	}
 	return pending
@@ -330,32 +372,49 @@ func (a app) publishSettlement(run *settleRun) error {
 		return err
 	}
 	defer lock.Close()
+	if err := a.recoverContract(); err != nil {
+		return err
+	}
 	current, err := a.settleLedger()
 	if err != nil {
 		return err
 	}
-	have := map[string]bool{}
-	for _, row := range current {
-		if row.Event == "outcome_settled" {
-			have[outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)] = true
-		}
-	}
 	var fresh []map[string]any
 	for _, row := range run.rows {
-		if row["event"] == "outcome_settled" {
-			agent, _ := row["agent"].(string)
-			stimulus, _ := row["stimulus"].(string)
-			key := outcomeKey(row["kind"].(string), row["cluster"].(string), agent, stimulus)
-			if have[key] {
-				continue
+		if row["event"] == "acceptance_checked" {
+			fresh = append(fresh, row)
+			raw, err := json.Marshal(row)
+			if err != nil {
+				return err
 			}
-			have[key] = true
+			parsed, _ := parseSettleRow(len(current), raw)
+			current = append(current, parsed)
 		}
-		fresh = append(fresh, row)
 	}
+	in := run.input
+	in.rows, in.pending = current, a.pendingSpend(current)
+	x := newSettleIndex(in)
 	run.rows = fresh
-	if err := a.ledgerBatch(fresh); err != nil {
-		return err
+	run.collect(x)
+	publication := contractPublication{Rows: run.rows}
+	for task, checks := range x.accepts {
+		if !slices.ContainsFunc(checks, func(row settleRow) bool { return row.acceptedFlag() }) {
+			continue
+		}
+		var state taskState
+		if err := readJSON(a.taskPath(task), &state); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if !state.Accepted {
+			state.Accepted = true
+			raw, err := json.Marshal(state)
+			if err != nil {
+				return err
+			}
+			publication.States = append(publication.States, stateWrite{Path: filepath.Join("tasks", task+".json"), Value: raw})
+		}
 	}
 	for _, id := range run.settled {
 		var c cluster
@@ -363,11 +422,16 @@ func (a app) publishSettlement(run *settleRun) error {
 			continue
 		}
 		c.Settled = true
-		if err := a.writeState(a.clusterPath(id), c); err != nil {
+		raw, err := json.Marshal(c)
+		if err != nil {
 			return err
 		}
+		publication.States = append(publication.States, stateWrite{Path: filepath.Join("clusters", id+".json"), Value: raw})
 	}
-	return nil
+	if len(publication.Rows) == 0 && len(publication.States) == 0 {
+		return nil
+	}
+	return a.publishContract(publication)
 }
 
 // ---- the hook side ----
@@ -668,18 +732,26 @@ func (a app) refreshAfterSettle(run settleRun, opts reportOptions) error {
 }
 
 func (a app) reconcileDays(days int) (reconcileReport, error) {
+	report, _, err := a.reconcileDaysCoverage(days)
+	return report, err
+}
+
+func (a app) reconcileDaysCoverage(days int) (reconcileReport, stepCoverage, error) {
 	rows, err := a.settleLedger()
 	if err != nil {
-		return reconcileReport{}, err
+		return reconcileReport{}, stepCoverage{}, err
 	}
 	now := a.clock()
 	from := now - float64(days)*24*3600
 	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state}
 	if in.book, err = readPrices(); err != nil {
-		return reconcileReport{}, err
+		return reconcileReport{}, stepCoverage{}, err
 	}
-	if in.steps, _, err = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Unix(int64(now)+1, 0), in.book); err != nil {
-		return reconcileReport{}, err
+	var coverage stepCoverage
+	if in.steps, coverage, err = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Unix(int64(now)+1, 0), in.book); err != nil {
+		return reconcileReport{}, coverage, err
 	}
-	return reconcile(newSettleIndex(in), from, now)
+	in.coverage = &coverage
+	report, err := reconcile(newSettleIndex(in), from, now)
+	return report, coverage, err
 }

@@ -693,6 +693,9 @@ func classicRhat(chains [][]float64) float64 {
 	}
 	between *= n / (m - 1)
 	if within == 0 {
+		if between > 0 {
+			return math.Inf(1)
+		}
 		return 1
 	}
 	return math.Sqrt(((n-1)/n*within + between/n) / within)

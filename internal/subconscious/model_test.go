@@ -215,6 +215,23 @@ func TestSamplerFailsOnDivergencesAndRhat(t *testing.T) {
 	}
 }
 
+func TestSamplerAcceptsIdenticalConstantChains(t *testing.T) {
+	results := make([]chainResult, 4)
+	for c := range results {
+		for range 100 {
+			results[c].draws = append(results[c].draws, []float64{2, 0})
+		}
+	}
+	fit := &drawSet{Draws: map[string][]float64{}}
+	quantities := func(_ logDensity, q []float64) map[string]float64 { return map[string]float64{"fixed": q[0]} }
+	if err := collectDraws(results, correlatedNormal{}, quantities, fit); err != nil {
+		t.Fatalf("identical constants: %v", err)
+	}
+	if fit.MaxRhat != 1 || len(fit.Draws["fixed"]) != 400 {
+		t.Fatalf("constant quantity diagnostics: %+v", fit)
+	}
+}
+
 // arChains draws m chains of n values of a stationary AR(1) process with
 // coefficient rho and unit marginal variance.
 func arChains(m, n int, rho float64, seed uint64) [][]float64 {
@@ -505,7 +522,7 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 		truths := map[string]float64{
 			"G": gains[name],
 			"N": (1 - p.Holdout) * gains[""],
-			"A": probabilityContrasts(d, at)[name],
+			"A": referenceAcceptance(d, at)[name],
 		}
 		draws := map[string][]float64{"G": fit.Draws["G/"+name], "N": fit.Draws["N"], "A": fit.Draws["A/"+name+"/neutral"]}
 		for q, truth := range truths {
@@ -661,9 +678,8 @@ func drawsDigest(draws []float64) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// TestRegroupedModelGivesPinnedDraws pins the draws of the model as it stood
-// before the domain-neutral split (commit 7d2a067): the split must not change a
-// single bit of any reported quantity.
+// TestRegroupedModelGivesPinnedDraws pins the cost draws of the model as it
+// stood before the domain-neutral split (commit 7d2a067).
 func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 	t.Parallel()
 	p := fixedSim(80, 2, testRules(4, 0.7), 0.15)
@@ -681,11 +697,6 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"A/ma/saa/neutral": "b9aefad511299c6d", "A/ma/saa/sceptical": "0b90b62002443183",
-		"A/ma/sba/neutral": "27aa3c92e683c9a1", "A/ma/sba/sceptical": "af1751a07df9391c",
-		"A/ma/sca/neutral": "2edeb3a3a3cfdc56", "A/ma/sca/sceptical": "ad02a59a2bb3940c",
-		"A/mb/sda/neutral": "ca99716f0d470985", "A/mb/sda/sceptical": "0f1024201f4d6823",
-		"A/system/neutral": "02cdbc27ec21fdd1", "A/system/sceptical": "48a31e712e1f909a",
 		"C/ma/saa": "4a65d1f5098843db", "C/ma/sba": "d02cc3807a1cad91",
 		"C/ma/sca": "e5781c80c04f5ec0", "C/mb/sda": "1ce33cf1cd3fa54d",
 		"G/ma/saa": "a0aa4b2b58724ab6", "G/ma/sba": "691d42bcc684ec66",
@@ -696,7 +707,9 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 	}
 	got := map[string]string{}
 	for name, draws := range fit.Draws {
-		got[name] = drawsDigest(draws)
+		if !strings.HasPrefix(name, "A/") {
+			got[name] = drawsDigest(draws)
+		}
 	}
 	if !reflect.DeepEqual(got, want) {
 		for _, name := range sortedKeys(want) {
@@ -796,6 +809,90 @@ func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
 		// Same cost posterior, so the whole gap is the spend bias.
 		if gap := im - m; gap < 0.05 {
 			t.Errorf("%s: ignoring spend censoring moved the mean by only %.4f", q, gap)
+		}
+	}
+}
+
+func referenceAcceptance(d *design, truth logisticTruth) map[string]float64 {
+	current := slices.Index(truth.Blocks, d.blocks[d.current()])
+	mean := func(rows []int, level, effect float64) float64 {
+		value := 0.0
+		for _, i := range rows {
+			eta := level
+			for k, x := range d.rows[i].x {
+				eta += x * truth.Beta[k]
+			}
+			const bins = 2048
+			for j := 0; j <= bins; j++ {
+				z := -9 + 18*float64(j)/bins
+				weight := 2.0
+				if j == 0 || j == bins {
+					weight = 1
+				} else if j%2 != 0 {
+					weight = 4
+				}
+				base := eta + truth.UnitSD*z
+				value += weight * (1/(1+math.Exp(-base-effect)) - 1/(1+math.Exp(-base))) * math.Exp(-z*z/2) / math.Sqrt(2*math.Pi) * 18 / (3 * bins)
+			}
+		}
+		return value / float64(len(rows))
+	}
+	out := map[string]float64{}
+	for child, name := range d.children {
+		i := slices.Index(truth.Children, name)
+		out[name] = mean(d.byChild[child], truth.Intercept+truth.Block[current]+truth.Base[i], truth.Effect[i])
+	}
+	if len(d.overall) > 0 {
+		out[""] = mean(d.overall, truth.InterceptOverall+truth.Block[current], truth.OverallEffect)
+	}
+	return out
+}
+
+func TestModelContrastsMatchWorkedReferences(t *testing.T) {
+	var rows []clusterOutcome
+	for arm := range 2 {
+		base := clusterOutcome{Cluster: fmt.Sprintf("c%d", arm), Workspace: "w", Status: statusComplete, USD: 1}
+		child := base
+		child.Agent, child.Stimulus, child.Arm = "m", "s", armWithheld
+		if arm == 1 {
+			child.Arm = armDelivered
+		}
+		base.Holdout = arm == 0
+		rows = append(rows, child, base)
+	}
+	d, err := newModelDesign(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept := logisticTruth{Children: []string{"m/s"}, Blocks: []int{0}, Block: []float64{0}, Base: []float64{0},
+		Intercept: 3, InterceptOverall: 3, Effect: []float64{-0.75}, OverallEffect: -0.75, UnitSD: 0.5}
+	for name, got := range probabilityContrasts(d, accept) {
+		if math.Abs(got-(-0.051355)) > 1e-6 {
+			t.Errorf("acceptance %q = %.9f, want -0.051355", name, got)
+		}
+		if want := referenceAcceptance(d, accept)[name]; math.Abs(got-want) > 1e-10 {
+			t.Errorf("acceptance %q = %.12f, independent integral %.12f", name, got, want)
+		}
+	}
+	accept.UnitSD = 0
+	for name, got := range probabilityContrasts(d, accept) {
+		if math.Abs(got-(-0.047924)) > 1e-6 {
+			t.Errorf("zero-unit acceptance %q = %.9f, want -0.047924", name, got)
+		}
+	}
+	cost := multilevelTruth{Children: []string{"m/s"}, Blocks: []int{0}, Block: []float64{0}, Base: []float64{0},
+		Alpha: math.Log(100), AlphaOverall: math.Log(200), Sigma: 1, SigmaOverall: 0.5,
+		Effect: []float64{math.Log(2)}, OverallEffect: []float64{math.Log(4)}, Lambda: []float64{math.Log(2)}, LambdaOverall: math.Log(3), UnitSD: 0.3, CellSD: 0.4}
+	want := map[string]float64{"m/s": 100*math.Exp(0.625) - 50*math.Exp(2.125), "": 200*math.Exp(0.25) - 50*math.Exp(1.25)}
+	for name, got := range armMeanContrasts(d, cost) {
+		if math.Abs(got-want[name]) > 1e-9 {
+			t.Errorf("dollar contrast %q = %.9f, want %.9f", name, got, want[name])
+		}
+	}
+	p := simParams{Cost: cost, Periods: 1}
+	for name, got := range p.trueGains(d) {
+		if math.Abs(got-want[name]) > 1e-9 {
+			t.Errorf("simulation oracle %q = %.9f, want %.9f", name, got, want[name])
 		}
 	}
 }

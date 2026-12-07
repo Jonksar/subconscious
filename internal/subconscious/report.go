@@ -214,6 +214,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 		return rep, err
 	}
 	in.steps = steps
+	in.coverage = &coverage
 	x := newSettleIndex(in)
 	recon, reconErr := reconcile(x, from, now)
 	rep.Acceptance.Coverage = reportCoverageOf(coverage, recon, reconErr)
@@ -223,10 +224,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	outcomes := settledOutcomes(rows)
 	rep.Inputs = hashOutcomes(outcomes)
 	cs := opts.Checks
-	if reconErr == nil && recon.StepTotal.USD > 0 {
-		share := (recon.StepTotal.USD - recon.Steps[bucketMeasured].USD) / recon.StepTotal.USD
-		cs.UnmeasuredShare = &share
-	}
+	cs.UnmeasuredShare = unmeasuredShare(coverage, recon, reconErr)
 	var fit *modelFit
 	mo := opts.Model
 	mo.Holdout = exp.Settings.HoldoutP
@@ -453,6 +451,18 @@ func waitingFor(rows []settleRow, set clusterSettings) *reportWaiting {
 		w.FirstStarted, w.FirstCanClose = &started, &closes
 	}
 	return w
+}
+
+func unmeasuredShare(c stepCoverage, r reconcileReport, err error) *float64 {
+	if err != nil || len(c.Unreadable) > 0 || c.BadLines > 0 || c.Skipped.NoTimestamp > 0 || c.Skipped.NoID > 0 || r.StepTotal.UnknownSteps > 0 || r.StepTotal.USD <= 0 {
+		return nil
+	}
+	measured := r.Steps[bucketMeasured]
+	if measured == nil {
+		return nil
+	}
+	share := (r.StepTotal.USD - measured.USD) / r.StepTotal.USD
+	return &share
 }
 
 func reportCoverageOf(c stepCoverage, r reconcileReport, err error) reportCoverage {

@@ -207,6 +207,9 @@ type stateWrite struct {
 }
 
 func (a app) publishContract(publication contractPublication) error {
+	if err := a.recoverContract(); err != nil {
+		return err
+	}
 	for _, row := range publication.Rows {
 		if _, ok := row["at"]; !ok {
 			row["at"] = roundSeconds(a.clock())

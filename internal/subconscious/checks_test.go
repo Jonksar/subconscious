@@ -131,7 +131,7 @@ func (dep deployment) rows(t *testing.T) ([]clusterOutcome, []settleRow) {
 func quickCheckSettings() checkSettings {
 	s := defaultCheckSettings()
 	s.Seed = 3
-	s.Replicates, s.BalanceSplits, s.Permutations = 100, 120, 1999
+	s.Replicates, s.BalanceSplits = 100, 120
 	share := 0.05
 	s.UnmeasuredShare = &share
 	return s
@@ -181,7 +181,7 @@ func TestChecksNoEffectDeployment(t *testing.T) {
 	// Workspace dependence counts pass; its residual correlation over six
 	// workspaces and two periods is too noisy to show below 0.05, so the check
 	// stays not shown, as it should.
-	for _, name := range []string{"assignment audit | system", "cluster size | system", "balance | system", "calibration | system", "placebo | ma/saa", "arm balance | ma/saa", "power | ma/saa",
+	for _, name := range []string{"assignment audit | system", "cluster size | system", "balance | system", "calibration | system", "placebo | ma/saa", "power | ma/saa",
 		"censored and missing shares | system"} {
 		if st[name] != checkPass {
 			logResults(t, results)
@@ -561,5 +561,147 @@ func TestChecksResidualCorrelationFromFit(t *testing.T) {
 		if r.Name == "workspace dependence" && !strings.Contains(r.Reason, "model fit") {
 			t.Errorf("no fit: %s (%s)", r.Status, r.Reason)
 		}
+	}
+}
+
+func balanceFixture(t *testing.T, perArm int, missing func(arm, cluster int) int, alter func(arm, cluster int, row *clusterOutcome, extra map[string]any)) *checkData {
+	t.Helper()
+	var outcomes []clusterOutcome
+	var rows []settleRow
+	for arm := range 2 {
+		for cluster := range perArm {
+			o := clusterOutcome{Cluster: fmt.Sprintf("%d/%d", arm, cluster), Agent: "m", Stimulus: "s", Arm: armWithheld,
+				Status: statusComplete, USD: 1, Tasks: 1, Features: []float64{1}}
+			if arm == 1 {
+				o.Arm = armDelivered
+			}
+			extra := map[string]any{"pre_usd": 1.0}
+			if alter != nil {
+				alter(arm, cluster, &o, extra)
+			}
+			outcomes = append(outcomes, o)
+			for _, kind := range []string{"rule_cost", "rule_acceptance"} {
+				raw := map[string]any{"event": "outcome_settled", "kind": kind, "cluster": o.Cluster, "agent": o.Agent, "stimulus": o.Stimulus}
+				if kind == "rule_cost" {
+					for key, value := range extra {
+						raw[key] = value
+					}
+				} else if missing != nil {
+					raw["missing_tasks"] = missing(arm, cluster)
+				}
+				data, _ := json.Marshal(raw)
+				parsed, ok := parseSettleRow(len(rows), data)
+				if !ok {
+					t.Fatal("fixture did not parse")
+				}
+				rows = append(rows, parsed)
+			}
+		}
+	}
+	s := defaultCheckSettings()
+	s.Draws = 2000
+	return newCheckData(outcomes, rows, s)
+}
+
+func TestChecksPartialTaskMissingnessBlocksSavings(t *testing.T) {
+	d := balanceFixture(t, 60, func(arm, cluster int) int { return arm * 9 }, nil)
+	scope := d.scopes[1]
+	shares, balance := d.shares(scope), d.armBalance(scope)
+	if shares.Status != checkFail || math.Abs(shares.Evidence["acceptance missing share"]-9.0/11) > 1e-12 {
+		t.Errorf("task-weighted cap: %+v", shares)
+	}
+	if balance.Status != checkFail || math.Abs(balance.Evidence["acceptance missing share difference"]-0.9) > 1e-12 {
+		t.Errorf("task-weighted arm balance: %+v", balance)
+	}
+	if got := d.missingTaskShare(scope); got != [2]float64{0, 0.9} {
+		t.Errorf("sensitivity shares %v, want [0 0.9]", got)
+	}
+	if ok, _ := trusted([]checkResult{shares, balance}, "G/m/s"); ok {
+		t.Error("partly missing tasks left savings trusted")
+	}
+}
+
+func TestChecksTaskMissingnessRetainsClusterUncertainty(t *testing.T) {
+	d := balanceFixture(t, 30, func(arm, cluster int) int {
+		if cluster == 0 {
+			return 1000
+		}
+		return 0
+	}, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+		row.Tasks = 1000
+		if cluster == 0 {
+			row.Tasks = 1
+		}
+	})
+	d.s.MissingCap = 0.05
+	got := d.shares(d.scopes[1])
+	if got.Status != checkNotShown {
+		t.Errorf("rare missing cluster with many tasks: %+v", got)
+	}
+}
+
+func TestChecksBalanceNeedsPracticalEquivalence(t *testing.T) {
+	t.Run("wide placebo", func(t *testing.T) {
+		d := balanceFixture(t, 30, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+			extra["pre_usd"] = float64(2*(cluster%2)) + 0.02*float64(arm)
+		})
+		if got := d.placebo(d.scopes[1]); got.Status != checkNotShown {
+			t.Errorf("wide same-centred placebo: %+v", got)
+		}
+	})
+	t.Run("precise placebo", func(t *testing.T) {
+		d := balanceFixture(t, 60, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+			extra["pre_usd"] = 1 + 0.01*float64(cluster%2)
+		})
+		if got := d.placebo(d.scopes[1]); got.Status != checkPass {
+			t.Errorf("precise equivalent placebo: %+v", got)
+		}
+	})
+	for _, size := range []int{30, 600} {
+		t.Run(fmt.Sprintf("zero events %d", size), func(t *testing.T) {
+			d := balanceFixture(t, size, nil, nil)
+			got := d.armBalance(d.scopes[1])
+			want := checkNotShown
+			if size == 600 {
+				want = checkPass
+			}
+			if got.Status != want {
+				t.Errorf("zero-event rates: %+v, want %s", got, want)
+			}
+		})
+	}
+	t.Run("sparse truncation subset", func(t *testing.T) {
+		d := balanceFixture(t, 600, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+			if cluster == 0 {
+				row.Status = statusCensored
+			}
+		})
+		if got := d.armBalance(d.scopes[1]); got.Status != checkNotShown || !strings.Contains(got.Reason, "cost at truncation") {
+			t.Errorf("sparse applicable subset: %+v", got)
+		}
+	})
+	t.Run("equal constant features", func(t *testing.T) {
+		d := balanceFixture(t, 600, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+			if cluster%10 == 0 {
+				row.Status = statusMissing
+			}
+		})
+		if got := d.armBalance(d.scopes[1]); got.Evidence["feature 0 among missing equivalence probability"] != 1 {
+			t.Errorf("equal deterministic features: %+v", got)
+		}
+	})
+}
+
+func TestChecksUnknownAcceptanceShareSerializes(t *testing.T) {
+	d := balanceFixture(t, 30, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) { row.Tasks = 0 })
+	got := d.shares(d.scopes[1])
+	if got.Status != checkNotShown {
+		t.Errorf("no acceptance denominator: %+v", got)
+	}
+	if _, present := got.Evidence["acceptance missing share"]; present {
+		t.Error("unknown share has numeric evidence")
+	}
+	if _, err := json.Marshal(got); err != nil {
+		t.Fatalf("not-shown share cannot serialize: %v", err)
 	}
 }

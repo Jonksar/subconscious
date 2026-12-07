@@ -240,7 +240,21 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	limit := parallelLimit()
 	session := safeSession(event.Session)
 	now := roundSeconds(a.clock())
+	recoveryErr := a.recoverContract()
+	if recoveryErr == nil {
+		exp, err = a.readExperiment()
+		if err != nil {
+			return err
+		}
+		exp.Learning = exp.Learning && !learningOff()
+	}
 	assignment := a.contextAssignment(exp, session, event.Cwd, now)
+	if recoveryErr != nil {
+		if assignment.live {
+			return recoveryErr
+		}
+		assignment.cluster = ""
+	}
 	if assignment.holdout() { // a holdout evaluates no stimulus; its turn counters stand still
 		return nil
 	}
@@ -542,6 +556,9 @@ func formatNote(note noteRecord, age float64) string {
 }
 
 func (a app) deliver(session, via string, pending *[]followup, exp experiment) string {
+	if a.contextAssignment(exp, session, nil, a.clock()).holdout() {
+		return ""
+	}
 	a.pruneBindings()
 	notes := filepath.Join(a.state, "notes", session)
 	if _, err := os.Stat(notes); err != nil && (via == "tool" || !errors.Is(err, os.ErrNotExist)) {

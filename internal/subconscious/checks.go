@@ -31,6 +31,7 @@ import (
 	"text/tabwriter"
 
 	"gonum.org/v1/gonum/stat"
+	"gonum.org/v1/gonum/stat/distuv"
 )
 
 type checkStatus string
@@ -77,12 +78,11 @@ type checkSettings struct {
 	Interval          float64 // 0.90
 	Keep, Retire      float64 // stage 2 thresholds, 0.90 and 0.95
 	BalanceSplits     int     // 200
-	// Not in the plan, chosen here: the level of the balance and audit tests
-	// (0.001: dozens of rules are tested at once), permutations per test,
+	// Not in the plan, chosen here: the audit level
+	// (0.001: dozens of rules are tested at once),
 	// replay size and posterior draws per bootstrap fit, and the power of the
 	// power check (0.80 at a two-sided 5% level).
-	AuditAlpha, BalanceAlpha  float64
-	Permutations              int
+	AuditAlpha                float64
 	Replicates, MinReplicates int
 	Draws                     int
 	PowerAlpha, Power         float64
@@ -99,7 +99,7 @@ func defaultCheckSettings() checkSettings {
 		SensitivityMargin: 0.10, MinPerArm: 30, MinClusters: 30, CensoredCap: 0.20, MissingCap: 0.10,
 		UnmeasuredCap: 0.15, TopClusterCap: 0.05, EffectiveShare: 0.5, MinWorkspaces: 5, MaxWorkspaceShare: 0.5,
 		ResidualICC: 0.05, WrongCallTarget: 0.05, Interval: 0.90, Keep: 0.90, Retire: 0.95, BalanceSplits: 200,
-		AuditAlpha: 0.001, BalanceAlpha: 0.001, Permutations: 4999, Replicates: 200, MinReplicates: 100,
+		AuditAlpha: 0.001, Replicates: 200, MinReplicates: 100,
 		Draws: 400, PowerAlpha: 0.05, Power: 0.80}
 }
 
@@ -285,25 +285,83 @@ func (d *checkData) arms(rows []int, keep func(int) bool) [2][]int {
 
 func (d *checkData) observed(i int) bool { return d.outcomes[i].Status != statusMissing }
 
-// permutation tests value between the arms of rows, whole clusters moving.
-func (d *checkData) permutation(name, scope string, rows []int, value func(int) float64) (float64, float64) {
-	vals := make([]float64, len(rows))
-	arm := make([]int, len(rows))
-	unit := make([]string, len(rows))
-	for k, i := range rows {
-		vals[k], arm[k], unit[k] = value(i), boolInt01(d.outcomes[i].treated()), d.outcomes[i].Cluster
+func (d *checkData) ratioDraws(rows []int, value, total func(int) float64, rate bool, seed uint64) ([]float64, float64) {
+	byCluster := map[string][2]float64{}
+	for _, i := range rows {
+		key := d.outcomes[i].Cluster
+		v := byCluster[key]
+		byCluster[key] = [2]float64{v[0] + value(i), v[1] + total(i)}
 	}
-	return permutationBalance(vals, arm, unit, d.s.Permutations, d.seed(name, scope))
+	var numerators, denominators []float64
+	numerator, denominator := 0.0, 0.0
+	for _, key := range sortedKeys(byCluster) {
+		v := byCluster[key]
+		numerators, denominators = append(numerators, v[0]), append(denominators, v[1])
+		numerator, denominator = numerator+v[0], denominator+v[1]
+	}
+	if denominator <= 0 {
+		return nil, math.NaN()
+	}
+	rng := rand.New(rand.NewPCG(seed, 1))
+	draws := make([]float64, d.s.Draws)
+	if rate && (numerator == 0 || numerator == denominator) {
+		squared := 0.0
+		for _, v := range denominators {
+			squared += v * v
+		}
+		posterior := distuv.Beta{Alpha: 1, Beta: denominator*denominator/squared + 1, Src: rng}
+		for j := range draws {
+			draws[j] = posterior.Rand()
+			if numerator == denominator {
+				draws[j] = 1 - draws[j]
+			}
+		}
+		return draws, numerator / denominator
+	}
+	constant := true
+	mean := numerator / denominator
+	for j, v := range numerators {
+		constant = constant && denominators[j] > 0 && v/denominators[j] == mean
+	}
+	if constant {
+		for j := range draws {
+			draws[j] = mean
+		}
+	} else {
+		for j, weights := range bootWeights(rng, d.s.Draws, len(numerators)) {
+			draws[j] = weighted(weights, numerators) / weighted(weights, denominators)
+		}
+	}
+	return draws, numerator / denominator
 }
 
-func (d *checkData) balancePart(label string, diff, p float64) part {
-	if math.IsNaN(p) {
-		return part{verdictNotShown, label + ": an arm is empty"}
+func (d *checkData) balancePart(sc checkScope, label string, rows []int, value, total func(int) float64, margin float64, rate bool, ev map[string]float64) part {
+	a := d.arms(rows, nil)
+	if !enough(a, 5) {
+		return part{verdictNotShown, label + ": need five outcomes per arm"}
 	}
-	if p < d.s.BalanceAlpha {
-		return part{verdictFailed, fmt.Sprintf("%s differs between arms (difference %.4g, p %.4g)", label, diff, p)}
+	var draws [2][]float64
+	var mean [2]float64
+	if math.IsNaN(margin) || math.IsInf(margin, 0) || margin < 0 {
+		return part{verdictNotShown, label + ": margin undefined"}
 	}
-	return part{s: verdictPassed}
+	for arm := range 2 {
+		draws[arm], mean[arm] = d.ratioDraws(a[arm], value, total, rate, d.seed(label+strconv.Itoa(arm), sc.name))
+		if len(draws[arm]) == 0 {
+			return part{verdictNotShown, label + ": no observed denominator"}
+		}
+	}
+	contrast := make([]float64, d.s.Draws)
+	for j := range contrast {
+		contrast[j] = draws[1][j] - draws[0][j]
+	}
+	ev[label+" difference"], ev[label+" margin"] = mean[1]-mean[0], margin
+	ev[label+" equivalence probability"] = ropeShare(contrast, -margin, margin)
+	verdict := equivalence(contrast, -margin, margin, d.s.GuardProb)
+	if verdict == verdictFailed && max(shareBelow(contrast, -margin), 1-ropeShare(contrast, math.Inf(-1), margin)) < d.s.GuardProb {
+		verdict = verdictNotShown
+	}
+	return part{verdict, label + ": practical equivalence " + string(verdict)}
 }
 
 func (d *checkData) meanCost(rows []int) float64 {
@@ -543,9 +601,14 @@ func (d *checkData) placebo(sc checkScope) checkResult {
 	if !enough(a, d.s.MinPerArm) {
 		return result("placebo", sc.name, sc.quantities, ev, []part{d.tooFew(a)})
 	}
-	diff, p := d.permutation("placebo", sc.name, append(slices.Clone(a[0]), a[1]...), func(i int) float64 { return *d.extra[i].PreUSD })
-	ev["pre-eligibility spend difference"], ev["p"] = diff, p
-	return result("placebo", sc.name, sc.quantities, ev, []part{d.balancePart("spend before eligibility", diff, p)})
+	rows := append(slices.Clone(a[0]), a[1]...)
+	value := func(i int) float64 { return *d.extra[i].PreUSD }
+	mean := 0.0
+	for _, i := range rows {
+		mean += value(i) / float64(len(rows))
+	}
+	return result("placebo", sc.name, sc.quantities, ev, []part{
+		d.balancePart(sc, "spend before eligibility", rows, value, func(int) float64 { return 1 }, d.s.SensitivityMargin*mean, false, ev)})
 }
 
 // ---- censored and missing shares ----
@@ -557,15 +620,27 @@ func (d *checkData) shares(sc checkScope) checkResult {
 		return result("censored and missing shares", sc.name, sc.quantities, ev,
 			[]part{{verdictNotShown, fmt.Sprintf("%d outcomes, need %d", n, d.s.MinPerArm)}})
 	}
-	var censored, missing, acceptMissing float64
+	var censored, missing float64
 	for _, i := range sc.rows {
 		o := d.outcomes[i]
 		censored += boolF64(o.Status == statusCensored)
 		missing += boolF64(o.Status == statusMissing)
-		acceptMissing += boolF64(o.Tasks == 0)
 	}
-	cs, ms, as := censored/float64(n), missing/float64(n), acceptMissing/float64(n)
-	ev["censored share"], ev["missing share"], ev["acceptance missing share"] = cs, ms, as
+	cs, ms := censored/float64(n), missing/float64(n)
+	acceptDraws, as := d.ratioDraws(sc.rows, func(i int) float64 { return float64(d.extra[i].MissingTasks) },
+		func(i int) float64 { return float64(d.extra[i].MissingTasks + d.outcomes[i].Tasks) }, true, d.seed("acceptance missing cap", sc.name))
+	acceptVerdict := verdictNotShown
+	if len(acceptDraws) > 0 {
+		negative := make([]float64, len(acceptDraws))
+		for j, share := range acceptDraws {
+			negative[j] = -share
+		}
+		acceptVerdict = nonInferior(negative, d.s.MissingCap, d.s.GuardProb)
+	}
+	ev["censored share"], ev["missing share"] = cs, ms
+	if !math.IsNaN(as) {
+		ev["acceptance missing share"] = as
+	}
 	cap := func(label string, share, limit float64) part {
 		if share > limit {
 			return part{verdictFailed, fmt.Sprintf("%s %.1f%% above %.0f%%", label, 100*share, 100*limit)}
@@ -574,7 +649,7 @@ func (d *checkData) shares(sc checkScope) checkResult {
 	}
 	return result("censored and missing shares", sc.name, sc.quantities, ev, []part{
 		cap("censored share", cs, d.s.CensoredCap), cap("missing share", ms, d.s.MissingCap),
-		cap("acceptance missing share", as, d.s.MissingCap)})
+		{acceptVerdict, "acceptance missing share " + string(acceptVerdict) + " below cap"}})
 }
 
 // ---- arm balance of truncation and missingness ----
@@ -587,27 +662,38 @@ func (d *checkData) armBalance(sc checkScope) checkResult {
 	}
 	all := append(slices.Clone(a[0]), a[1]...)
 	var parts []part
-	test := func(label string, rows []int, value func(int) float64) {
-		diff, p := d.permutation("arm balance "+label, sc.name, rows, value)
-		ev[label+" difference"], ev[label+" p"] = diff, p
-		parts = append(parts, d.balancePart(label, diff, p))
+	one := func(int) float64 { return 1 }
+	test := func(label string, rows []int, value, total func(int) float64, margin float64, rate bool) {
+		parts = append(parts, d.balancePart(sc, label, rows, value, total, margin, rate, ev))
 	}
-	test("truncation rate", all, func(i int) float64 { return boolF64(d.outcomes[i].Status == statusCensored) })
-	test("missing share", all, func(i int) float64 { return boolF64(d.outcomes[i].Status == statusMissing) })
-	test("acceptance missing share", all, func(i int) float64 { return boolF64(d.outcomes[i].Tasks == 0) })
-	// Among truncated and among missing outcomes, compared only when each arm
-	// has at least five: with fewer there is nothing to compare.
-	sub := func(label string, keep func(int) bool, value func(int) float64) {
-		s := d.arms(sc.rows, keep)
-		if enough(s, 5) {
-			test(label, append(slices.Clone(s[0]), s[1]...), value)
+	test("truncation rate", all, func(i int) float64 { return boolF64(d.outcomes[i].Status == statusCensored) }, one, d.s.AcceptMargin, true)
+	test("missing share", all, func(i int) float64 { return boolF64(d.outcomes[i].Status == statusMissing) }, one, d.s.AcceptMargin, true)
+	test("acceptance missing share", all, func(i int) float64 { return float64(d.extra[i].MissingTasks) },
+		func(i int) float64 { return float64(d.extra[i].MissingTasks + d.outcomes[i].Tasks) }, d.s.AcceptMargin, true)
+	sub := func(label string, keep func(int) bool, value func(int) float64, feature bool) {
+		subset := d.arms(sc.rows, keep)
+		rows := append(slices.Clone(subset[0]), subset[1]...)
+		if len(rows) == 0 {
+			return
 		}
+		values := make([]float64, len(rows))
+		for j, i := range rows {
+			values[j] = value(i)
+		}
+		scale := stat.Mean(values, nil)
+		if feature {
+			scale = 0
+			if len(values) > 1 {
+				scale = stat.StdDev(values, nil)
+			}
+		}
+		test(label, rows, value, one, d.s.SensitivityMargin*scale, false)
 	}
 	sub("cost at truncation", func(i int) bool { return d.outcomes[i].Status == statusCensored },
-		func(i int) float64 { return d.outcomes[i].USD })
+		func(i int) float64 { return d.outcomes[i].USD }, false)
 	for k := range len(d.outcomes[sc.rows[0]].Features) {
 		sub(fmt.Sprintf("feature %d among missing", k), func(i int) bool { return d.outcomes[i].Status == statusMissing },
-			func(i int) float64 { return d.outcomes[i].Features[k] })
+			func(i int) float64 { return d.outcomes[i].Features[k] }, true)
 	}
 	return result("arm balance", sc.name, sc.quantities, ev, parts)
 }
@@ -1092,10 +1178,8 @@ func (a app) checksCLI(args []string, out io.Writer) error {
 		return err
 	}
 	outcomes := settledOutcomes(rows)
-	if report, err := a.reconcileDays(14); err == nil && report.StepTotal.USD > 0 {
-		share := (report.StepTotal.USD - report.Steps[bucketMeasured].USD) / report.StepTotal.USD
-		s.UnmeasuredShare = &share
-	}
+	report, coverage, reconcileErr := a.reconcileDaysCoverage(14)
+	s.UnmeasuredShare = unmeasuredShare(coverage, report, reconcileErr)
 	if enoughToFit(outcomes, s.MinPerArm) {
 		o := defaultModelOptions()
 		o.Seed = s.Seed

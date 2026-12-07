@@ -3,6 +3,7 @@ package subconscious
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,6 +39,66 @@ func quickReportOptions() reportOptions {
 	o.Checks = quickCheckSettings()
 	o.Checks.UnmeasuredShare = nil
 	return o
+}
+
+func TestUnmeasuredSpendRequiresCompleteCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		coverage stepCoverage
+		unknown  int
+		err      error
+	}{
+		{name: "complete"},
+		{name: "unknown outside-window cost", unknown: 1},
+		{name: "unreadable transcript", coverage: stepCoverage{Unreadable: []string{"unreadable.jsonl"}}},
+		{name: "bad transcript line", coverage: stepCoverage{BadLines: 1}},
+		{name: "missing timestamp", coverage: stepCoverage{Skipped: skipCounts{NoTimestamp: 1}}},
+		{name: "missing message ID", coverage: stepCoverage{Skipped: skipCounts{NoID: 1}}},
+		{name: "reconciliation failed", err: errors.New("unreconciled")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := reconcileReport{StepTotal: reconcileBucket{Steps: 10, USD: 100, UnknownSteps: tc.unknown},
+				Steps: map[string]*reconcileBucket{bucketMeasured: {Steps: 9, USD: 90}, bucketOutside: {Steps: 1, USD: 10, UnknownSteps: tc.unknown}}}
+			share := unmeasuredShare(tc.coverage, r, tc.err)
+			if tc.name == "complete" {
+				if share == nil || *share != 0.1 {
+					t.Fatalf("complete spend share = %v, want 0.1", share)
+				}
+			} else if share != nil {
+				t.Fatalf("incomplete coverage claimed unmeasured spend share %v", *share)
+			}
+		})
+	}
+}
+
+func TestEstimateDoesNotClaimSpendShareWithUnknownOutsideCost(t *testing.T) {
+	_, rows := newDeployment(2).rows(t)
+	a := reportState(t, rows, float64(valueT0.Add(time.Hour).Unix()))
+	root := os.Getenv("SUBCONSCIOUS_TRANSCRIPTS")
+	var tr transcript
+	tr.step("m").step("unlisted")
+	contractFile(t, filepath.Join(root, "p", "s.jsonl"), tr.text())
+	card := filepath.Join(t.TempDir(), "rates.json")
+	if err := writeJSON(card, valueBook); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	opts := quickReportOptions()
+	share := 0.01
+	opts.Checks.UnmeasuredShare = &share
+	rep, err := a.buildEstimate(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range rep.Checks {
+		if check.Name == "cluster size" {
+			if _, present := check.Evidence["unmeasured spend share"]; present || !strings.Contains(check.Reason, "unmeasured spend share not reconciled") {
+				t.Fatalf("unknown transcript cost produced spend evidence: %+v", check)
+			}
+			return
+		}
+	}
+	t.Fatal("cluster size check missing")
 }
 
 // zeroForUnknown finds a number rendered as 0 next to a reason: an unknown

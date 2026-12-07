@@ -116,6 +116,105 @@ func hookToolText(t *testing.T, output string) string {
 	return result.Output.Context
 }
 
+func TestHookRecoversPendingAssignmentBeforeResearch(t *testing.T) {
+	h, clock, _ := assignmentHarness(t, assignSettings(0, 1))
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	if err := h.a.writeState(h.a.contextPath("s1"), contextState{Segment: 1, Cluster: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	c := cluster{ID: "current", Measured: true, Started: clock.at, Arms: map[string]ruleArm{"research/prompt": {Withheld: true}}}
+	value, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := contractPublication{Session: "s1", Context: contextState{Segment: 2, Cluster: "current"},
+		States: []stateWrite{{Path: "clusters/current.json", Value: value}}}
+	if err := h.a.writeState(filepath.Join(h.a.state, "contract-pending.json"), pending); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+	rows := hookEvents(t, h.a.state, "started")
+	if len(rows) != 1 || rows[0]["cluster"] != "current" || rows[0]["arm"] != true {
+		t.Fatalf("research used stale assignment: %v", rows)
+	}
+	if _, err := os.Stat(filepath.Join(h.a.state, "contract-pending.json")); !os.IsNotExist(err) {
+		t.Fatalf("pending publication remains: %v", err)
+	}
+}
+
+func TestHookPendingFailureLeavesFallbackUnassigned(t *testing.T) {
+	h := newHookHarness(t)
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	if err := h.a.writeState(h.a.contextPath("s1"), contextState{Segment: 1, Cluster: "stale", Unmeasured: "collision"}); err != nil {
+		t.Fatal(err)
+	}
+	blocked := h.a.taskPath("blocked")
+	if err := os.MkdirAll(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pending := contractPublication{TaskID: "blocked", Task: &taskState{Key: "original"}}
+	path := filepath.Join(h.a.state, "contract-pending.json")
+	if err := h.a.writeState(path, pending); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+	rows := hookEvents(t, h.a.state, "started")
+	if len(rows) != 1 || rows[0]["cluster"] != nil || rows[0]["arm"] != nil {
+		t.Fatalf("fallback claimed an assignment: %v", rows)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("fallback replaced pending state: %s, %v", after, err)
+	}
+}
+
+func TestHookHoldoutDefersNotesFromEarlierCluster(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, grouped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/grouped=%t", via, grouped), func(t *testing.T) {
+				h, _, cwd := assignmentHarness(t, assignSettings(1, 0))
+				clusterStep(t, h, "s1", cwd)
+				path := hookPlant(t, h.a.state, "s1", "old", 0)
+				var note noteRecord
+				if err := readJSON(path, &note); err != nil {
+					t.Fatal(err)
+				}
+				note.Cluster = "old-nonholdout"
+				arm := false
+				note.Arm = &arm
+				if grouped {
+					note.Group = "old-group"
+				}
+				if err := writeJSON(path, note); err != nil {
+					t.Fatal(err)
+				}
+				if output := hookRun(t, h.a, []string{"hook", via}, contractEvent("s1", cwd)); output != "" {
+					t.Fatalf("old note entered holdout: %q", output)
+				}
+				if rows := hookEvents(t, h.a.state, "delivered"); len(rows) != 0 {
+					t.Fatalf("holdout recorded delivery: %v", rows)
+				}
+				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+					t.Fatalf("holdout scheduled judging: %v, %v", pending, err)
+				}
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("deferred note lost: %v", err)
+				}
+				t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+				if output := hookRun(t, h.a, []string{"hook", via}, contractEvent("s1", cwd)); !strings.Contains(output, hookNote) {
+					t.Fatalf("ordinary delivery did not resume: %q", output)
+				}
+				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Job != "old" {
+					t.Fatalf("ordinary delivery follow-up: %v, %v", pending, err)
+				}
+			})
+		}
+	}
+}
+
 func TestHookPromptEligibility(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

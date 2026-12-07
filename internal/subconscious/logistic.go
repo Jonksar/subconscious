@@ -18,6 +18,8 @@ package subconscious
 import (
 	"math"
 	"slices"
+
+	"gonum.org/v1/gonum/integrate/quad"
 )
 
 type logisticPriors struct {
@@ -212,7 +214,7 @@ func (t *logisticTarget) truth(q []float64) logisticTruth {
 
 // probabilityContrasts gives, per child and for the overall comparison under
 // key "", P(success | treated) − P(success | untreated), averaged over the
-// rows' covariates at the latest block for a typical unit (unit term zero).
+// rows' covariates at the latest block, integrating over new units.
 func probabilityContrasts(d *design, t logisticTruth) map[string]float64 {
 	cur := slices.Index(t.Blocks, d.blocks[d.current()])
 	if cur < 0 {
@@ -225,7 +227,10 @@ func probabilityContrasts(d *design, t logisticTruth) map[string]float64 {
 			for k, x := range d.rows[i].x {
 				eta += x * t.Beta[k]
 			}
-			s += sigmoid(eta+effect) - sigmoid(eta)
+			for j, z := range acceptanceQuadrature.nodes {
+				u := math.Sqrt2 * t.UnitSD * z
+				s += acceptanceQuadrature.weights[j] * (sigmoid(eta+u+effect) - sigmoid(eta+u)) / math.SqrtPi
+			}
 		}
 		return s / float64(len(rows))
 	}
@@ -242,6 +247,12 @@ func probabilityContrasts(d *design, t logisticTruth) map[string]float64 {
 	}
 	return out
 }
+
+var acceptanceQuadrature = func() struct{ nodes, weights []float64 } {
+	q := struct{ nodes, weights []float64 }{make([]float64, 32), make([]float64, 32)}
+	quad.Hermite{}.FixedLocations(q.nodes, q.weights, math.Inf(-1), math.Inf(1))
+	return q
+}()
 
 // fitLogistic samples the model with the effect priors centred on centre and
 // adds draws of each probability contrast to ds, named key(child), key("") for
