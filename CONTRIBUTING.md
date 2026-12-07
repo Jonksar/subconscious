@@ -1,8 +1,8 @@
 # Contributing to subconscious
 
-subconscious is small on purpose: one Go binary and two hooks. Its hard problem is not
-code. It is the bar: when should a background researcher interrupt a working agent, and when should it stay
-silent? The contributions that help most are evidence about that bar.
+subconscious is small on purpose: one Go binary and [three Claude Code hooks](docs/how-it-works.md#the-loop).
+Its hard problem is not code. It is the bar: when should a background researcher interrupt a working
+agent, and when should it stay silent? The contributions that help most are evidence about that bar.
 
 These guidelines are adapted from the contributor guidelines of
 [obra/superpowers](https://github.com/obra/superpowers) (MIT).

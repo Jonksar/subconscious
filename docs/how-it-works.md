@@ -4,7 +4,9 @@
 
 1. Claude Code calls `subconscious hook prompt` on a user prompt and `subconscious hook tool` after a
    tool call. The hooks deliver ready notes once, label each by sub-mind, and start detached jobs when a
-   stimulus wakes a sub-mind. Tool calls inside subagents are skipped. Notes older than two hours expire.
+   stimulus wakes a sub-mind. Subagent tool calls only record a task sighting for the parent session;
+   they do not research or deliver notes. `SessionStart` calls `subconscious hook session` to record a
+   new context segment. Notes older than two hours expire.
 2. Each research job uses Codex with `gpt-6-luna`, medium effort, a read-only sandbox and web search. The
    sub-mind sees the request or recent work. If it has a trigger, it decides whether to research before
    using tools. Only prompt wakes get an initial `hs recall` lookup.
@@ -15,6 +17,35 @@
 
 Hooks return without waiting for research, binding or follow-up. Each research job keeps its task, Codex log and
 answer in `runs/<job>/` under the state directory for three days.
+
+## Sessions, segments and tasks
+
+These observations record which work each hook sees. They do not change research, note delivery or
+withholding. Each `SessionStart` opens a numbered segment in the session, including `startup`,
+`resume`, `clear` and `compact`. Its `segment_started` ledger row records the source and, when supplied,
+the model. A prompt or tool hook without a prior segment opens segment 1 with cause `first-seen`.
+
+A task on a non-default Git branch is keyed by the repository's common Git directory and branch.
+Linked worktrees on the same branch share a task. On the default branch, a detached HEAD or outside
+Git, the task is keyed by the session instead. Resolution reads `.git`, `HEAD`, `commondir`, loose refs
+and `packed-refs` without running Git. The default branch comes from `origin/HEAD`, falling back to an
+existing `main`, then `master`. If none resolves, any named branch is a branch task. Task IDs are
+SHA-256 hashes of those keys.
+
+The workspace is the common Git directory, or the absolute working directory outside Git.
+`SUBCONSCIOUS_WORKSPACE_GROUP` overrides this label without changing task identity. The ledger records
+`task_started` once per task and `task_seen` once per task per segment. No cluster is assigned yet.
+Observation follows the [off control](#which-prompts-are-researched) and skips gate worktrees. Prompt
+and tool events without a working directory record nothing.
+
+Observation state lives in `contexts/<session>.json` and `tasks/<task-id>.json` under the state
+directory. A pending publication in `contract-pending.json` lets an interrupted write replay its ledger
+rows and finish the state files without reading the ledger in a hook. Failure to finish a context or
+task state file does not block ordinary ledger writes or note delivery.
+
+`subconscious experiment show [SESSION]` reads the ledger outside the hooks and prints segments and
+the distinct tasks seen in each session. Without a session argument, it shows the ten most recently
+observed sessions.
 
 ## Notes, awareness and binding
 
@@ -58,7 +89,6 @@ input also arrive individually.
 A single unbound note uses the original delivery format. Bound notes share a header and
 source list, with a label for each kept note and any contradictions shown beside the claims. Hooks use
 note files and running locks to decide what is ready.
-The hooks themselves only append to the ledger.
 
 The `started` row and note file carry the group ID. A valid binder result writes a `bound` row with
 its kept, merged and conflict counts. A failed, timed-out, invalid or overdue attempt writes a
@@ -172,8 +202,8 @@ the request, up to 6,000 characters.
 Gate worktrees and the researcher's own thread are skipped. Each session can run one job per sub-mind
 at a time. Four jobs can run across sessions by default. Follow-ups share those slots.
 
-`subconscious off` stops new research and automatic variation. Ready notes can still be delivered and followed up.
-`subconscious on` resumes research.
+`subconscious off` stops new research, automatic variation and session/task observation.
+`subconscious on` enables them again. Ready notes can still be delivered and followed up while off.
 
 ## Checking that it earns its cost
 
@@ -221,7 +251,8 @@ price cards, evidence JSON, replay and budget settings.
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |
 | `SUBCONSCIOUS_WITHHOLD` | | Exact `0` disables withholding. Unset or any other value uses 0.5 times the rule’s learning need. |
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
-| `SUBCONSCIOUS` | | `off` disables research and automatic variation for that process |
+| `SUBCONSCIOUS` | | Set `off` to apply the [off control](#which-prompts-are-researched) for that process |
+| `SUBCONSCIOUS_WORKSPACE_GROUP` | | See [workspace labels](#sessions-segments-and-tasks) |
 | `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for model usage and inventor reservations; set empty for no card |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
 | `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` | | Optional token executable for isolated inventor calls; see the [inventor runbook](inventor-utility.md#run-the-inventor). |
@@ -237,9 +268,11 @@ takes `--agent NAME` and `--cwd DIR`.
 
 ## Updates
 
-Release builds check for updates when hooks run. A hook starts a detached `subconscious auto-update`
-worker at most once every 24 hours, using the modification time of `update-check` in the state directory.
-Scheduling adds no network calls or output to the hook. Without hook activity, no automatic check runs.
+Release builds check for updates when prompt or tool hooks run. Either hook starts a detached
+`subconscious auto-update` worker at most once every 24 hours, using the modification time of
+`update-check` in the state directory.
+Scheduling adds no network calls or output to the hook. The session hook never schedules updates.
+Without prompt or tool hook activity, no automatic check runs.
 
 The worker reads the release's `VERSION`. When it is newer, the worker downloads this OS and architecture's
 binary, verifies its SHA-256 against `checksums.txt`, checks the binary's version and replaces the installed
