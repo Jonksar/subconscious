@@ -137,8 +137,9 @@ func TestEstimatePayloadEmptyStates(t *testing.T) {
 					t.Errorf("waiting %+v, first close want %v", rep.Waiting, want)
 				}
 			}
-			if rep.System.N.Mean != nil || rep.System.N.Reason == "" || rep.System.Status != statusUnknown {
-				t.Errorf("N %+v", rep.System.N)
+			if rep.System.N.Mean != nil || rep.System.N.Reason == "" || rep.System.Status != statusUnknown ||
+				len(rep.System.BlockedBy) != 1 || !strings.HasPrefix(rep.System.BlockedBy[0], "checks not run") {
+				t.Errorf("N %+v, blocked by %v", rep.System.N, rep.System.BlockedBy)
 			}
 			body, _ := json.Marshal(rep)
 			if zeroMean.Match(body) {

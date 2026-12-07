@@ -267,6 +267,10 @@ func reportQuantity(fit *modelFit, name string, checks []checkResult, quantity, 
 }
 
 func withTrust(n reportNumber, checks []checkResult, quantity string) reportNumber {
+	if len(checks) == 0 { // nothing settled: no check has run
+		n.BlockedBy = []string{"checks not run: " + reasonNoSettled}
+		return n
+	}
 	ok, by := trusted(checks, quantity)
 	if by != nil {
 		n.BlockedBy = by
