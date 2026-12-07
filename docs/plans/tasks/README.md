@@ -2,9 +2,9 @@
 
 One file per slice of [the delivery plan](../goal-delivery.md). Rules for every slice:
 
-- Read `docs/design/goal.md` and `docs/plans/goal-delivery.md` first. Until S0 is merged they are
-  at `/Users/joonatan/reiterate/.worktrees/subconscious-goal-delivery-plan/docs/design/goal.md` and `/Users/joonatan/reiterate/.worktrees/subconscious-goal-delivery-plan/docs/plans/goal-delivery.md`. The plan's "Ledger events" and
-  "Host contract" tables are the interface between slices: use those names and fields exactly.
+- Read the [target design](../../design/goal.md) and [delivery plan](../goal-delivery.md) first.
+  The plan's "Ledger events" and "Host contract" tables are the interface between slices: use
+  those names and fields exactly.
 - All code is in the Go package `internal/subconscious`. Follow the style of the files there:
   small functions, no new dependencies beyond `gonum`, tests beside the code using the existing
   helpers (`valueBook`, `transcript`, `transcriptValue` in `value_test.go`; `t.Setenv` for

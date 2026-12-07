@@ -1,8 +1,8 @@
 # Status and implementation notes
 
 Companion to [goal.md](goal.md). goal.md describes the target design; this file records what the
-code does today, the measured state, and draft implementation notes for the estimator. Everything
-here is expected to change.
+code does today and the measured state as of 7 December 2026. Everything here is expected to
+change. The [delivery plan](../plans/goal-delivery.md) owns implementation work toward the design.
 
 ## Measured state (7 December 2026)
 
@@ -23,8 +23,8 @@ here is expected to change.
 
 - Valuation runs as a batch over the last 7 days, at most every 6 hours, from the detached worker.
 - The follow-up judge runs after about 10 main-agent tool calls; quiet sessions have no timeout.
-- Withholding is drawn per note with p = 0.5 × the rule's own need (`withhold_p`), not per task
-  and rule. Separate `SUBCONSCIOUS_WITHHOLD=0` and `SUBCONSCIOUS_VARY=0` switches exist instead of
+- Withholding is drawn per note with p = 0.5 × the rule's own need (`withhold_p`), not per rule
+  and cluster. Separate `SUBCONSCIOUS_WITHHOLD=0` and `SUBCONSCIOUS_VARY=0` switches exist instead of
   one `SUBCONSCIOUS_LEARNING` switch.
 - G is the inverse-probability-weighted difference of discarded work in the 30 minutes after a
   note (corrected turns matched by an English phrase list, exactly reversed edits). It switches
@@ -46,114 +46,18 @@ here is expected to change.
 - Retired rules keep a 5% wake share; a sub-mind with all rules retired gets no wakes.
 - The binder's Codex runs failed on two config overrides until PR 27 (7 December).
 
-## Draft estimator notes (coding host)
+## Current per-component estimates
 
-### Arm cost through acceptance
-
-G is estimated once, as the difference in total main-agent cost between the arms. The buckets
-below describe where that difference comes from; none is estimated on its own and added.
-
-**The unit is the task, not the note.** A task often gets several notes, and measuring a task's
-cost once per note would put the same dollars in both arms and pull G toward 0. So the arm is
-drawn once per task, with one $p$ recorded at the task's first note, and every note on the task
-is delivered or withheld together. A task is the repository and branch recorded in the ledger at
-the first note (sessions on the default branch or outside git fall back to the session). Fixing
-it at that moment matters: a note can make the agent switch or create a branch.
-
-**The outcome is 7-day spend.** The clock starts at the task's first note in both arms and stops
-at the merge or after 7 days. Cost up to that point counts even if the task never merges; the
-merge-rate difference is always reported beside G, since a note that makes the agent give up
-would otherwise read as a saving. A task enters only once it is 7 days old, so the learning
-window must hold at least 14 days of logs.
-
-```text
-for task in tasks whose first note is at least 7 days old:   # arm drawn once per task
-    start = task.first_note.ready_at;  end = min(merge into task.base (squash-aware), start + 7 days)
-    steps = main-agent messages on task in [start, end), subagents included, priced from usage
-    for segment in steps split after each write:
-        s = share of the segment's substantive added lines present at end   # none -> Unverifiable
-        for step in segment:
-            if step writes nothing and its input or result has a new note identifier: Lookup += price
-            else: Rework += price × (1 − s);  Other += price × s
-G_task = mean_w(withheld, 1/p) − mean_w(delivered, 1/(1−p)) of winsorised totals, bootstrap by task
-G_note = G_task ÷ notes per task;  report merge-rate Δ, unknown-rate Δ and each bucket's Δ beside it
-```
-
-Definitions the pseudocode relies on:
-
-- **Survival share `s`.** For each write, the added lines are the new text minus the old, trimmed,
-  dropping lines under 8 non-space characters, lines with no letters or digits, and lines already
-  in the file at the merge base. `s` is the share of them present in the file at the end commit
-  (the squash commit on the base branch, or the branch head if censored), following renames. A
-  deletion survives if the removed lines are still gone. Writes with no eligible lines, and
-  binary, generated, ignored or out-of-repo writes, go to an **Unverifiable** bucket instead of
-  being guessed.
-- **Writes.** Every tool call that changes files counts, recognised by shape: edit and write tools,
-  notebook edits, and shell commands that write or commit.
-- **New note identifiers.** The URLs, full file paths and code symbols in the task's notes,
-  extracted when each note is written and before its arm is known, minus any that already appeared
-  in the session's tool inputs before the note. Matched on token boundaries, in tool inputs and
-  results. A task whose notes have no identifiers has unknown Lookup.
-- **Merge, squash-aware.** The branch counts as merged when its commits are on the base (`git
-  cherry` shows none missing) or a base commit carries the same patch as merge-base..tip. Refs are
-  fetched first.
-- **Unknown stays unknown.** One unpriced step makes the task's cost unknown; the unknown rate is
-  reported per arm, because dropping more tasks in one arm would bias G.
-- **Winsorising** applies to the task total only, at a cut fixed in advance, so the buckets still
-  add up to G.
-
-What the buckets identify:
-
-$$
-G = \Delta \mathrm{Lookup} + \Delta \mathrm{Rework} + \Delta \mathrm{Other} + \Delta \mathrm{Unverifiable}
-$$
-
-- Only the total is a clean randomised contrast. The buckets are descriptive: a delivered note
-  puts its identifiers into the agent's context, so ordinary steps match Lookup more often in that
-  arm, while the withheld arm can reach the same fact by a route that doesn't match.
-- $\Delta \mathrm{Lookup}$ is best read as "identifier-touching read spend". It approximates
-  $R_M^{+} - V_M^{-}$ but is biased low.
-- $\Delta \mathrm{Rework}$ approximates $W_M^{+} - H_M^{-}$. The judge's "misleading" cause, which
-  exists only for delivered notes, explains harm but is not a term.
-- $\Delta \mathrm{Other}$ should be near zero; a large value means the note changed the work
-  itself and is reported, not hidden.
-- Per-rule G can only come from regressing task outcomes on how many notes each rule wrote, which
-  is weaker evidence than the task-level G.
-
-Nothing is forecast: rework three days later is priced at what those later steps actually cost.
-Failed gate, review and CI rounds need no special case, since the writes they force replace
-earlier ones.
-
-**Needed before it can be built:**
-
-- The ledger records, at each task's first note and before the arm is drawn: repository root,
-  branch, HEAD, base branch, merge base, task ID, $p$ and note identifiers. The base branch can't
-  be recovered from git afterwards.
-- Transcript parsing reads each line's working directory, branch and session, and subagent
-  messages.
-- Transcripts, branches and git objects are kept for at least horizon plus window (14 days).
-- The smallest detectable G is computed from current variance before building, since tasks are far
-  fewer than notes.
-
-**Today** none of this is built. Arms are drawn per note, and only part of Rework is measured:
-[[#Discarded Work|discarded work]] in the 30 minutes after a note.
-
-**Out of scope for now:** spend by agents other than the main agent on the task, such as gate or CI
-fixers. Including it would raise Rework, which is why main-agent G is a lower bound.
-
-
-## Earlier per-component notes
-
-### Estimating the Components
-
-[[#Utility|Utility]] is only as good as the estimate of each term in it, so each one states what is
-measured today, how sure we are, and what replaces it. Line references are to `value.go`.
+These notes describe the current estimator, not the target utility calculation. The
+[target design](goal.md#utility) owns that calculation; the [delivery plan](../plans/goal-delivery.md)
+owns its implementation. The earlier per-task estimator draft is superseded by the design's
+[cluster assignment](goal.md#assignment) and [outcomes](goal.md#outcome).
 
 Shared rules:
 
 - **Unknown stays unknown.** A term missing a price, a timestamp or an observation is unknown,
-  never zero, and its [[#Rule|rule]] is not valued.
-- **Logs only.** Everything comes from the [[#Ledger|ledger]] and the main agent's transcripts,
+  never zero, and its rule is not valued.
+- **Logs only.** Everything comes from the ledger and the main agent's transcripts,
   over the last seven days. No main-agent rerun; the only model call is the judge.
 - **Deterministic code first.** Each estimate is computed by deterministic code wherever possible:
   counting, matching identifiers, pricing usage, bootstrapping with a fixed seed. The same logs
@@ -169,7 +73,6 @@ Shared rules:
 - **Today.** Notes over wakes per rule, as a Beta posterior shrunk toward the population rate with
   4 pseudo-observations; the 5th and 95th percentiles give the interval.
 - **Certainty: high.** Both counts are ledger rows; shrinkage keeps small rules from extremes.
-- **Target.** Unchanged.
 
 #### $R^{S}$: research and binding per wake
 
@@ -177,21 +80,17 @@ Shared rules:
   waking job, declines and failures included, priced from recorded usage and the dated price card.
 - **Certainty: high once priced.** The gap is coverage: one unpriced run or usage-less binding
   attempt in the window leaves the rule unknown.
-- **Target.** Every call records usage and price at run time. Add an interval.
 
 #### $T^{S}$: trigger cost per wake
 
 - **Today.** Zero: today's triggers are string and counter checks. The sub-mind's "worth
   researching?" check runs inside the research call and is already in $R^{S}$.
 - **Certainty: high.**
-- **Target.** When a trigger calls a model, record each evaluation's usage with its rule and charge
-  all evaluations, woken or not, divided by the rule's wakes.
 
 #### $J^{S}$: judging per note
 
 - **Today.** Mean priced cost of judge calls over notes that have judge attempts.
 - **Certainty: high once priced.** Same coverage gap as research.
-- **Target.** Unchanged, plus an interval.
 
 #### $A_M^{-}$: attention
 
@@ -204,15 +103,3 @@ Shared rules:
   session even after context compaction. The main gap is coverage: of the 75 sessions that received
   notes in the last week, 21 run mainly on `gpt-6.2-sol`, which has no row on the price card, so
   every attention cost there is unknown.
-- **Target.** Price each read at the main agent's own model, step by step:
-  - Each step is priced at the rates of the model that step actually ran on (`message.model`), for
-    the date of the step. A session that switches model mid-way switches rates at that step.
-  - The price card needs a verified row for every main-agent model seen in the window, including
-    `gpt-6.2-sol`. A model without a verified row stays unknown; no rate is guessed.
-  - The first read is a cache write at the duration the session actually reports. Claude Code
-    sessions report 1-hour writes (`ephemeral_1h_input_tokens`), so that rate applies; a step that
-    reports no split uses the duration the same session reported elsewhere.
-  - Later reads are cache reads at each later step's model rate, until the note leaves the context
-    (compaction or session end).
-  - The token count is exact: the growth in the next step's input tokens, not characters ÷ 4.
-
