@@ -502,14 +502,14 @@ func armMeanContrasts(d *design, t multilevelTruth) map[string]float64 {
 		level := t.Alpha + t.Block[cur] + t.Base[tc] + v
 		w := math.Exp(level + s*s/2)
 		dl := math.Exp(level - t.Effect[tc*B+cur] + sd*sd/2)
-		out[name] = (w - dl) * meanExpCovariates(d, d.byChild[c], t.Beta)
+		out[name] = (w - dl) * meanExpCovariates(d, d.predictionRows(d.byChild[c]), t.Beta)
 	}
 	if len(d.overall) > 0 && d.unsupported[""] == "" {
 		s, sd := t.SigmaOverall, t.SigmaOverall*math.Exp(t.LambdaOverall)
 		level := t.AlphaOverall + t.Block[cur] + v
 		w := math.Exp(level + s*s/2)
 		dl := math.Exp(level - t.OverallEffect[cur] + sd*sd/2)
-		out[""] = (w - dl) * meanExpCovariates(d, d.overall, t.Beta)
+		out[""] = (w - dl) * meanExpCovariates(d, d.predictionRows(d.overall), t.Beta)
 	}
 	return out
 }

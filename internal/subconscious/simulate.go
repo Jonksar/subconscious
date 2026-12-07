@@ -223,11 +223,11 @@ func (p simParams) trueGains(d *design) map[string]float64 {
 		for r, name := range d.children {
 			i := slices.Index(ct.Children, name)
 			if i >= 0 && len(d.byChild[r]) > 0 {
-				out[name] = gain(ct.Alpha+ct.Block[cur]+ct.Base[i], ct.Sigma, ct.Effect[i*len(ct.Blocks)+cur], ct.Lambda[i], d.byChild[r])
+				out[name] = gain(ct.Alpha+ct.Block[cur]+ct.Base[i], ct.Sigma, ct.Effect[i*len(ct.Blocks)+cur], ct.Lambda[i], d.predictionRows(d.byChild[r]))
 			}
 		}
 		if len(d.overall) > 0 {
-			out[""] = gain(ct.AlphaOverall+ct.Block[cur], ct.SigmaOverall, ct.OverallEffect[cur], ct.LambdaOverall, d.overall)
+			out[""] = gain(ct.AlphaOverall+ct.Block[cur], ct.SigmaOverall, ct.OverallEffect[cur], ct.LambdaOverall, d.predictionRows(d.overall))
 		}
 		return out
 	}
@@ -245,11 +245,11 @@ func (p simParams) trueGains(d *design) map[string]float64 {
 	for r, name := range d.children {
 		i := slices.Index(names, name)
 		if i >= 0 && len(d.byChild[r]) > 0 {
-			out[name] = gain(ct.Alpha+ct.Block[cur]+ct.Base[i], ct.Sigma, d.byChild[r])
+			out[name] = gain(ct.Alpha+ct.Block[cur]+ct.Base[i], ct.Sigma, d.predictionRows(d.byChild[r]))
 		}
 	}
 	if len(d.overall) > 0 {
-		out[""] = gain(ct.AlphaOverall+ct.Block[cur], ct.SigmaOverall, d.overall)
+		out[""] = gain(ct.AlphaOverall+ct.Block[cur], ct.SigmaOverall, d.predictionRows(d.overall))
 	}
 	return out
 }

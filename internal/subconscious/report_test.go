@@ -507,18 +507,20 @@ func TestDashboardStaleEstimateKeepsNumbersWithoutCurrentTrust(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			testAgentsDir(t)
 			a := reportState(t, nil, 1.7e9)
+			rep, err := a.buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
 			lo, hi := tc.mean-1, tc.mean+1
 			number := reportNumber{Mean: &tc.mean, Lo: &lo, Hi: &hi, Status: statusTrusted, BlockedBy: []string{}}
-			rep := estimateReport{Generated: time.Unix(1_700_000_000, 250_000_000).UTC(), System: reportSystem{
+			rep.System = reportSystem{
 				N: number, Gross: number, HoldoutMean: number, NonHoldoutMean: number, Spend: number,
-				Status: statusTrusted, BlockedBy: []string{}}, Rules: []reportRule{{Rule: "mind/prompt",
-				G: number, C: number, U: number, Learning: number, UtilityPerWake: number, Status: statusTrusted, BlockedBy: []string{}}}}
-			ledgerAt := rep.Generated.Add(-250 * time.Millisecond)
+				Status: statusTrusted, BlockedBy: []string{}}
+			rep.Rules = []reportRule{{Rule: "mind/prompt",
+				G: number, C: number, U: number, Learning: number, UtilityPerWake: number, Status: statusTrusted, BlockedBy: []string{}}}
 			if tc.stale {
-				ledgerAt = rep.Generated.Add(250 * time.Millisecond)
-			}
-			if err := os.Chtimes(filepath.Join(a.state, "ledger.jsonl"), ledgerAt, ledgerAt); err != nil {
-				t.Fatal(err)
+				checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{
+					"event": "outcome_settled", "kind": "system_cost", "cluster": "c", "status": statusComplete, "usd": 1})
 			}
 			if err := writeJSON(a.estimatePath(), rep); err != nil {
 				t.Fatal(err)
@@ -555,6 +557,121 @@ func TestDashboardStaleEstimateKeepsNumbersWithoutCurrentTrust(t *testing.T) {
 			after, err := os.ReadFile(a.estimatePath())
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("request changed the persisted estimate: %v", err)
+			}
+		})
+	}
+}
+
+func TestEstimateCacheTracksSettledInputsAndPreservesReasons(t *testing.T) {
+	a := reportState(t, nil, 1.7e9)
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	checkinRows(t, ledger, map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": "c", "status": statusComplete, "usd": 1})
+	rep, err := a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mean, lo, hi := 1.25, .25, 2.25
+	rep.Rules = []reportRule{{Rule: "mind/prompt", Status: statusTrusted, BlockedBy: []string{"rule summary blocker"}, Reason: "rule summary reason"}}
+	rep.System.Status, rep.System.BlockedBy = statusUnknown, []string{"system summary blocker"}
+	numbers := func(r *estimateReport) []*reportNumber {
+		return []*reportNumber{&r.System.N, &r.System.Gross, &r.System.HoldoutMean, &r.System.NonHoldoutMean, &r.System.Spend,
+			&r.Rules[0].G, &r.Rules[0].C, &r.Rules[0].U, &r.Rules[0].Learning, &r.Rules[0].UtilityPerWake}
+	}
+	names := []string{"net", "gross", "holdout", "non-holdout", "spend", "gain", "cost", "utility", "learning", "per wake"}
+	for i, n := range numbers(&rep) {
+		*n = reportNumber{Mean: &mean, Lo: &lo, Hi: &hi, Status: statusTrusted,
+			BlockedBy: []string{names[i] + " blocker"}, Reason: names[i] + " reason"}
+	}
+	rep.System.Spend.Status, rep.Rules[0].Learning.Status = statusUnknown, statusUnknown
+	if err := writeJSON(a.estimatePath(), rep); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(a.estimatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(stale bool) {
+		t.Helper()
+		cached := a.cachedEstimate()
+		wantCache := "current"
+		if stale {
+			wantCache = "stale"
+		}
+		if cached.Cache != wantCache || cached.Report == nil {
+			t.Fatalf("cache = %+v, want %s", cached, wantCache)
+		}
+		got := cached.Report
+		for i, original := range numbers(&rep) {
+			n := numbers(got)[i]
+			wantStatus, wantBlockers := original.Status, slices.Clone(original.BlockedBy)
+			if stale {
+				wantStatus = statusUnknown
+				wantBlockers = append(wantBlockers, "estimate cache is stale: "+cached.Reason)
+			}
+			if n.Status != wantStatus || n.Reason != original.Reason || !slices.Equal(n.BlockedBy, wantBlockers) ||
+				n.Mean == nil || *n.Mean != mean || n.Lo == nil || *n.Lo != lo || n.Hi == nil || *n.Hi != hi {
+				t.Errorf("%s lost values or independent trust reasons: %+v", names[i], n)
+			}
+		}
+		wantSystem, wantRule := slices.Clone(rep.System.BlockedBy), slices.Clone(rep.Rules[0].BlockedBy)
+		wantRuleStatus := statusTrusted
+		if stale {
+			wantSystem = append(wantSystem, "estimate cache is stale: "+cached.Reason)
+			wantRule = append(wantRule, "estimate cache is stale: "+cached.Reason)
+			wantRuleStatus = statusUnknown
+		}
+		if got.System.Status != statusUnknown || !slices.Equal(got.System.BlockedBy, wantSystem) ||
+			got.Rules[0].Status != wantRuleStatus || !slices.Equal(got.Rules[0].BlockedBy, wantRule) || got.Rules[0].Reason != rep.Rules[0].Reason {
+			t.Errorf("summary lost independent trust reasons: system %+v, rule %+v", got.System, got.Rules[0])
+		}
+		if got.Model != rep.Model || got.Inputs != rep.Inputs || !got.Generated.Equal(rep.Generated) {
+			t.Error("cache read changed historical model metadata")
+		}
+		after, err := os.ReadFile(a.estimatePath())
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("cache read changed the persisted estimate: %v", err)
+		}
+	}
+	check(false)
+	for _, event := range []string{"segment_started", "task_started", "acceptance_checked"} {
+		checkinRows(t, ledger, map[string]any{"event": event, "cluster": "c", "task": "t", "accepted": true})
+		check(false)
+	}
+	if err := writeJSON(filepath.Join(a.state, experimentFile), experiment{Period: 1}); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.Remove(filepath.Join(a.state, experimentFile)); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	checkinRows(t, ledger, map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": "c", "status": statusComplete, "usd": 2})
+	check(true)
+}
+
+func TestEstimateCacheCannotTrustUnreadableInputs(t *testing.T) {
+	for _, name := range []string{experimentFile, "ledger.jsonl"} {
+		t.Run(name, func(t *testing.T) {
+			a := reportState(t, nil, 1.7e9)
+			rep, err := a.buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep.System.Status, rep.System.N.Status = statusTrusted, statusTrusted
+			if err := writeJSON(a.estimatePath(), rep); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(a.state, name)
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cached := a.cachedEstimate()
+			if cached.Cache != "stale" || !strings.Contains(cached.Reason, name) || cached.Report == nil ||
+				cached.Report.System.Status != statusUnknown || cached.Report.System.N.Status != statusUnknown {
+				t.Fatalf("unreadable inputs retained trust: %+v", cached)
 			}
 		})
 	}

@@ -817,10 +817,10 @@ func referenceAcceptance(d *design, truth logisticTruth) map[string]float64 {
 	out := map[string]float64{}
 	for child, name := range d.children {
 		i := slices.Index(truth.Children, name)
-		out[name] = mean(d.byChild[child], truth.Intercept+truth.Block[current]+truth.Base[i], truth.Effect[i*len(truth.Blocks)+current])
+		out[name] = mean(d.predictionRows(d.byChild[child]), truth.Intercept+truth.Block[current]+truth.Base[i], truth.Effect[i*len(truth.Blocks)+current])
 	}
 	if len(d.overall) > 0 {
-		out[""] = mean(d.overall, truth.InterceptOverall+truth.Block[current], truth.OverallEffect[current])
+		out[""] = mean(d.predictionRows(d.overall), truth.InterceptOverall+truth.Block[current], truth.OverallEffect[current])
 	}
 	return out
 }

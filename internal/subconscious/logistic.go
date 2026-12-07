@@ -271,10 +271,10 @@ func probabilityContrasts(d *design, t logisticTruth) map[string]float64 {
 		if tc < 0 || len(d.byChild[c]) == 0 {
 			continue
 		}
-		out[name] = avg(d.byChild[c], t.Intercept+t.Block[cur]+t.Base[tc], t.Effect[tc*len(t.Blocks)+cur])
+		out[name] = avg(d.predictionRows(d.byChild[c]), t.Intercept+t.Block[cur]+t.Base[tc], t.Effect[tc*len(t.Blocks)+cur])
 	}
 	if len(d.overall) > 0 {
-		out[""] = avg(d.overall, t.InterceptOverall+t.Block[cur], t.OverallEffect[cur])
+		out[""] = avg(d.predictionRows(d.overall), t.InterceptOverall+t.Block[cur], t.OverallEffect[cur])
 	}
 	return out
 }

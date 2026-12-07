@@ -72,6 +72,19 @@ func (d *design) predict(block int) {
 	}
 }
 
+func (d *design) predictionRows(rows []int) []int {
+	var selected []int
+	for _, i := range rows {
+		if d.rows[i].block == d.current() {
+			selected = append(selected, i)
+		}
+	}
+	if len(selected) > 0 {
+		return selected
+	}
+	return rows
+}
+
 // newDesign indexes rows; row i of the design is input row i.
 func newDesign(rows []obsRow) (*design, error) {
 	if len(rows) == 0 {

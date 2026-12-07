@@ -593,8 +593,7 @@ func (a app) refreshEstimate(opts reportOptions) (estimateReport, error) {
 	return rep, writeJSONAtomic(a.estimatePath(), rep)
 }
 
-// cachedEstimate is what the dashboard serves: the cache as written, never
-// computed in the request.
+// cachedEstimate serves stored estimates without fitting in the request.
 type cachedEstimate struct {
 	Report *estimateReport `json:"report"`
 	Cache  string          `json:"cache"` // missing, unreadable, stale, current
@@ -610,22 +609,32 @@ func (a app) cachedEstimate() cachedEstimate {
 		return cachedEstimate{Cache: "unreadable", Reason: err.Error()}
 	}
 	c := cachedEstimate{Report: &rep, Cache: "current"}
-	if info, err := os.Stat(filepath.Join(a.state, "ledger.jsonl")); err == nil && info.ModTime().After(rep.Generated) {
-		c.Cache, c.Reason = "stale", "the ledger changed after this estimate was generated"
-		untrust := func(n *reportNumber) {
-			n.Status = statusUnknown
-			n.BlockedBy = append(n.BlockedBy, "estimate cache is stale: "+c.Reason)
+	exp, err := a.readExperiment()
+	if err != nil {
+		c.Reason = "cannot read current estimate inputs: " + err.Error()
+	} else if rows, err := a.settleLedger(); err != nil {
+		c.Reason = "cannot read current estimate inputs: " + err.Error()
+	} else if hashModelInputs(settledOutcomes(rows), exp.Period) != rep.Inputs {
+		c.Reason = "settled outcomes or target period changed since this estimate was generated"
+	}
+	if c.Reason != "" {
+		c.Cache = "stale"
+		untrust := func(status *string, blockedBy *[]string) {
+			if *status == statusTrusted {
+				*status = statusUnknown
+			}
+			*blockedBy = append(*blockedBy, "estimate cache is stale: "+c.Reason)
 		}
 		for _, n := range []*reportNumber{&rep.System.N, &rep.System.Gross, &rep.System.HoldoutMean, &rep.System.NonHoldoutMean, &rep.System.Spend} {
-			untrust(n)
+			untrust(&n.Status, &n.BlockedBy)
 		}
-		rep.System.Status, rep.System.BlockedBy = rep.System.N.Status, rep.System.N.BlockedBy
+		untrust(&rep.System.Status, &rep.System.BlockedBy)
 		for i := range rep.Rules {
 			rule := &rep.Rules[i]
 			for _, n := range []*reportNumber{&rule.G, &rule.C, &rule.U, &rule.Learning, &rule.UtilityPerWake} {
-				untrust(n)
+				untrust(&n.Status, &n.BlockedBy)
 			}
-			rule.Status, rule.BlockedBy = rule.U.Status, rule.U.BlockedBy
+			untrust(&rule.Status, &rule.BlockedBy)
 		}
 	}
 	return c

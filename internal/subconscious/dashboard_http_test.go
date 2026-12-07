@@ -448,13 +448,12 @@ func TestDashboardCachesEachFilteredSelection(t *testing.T) {
 }
 
 // TestDashboardServesTheEstimateFromItsCache: /data.json carries estimate.json
-// as written; a missing cache is reported, and a ledger newer than the cache
-// marks it stale. Nothing is computed in the request: the cache is the only
-// source, and the request writes no file.
+// as written; missing and stale model inputs are reported without fitting or
+// writing the cache in the request.
 func TestDashboardServesTheEstimateFromItsCache(t *testing.T) {
 	testAgentsDir(t)
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
-	a := app{state: t.TempDir()}
+	a := reportState(t, nil, 1.7e9)
 	ledger := filepath.Join(a.state, "ledger.jsonl")
 	if err := os.WriteFile(ledger, []byte("{\"event\":\"started\",\"job\":\"j\",\"agent\":\"alpha\",\"at\":1}\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -478,20 +477,19 @@ func TestDashboardServesTheEstimateFromItsCache(t *testing.T) {
 		t.Fatalf("the request wrote the cache: %v", err)
 	}
 	mean := 1.25
-	cached := estimateReport{Generated: time.Now().UTC().Add(time.Minute), Inputs: "abc",
-		System: reportSystem{N: reportNumber{Mean: &mean, Status: statusUnknown, BlockedBy: []string{"balance (system): not shown"}}}}
+	cached, err := a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached.System = reportSystem{N: reportNumber{Mean: &mean, Status: statusUnknown, BlockedBy: []string{"balance (system): not shown"}}}
 	if err := writeJSON(a.estimatePath(), cached); err != nil {
 		t.Fatal(err)
 	}
 	e := estimate()
-	if e.Cache != "current" || e.Report == nil || e.Report.Inputs != "abc" || e.Report.System.N.Mean == nil || *e.Report.System.N.Mean != mean {
+	if e.Cache != "current" || e.Report == nil || e.Report.Inputs != cached.Inputs || e.Report.System.N.Mean == nil || *e.Report.System.N.Mean != mean {
 		t.Fatalf("current cache: %+v", e)
 	}
-	old := time.Now().Add(-time.Hour)
-	cached.Generated = old.UTC()
-	if err := writeJSON(a.estimatePath(), cached); err != nil {
-		t.Fatal(err)
-	}
+	checkinRows(t, ledger, map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": "c", "status": statusComplete, "usd": 1})
 	if e := estimate(); e.Cache != "stale" || e.Report == nil {
 		t.Fatalf("stale cache: %+v", e)
 	}

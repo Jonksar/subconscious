@@ -129,6 +129,71 @@ func TestModelContrastsUseSelectedPeriod(t *testing.T) {
 	}
 }
 
+func TestModelContrastsUseSelectedPeriodCovariatePopulation(t *testing.T) {
+	for _, scopes := range []struct {
+		name         string
+		rule, system bool
+	}{
+		{"both", true, true},
+		{"rule-only", true, false},
+		{"system-only", false, true},
+	} {
+		t.Run(scopes.name, func(t *testing.T) {
+			rows := []obsRow{
+				{Unit: "old", Block: 0, Child: "m/s", Parent: "m", Value: 1, Trials: 1, Covariates: []float64{math.Log(100)}},
+				{Unit: "old", Block: 0, Value: 1, Trials: 1, Covariates: []float64{math.Log(100)}},
+			}
+			if scopes.rule {
+				rows = append(rows, obsRow{Unit: "new", Block: 1, Child: "m/s", Parent: "m", Value: 1, Trials: 1, Covariates: []float64{0}})
+			}
+			if scopes.system {
+				rows = append(rows, obsRow{Unit: "new", Block: 1, Value: 1, Trials: 1, Covariates: []float64{0}})
+			}
+			d, err := newDesign(rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cost := multilevelTruth{Children: []string{"m/s"}, Blocks: []int{0, 1, 2}, Block: []float64{0, 0, 0},
+				Base: []float64{0}, Lambda: []float64{0}, Beta: []float64{1},
+				Effect: []float64{math.Log(2), math.Log(2), math.Log(2)}, OverallEffect: []float64{math.Log(2), math.Log(2), math.Log(2)}}
+			accept := logisticTruth{Children: cost.Children, Blocks: cost.Blocks, Block: cost.Block, Base: cost.Base, Beta: cost.Beta,
+				Effect: cost.Effect, OverallEffect: cost.OverallEffect}
+			p := simParams{Cost: cost, Rules: []simRule{{Agent: "m", Stimulus: "s"}}, TailCut: 0.5, TailFactor: 0.5}
+			for _, period := range []int{0, 1, 2} {
+				d.predict(period)
+				contrasts := map[string]map[string]float64{
+					"cost":       armMeanContrasts(d, cost),
+					"acceptance": probabilityContrasts(d, accept),
+					"reference":  referenceAcceptance(d, accept),
+					"truth":      p.trueGains(d),
+				}
+				p.TailOnly = true
+				contrasts["tail"] = p.trueGains(d)
+				p.TailOnly = false
+				for name, current := range map[string]bool{"m/s": scopes.rule, "": scopes.system} {
+					wantCost, wantAcceptance := 50.0, 100.0/20301
+					if current && period == 1 {
+						wantCost, wantAcceptance = 0.5, 1.0/6
+					} else if current && period == 2 {
+						wantCost, wantAcceptance = 25.25, (100.0/20301+1.0/6)/2
+					}
+					for kind, values := range contrasts {
+						want := wantCost
+						if kind == "acceptance" || kind == "reference" {
+							want = wantAcceptance
+						} else if kind == "tail" {
+							want /= 2
+						}
+						if got, ok := values[name]; !ok || !(math.Abs(got-want) <= 1e-10) {
+							t.Errorf("period %d %s %q = %.12f (%t), want %.12f", period, kind, name, got, ok, want)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestStatisticalContrastsAreInvariantToGroupLabels(t *testing.T) {
 	contrasts := func(child, parent, unit, stratum string) [2]map[string]float64 {
 		rows := []obsRow{{Unit: unit, Stratum: stratum, Block: 7, Child: child, Parent: parent, Value: 10},
