@@ -1086,6 +1086,7 @@ func acceptanceSensitivity(sceptical, neutral []float64, missing [2]float64, mar
 // both arms (strata), and their term cancels in the contrast. Below the
 // minimum cohorts per arm it is not shown: no call is made there anyway.
 func (d *checkData) power(sc checkScope) checkResult {
+	sc.rows = d.evidenceRows(sc, 2)
 	if d.unsupportedCost(sc) {
 		return result("power", sc.name, sc.keep, nil, []part{{verdictNotShown, zeroCostReason}})
 	}
