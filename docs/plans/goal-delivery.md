@@ -284,11 +284,23 @@ checks report honestly, including "not yet shown".
 
 ### S9. Report
 
-`subconscious estimate` and the dashboard show $G_r$, $C_r$, $U_r$, learning cost, $N$, and every
-check. `value.go`'s estimator, `value.json`, `value-history.jsonl` and `subconscious value` are
-removed. `status.md`, `how-it-works.md` and `model.md` are brought up to date.
+The report lands in the existing analytics dashboard (`subconscious dashboard`, the rule-value
+board from PR 27), built from the live ledger and never from synthetic data. `subconscious
+estimate` prints the same payload. The dashboard shows:
 
-Live check: the dashboard on `127.0.0.1:7843` shows the estimate and checks from live clusters.
+- per rule and for the system: $G_r$, $C_r$, $U_r$, learning cost and $N$ with posterior intervals;
+- each number's status, trusted or unknown, and when unknown the check or guard that blocks it;
+- every check in "Trusting the Estimate" with pass, fail or not yet shown, and its evidence;
+- the [orchestrator acceptance](#orchestrator-acceptance) results: coverage reconciliation (A1 to
+  A4) and billed-usage accuracy (B1 to B3), with their current numbers.
+
+`value.go`'s estimator, `value.json`, `value-history.jsonl` and `subconscious value` are removed.
+`status.md`, `how-it-works.md` and `model.md` are brought up to date.
+
+Live check: the orchestrator opens the running dashboard (`http://127.0.0.1:8765`) in the browser
+on the live ledger and verifies each panel against `subconscious estimate` and the raw logs before
+S9 is called done. The coverage and accuracy panels are added to the dashboard as their slices
+land (S1, S3, S5), so they can be reviewed before the estimate exists.
 
 ## Orchestrator acceptance
 
@@ -407,5 +419,11 @@ per-sub-mind note templates.
 
 Workers: Codex `gpt-6.2-sol` through `cx run`, one worktree per slice. Both Codex accounts report
 `usage_limit_reached` until 09:38 on 10 December 2026, so until then slices are implemented by the
-`builder` fallback and reviewed in the orchestrating session. Every slice goes through the
-no-mistakes gate on the Mac Studio, one gate at a time, and is squash-merged when green.
+`builder` fallback (Opus 5.5) and reviewed in the orchestrating session.
+
+Gating (owner, 2026-12-07): development is gated as a single pull request. The plan and S2 were
+already in their own gates and finish there. Every other slice is reviewed and live-checked by the
+orchestrator, then merged into the integration branch `feat/trusted-estimate`, which goes through
+one no-mistakes gate on the homeserver (bundle route) when stage 1 is complete. Installing a build
+to `~/.local/bin` before that gate is limited to observe-only slices (S1 to S3); S4, which changes
+what the main agent receives, is installed only from the gated, merged build.
