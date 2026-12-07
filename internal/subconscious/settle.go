@@ -152,7 +152,7 @@ type settleRun struct {
 }
 
 func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
-	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state, pending: a.pendingSpend(rows)}
+	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state}
 	book, err := readPrices()
 	if err != nil {
 		return in, err
@@ -181,6 +181,7 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 		return run, err
 	}
 	x := newSettleIndex(in)
+	x.in.pending = a.pendingSpend(x)
 	// 1. Acceptance for open branch tasks of clusters not yet settled.
 	checked := map[string]bool{}
 	for _, c := range x.clusters {
@@ -207,6 +208,7 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 			in.rows = append(in.rows, parsed)
 		}
 		x = newSettleIndex(in)
+		x.in.pending = a.pendingSpend(x)
 	}
 	// 2. Outcomes whose windows have ended.
 	run.collect(x)
@@ -218,7 +220,7 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 		}
 		return run, nil
 	}
-	run.input = in
+	run.input = x.in
 	return run, a.publishSettlement(&run)
 }
 
@@ -255,18 +257,17 @@ func (x *settleIndex) settledCluster(c *settleCluster) bool {
 	return true
 }
 
-func (a app) pendingSpend(rows []settleRow) map[string]string {
+func (a app) pendingSpend(x *settleIndex) map[string]string {
 	session, agent, done := map[string]string{}, map[string]string{}, map[string]bool{}
-	started, finished, terminal := map[string]settleRow{}, map[string]bool{}, map[string]bool{}
+	terminal := map[string]bool{}
+	for _, id := range x.jobOrder {
+		j := x.jobs[id]
+		session[id] = j.session
+		agent[id], _, _ = strings.Cut(j.rule, "\x00")
+	}
 	var delivered []string
-	for _, row := range rows {
+	for _, row := range x.in.rows {
 		switch row.Event {
-		case "started":
-			session[row.Job] = row.Session
-			agent[row.Job] = row.Agent
-			started[row.Job] = row
-		case "finished":
-			finished[row.Job] = true
 		case "delivered":
 			delivered = append(delivered, row.Job)
 			agent[row.Job] = row.Agent
@@ -281,15 +282,16 @@ func (a app) pendingSpend(rows []settleRow) map[string]string {
 	pending := map[string]string{}
 	notes := map[string]map[string]bool{}
 	unreadable := map[string]bool{}
-	for job, row := range started {
-		s := safeSession(row.Session)
+	for _, job := range x.jobOrder {
+		j := x.jobs[job]
+		s := safeSession(j.session)
 		if s == "" || job != safeSession(job) {
 			continue
 		}
-		path := filepath.Join(a.state, "running", agentLock(s, row.Agent))
+		path := filepath.Join(a.state, "running", agentLock(s, agent[job]))
 		lock, err := readRunningLock(path)
 		info, statErr := os.Stat(path)
-		if !finished[job] && err == nil && statErr == nil && time.Since(info.ModTime()) <= researchTimeout()+120*time.Second && (lock.Job == "" || lock.Job == job) && (lock.PID <= 0 || !processGone(lock.PID)) {
+		if !j.finished && err == nil && statErr == nil && time.Since(info.ModTime()) <= researchTimeout()+120*time.Second && (lock.Job == "" || lock.Job == job) && (lock.PID <= 0 || !processGone(lock.PID)) {
 			pending[job] = "research"
 		}
 		if !terminal[job] {
@@ -303,8 +305,8 @@ func (a app) pendingSpend(rows []settleRow) map[string]string {
 				pending[job] = "delivery"
 			}
 		}
-		if row.Group != "" {
-			binding, err := a.readBinding(s, row.Group)
+		if j.group != "" {
+			binding, err := a.readBinding(s, j.group)
 			if err != nil || binding.PID > 0 && !processGone(binding.PID) {
 				pending[job] = "binding"
 			}
@@ -420,8 +422,9 @@ func (a app) publishSettlement(run *settleRun) error {
 		}
 	}
 	in := run.input
-	in.rows, in.pending = current, a.pendingSpend(current)
+	in.rows = current
 	x := newSettleIndex(in)
+	x.in.pending = a.pendingSpend(x)
 	run.rows = fresh
 	run.collect(x)
 	publication := contractPublication{Rows: run.rows}

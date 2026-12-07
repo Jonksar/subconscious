@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -15,8 +16,8 @@ import (
 )
 
 // Outcomes of the design's "Outcome" section, computed from ledger rows and
-// main-agent steps alone. Nothing here reads files except codex logs used to
-// reprice historical calls, and nothing here writes. settle.go does the I/O.
+// main-agent steps, persisted jobs and codex logs. Nothing here writes;
+// settle.go does the publication.
 
 // segKey names one segment of one context.
 type segKey struct {
@@ -137,6 +138,8 @@ type settleIndex struct {
 	switches      []settleRow
 	bindings      []settleBinding
 	attempts      []settleAttempt
+	orphanJobs    []settleRow
+	unreadJobs    bool
 }
 
 type settleBinding struct {
@@ -269,27 +272,64 @@ type settleAttempt struct {
 }
 
 func (x *settleIndex) readJobs() {
+	sessions := map[string]string{}
+	recorded := map[string]bool{}
 	for _, row := range x.in.rows {
-		j := x.jobs[row.Job]
-		switch {
-		case row.Event == "started" && row.Job != "":
-			if j != nil {
+		if row.Job != "" {
+			recorded[row.Job] = true
+		}
+		if row.Job != "" && row.Session != "" {
+			sessions[row.Job] = row.Session
+		}
+		if row.Event != "started" || row.Job == "" || x.jobs[row.Job] != nil {
+			continue
+		}
+		cluster := row.Cluster
+		if cluster == "" {
+			cluster = x.clusterAt(row.Session, row.At)
+		}
+		x.jobs[row.Job] = &settleJob{id: row.Job, session: row.Session, at: row.At, group: row.Group, cluster: cluster,
+			rule: row.Agent + "\x00" + ruleStimulus(row.Stimulus, row.Word), lines: []int{row.line}}
+		x.jobOrder = append(x.jobOrder, row.Job)
+	}
+	if x.in.state != "" {
+		entries, err := os.ReadDir(filepath.Join(x.in.state, "runs"))
+		x.unreadJobs = err != nil && !os.IsNotExist(err)
+		for _, entry := range entries {
+			if !entry.IsDir() || strings.HasSuffix(entry.Name(), "-manual") || entry.Name() != safeSession(entry.Name()) || x.jobs[entry.Name()] != nil {
 				continue
 			}
-			cluster := row.Cluster
-			if cluster == "" {
-				cluster = x.clusterAt(row.Session, row.At)
+			j := x.savedJob(entry.Name(), sessions[entry.Name()])
+			if j == nil {
+				x.unreadJobs = x.unreadJobs || !recorded[entry.Name()]
+				continue
 			}
-			x.jobs[row.Job] = &settleJob{id: row.Job, session: row.Session, at: row.At, group: row.Group, cluster: cluster,
-				rule: row.Agent + "\x00" + ruleStimulus(row.Stimulus, row.Word), lines: []int{row.line}}
-			x.jobOrder = append(x.jobOrder, row.Job)
-		case j == nil:
-		case row.Event == "finished":
+			x.jobs[j.id] = j
+			x.jobOrder = append(x.jobOrder, j.id)
+		}
+	}
+	for _, row := range x.in.rows {
+		if row.Event != "finished" && !((row.Event == "utility_attempt_started" || row.Event == "utility_attempt_finished") &&
+			(row.Phase == "binding" || row.Phase == "judge")) {
+			continue
+		}
+		j := x.jobs[row.Job]
+		if j == nil {
+			if row.Session == "" {
+				row.Session = sessions[row.Job]
+			}
+			x.orphanJobs = append(x.orphanJobs, row)
+			continue
+		}
+		if row.Event == "finished" {
 			j.finished = true
 			j.research = append(j.research, x.researchCost(row, j))
 			j.note = j.note || strings.TrimSpace(row.Note) != ""
 			j.lines = append(j.lines, row.line)
-		case row.Event == "withheld":
+		}
+	}
+	for _, row := range x.in.rows {
+		if j := x.jobs[row.Job]; j != nil && row.Event == "withheld" {
 			j.withheld = true
 		}
 	}
@@ -326,6 +366,33 @@ func (x *settleIndex) readJobs() {
 		}
 		x.bindings[i].rules = slices.Sorted(maps.Keys(rules))
 	}
+}
+
+func (x *settleIndex) savedJob(id, session string) *settleJob {
+	if x.in.state == "" || id == "" || id != safeSession(id) {
+		return nil
+	}
+	var saved job
+	if readJSON(filepath.Join(x.in.state, "runs", id, "job.json"), &saved) != nil ||
+		saved.ID != id || saved.Session == "" || saved.Session != safeSession(saved.Session) ||
+		!validAgent.MatchString(saved.Agent) || !slices.Contains([]string{"prompt", "turns", "word"}, saved.Stimulus) ||
+		saved.Stimulus == "word" && saved.Word == "" || !(saved.Created > 0) || math.IsInf(saved.Created, 0) ||
+		session != "" && saved.Session != session {
+		return nil
+	}
+	for _, row := range x.in.rows {
+		if row.Job == id && row.At > 0 && saved.Created > row.At {
+			return nil
+		}
+	}
+	cluster := saved.Cluster
+	if cluster == "" {
+		cluster = x.clusterAt(saved.Session, saved.Created)
+	} else if c := x.byID[cluster]; c == nil || !slices.Contains(c.Sessions, saved.Session) {
+		return nil
+	}
+	return &settleJob{id: saved.ID, session: saved.Session, at: saved.Created, group: saved.Group, cluster: cluster,
+		rule: saved.Agent + "\x00" + ruleStimulus(saved.Stimulus, saved.Word), withheld: saved.Arm != nil && *saved.Arm}
 }
 
 func (x *settleIndex) readAttempts() {
@@ -585,6 +652,15 @@ type spendSplit struct {
 
 func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spendSplit {
 	s := spendSplit{research: sumCosts(), binding: sumCosts(), judging: sumCosts()}
+	if x.unreadJobs {
+		s.research, s.binding, s.judging = apiCost{}, apiCost{}, apiCost{}
+	}
+	for _, row := range x.orphanJobs {
+		if (row.Session == "" || slices.Contains(c.Sessions, row.Session)) && (row.At <= 0 || row.At >= from) {
+			s.research, s.binding, s.judging = apiCost{}, apiCost{}, apiCost{}
+			s.lines = append(s.lines, row.line)
+		}
+	}
 	in := map[string]bool{}
 	for _, id := range x.jobOrder {
 		j := x.jobs[id]

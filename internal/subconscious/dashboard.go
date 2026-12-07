@@ -249,7 +249,8 @@ func dashboardDimension(value string) bool {
 }
 
 func (a app) dashboardSnapshot(now time.Time) (string, error) {
-	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "value.json"), a.estimatePath()} // value.json: the calls the statuses read
+	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "value.json"), a.estimatePath(),
+		filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)} // value.json: the calls the statuses read
 	agents, err := agentsPath()
 	if err != nil {
 		return "", err
@@ -263,6 +264,19 @@ func (a app) dashboardSnapshot(now time.Time) (string, error) {
 	}
 	var key strings.Builder
 	fmt.Fprintf(&key, "%s\nprice %q\n", now.Local().Format(time.DateOnly), priceCard)
+	runs, runErr := os.ReadDir(filepath.Join(a.state, "runs"))
+	fmt.Fprintf(&key, "runs read %v\n", runErr)
+	for _, run := range runs {
+		if run.IsDir() && !strings.HasSuffix(run.Name(), "-manual") && run.Name() == safeSession(run.Name()) {
+			paths = append(paths, filepath.Join(a.state, "runs", run.Name(), "job.json"))
+		}
+	}
+	sources, _ := estimateSources()
+	key.WriteString(sources)
+	var rep estimateReport
+	if readJSON(a.estimatePath(), &rep) == nil {
+		fmt.Fprintf(&key, "estimate expired %t\n", rep.expired(dashboardTime(a.clock())))
+	}
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -272,7 +286,7 @@ func (a app) dashboardSnapshot(now time.Time) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&key, "%q %d %d\n", path, info.Size(), info.ModTime().UnixNano())
+		fmt.Fprintf(&key, "%q %d %d %v\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
 	}
 	entries, err := os.ReadDir(agents)
 	fmt.Fprintf(&key, "agents %q read %v\n", agents, err)

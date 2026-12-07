@@ -11,6 +11,8 @@ package subconscious
 // blocks it; otherwise it is "unknown" with what blocks it.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -160,7 +162,7 @@ type reportWaiting struct {
 type estimateReport struct {
 	Generated  time.Time        `json:"generated"`
 	Window     [2]time.Time     `json:"window"`
-	Inputs     string           `json:"inputs"` // SHA-256 of the settled outcomes
+	Inputs     string           `json:"inputs"`
 	Experiment reportExperiment `json:"experiment"`
 	Model      reportModel      `json:"model"`
 	Waiting    *reportWaiting   `json:"waiting"`
@@ -202,7 +204,9 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	if err != nil {
 		return rep, err
 	}
-	in := settleInput{rows: rows, set: a.clusterSettings(), now: now, state: a.state}
+	sources, sessions := estimateSources()
+	rep.Inputs = a.reportInputs(rows, exp, sources, sessions, rep.Window)
+	in := settleInput{rows: rows, set: exp.clusterSettings(), now: now, state: a.state}
 	book, bookErr := readPrices()
 	in.book = book
 	card, _, _ := priceCardPath()
@@ -226,8 +230,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	mo := opts.Model
 	mo.Holdout = exp.Settings.HoldoutP
 	mo.TargetPeriod = exp.Period
-	rep.Inputs = hashModelInputs(outcomes, mo.TargetPeriod)
-	rep.Model = reportModel{Seed: mo.Seed, InputsHash: rep.Inputs, Outcomes: len(outcomes)}
+	rep.Model = reportModel{Seed: mo.Seed, InputsHash: hashModelInputs(outcomes, mo.TargetPeriod), Outcomes: len(outcomes)}
 	if len(outcomes) == 0 {
 		rep.Model.Error = reasonNoSettled
 	} else if fit, err = fitModel(outcomes, mo); err != nil {
@@ -343,6 +346,27 @@ func reportSystemOf(outcomes []clusterOutcome, fit *modelFit, checks []checkResu
 	return s
 }
 
+func reportWakeCounts(outcomes []clusterOutcome, x *settleIndex) map[string]int {
+	settled := map[string]map[string]bool{}
+	for _, o := range outcomes {
+		if o.system() {
+			continue
+		}
+		rule := o.Agent + "\x00" + o.Stimulus
+		if settled[rule] == nil {
+			settled[rule] = map[string]bool{}
+		}
+		settled[rule][o.Cluster] = true
+	}
+	counts := map[string]int{}
+	for _, j := range x.jobs {
+		if settled[j.rule][j.cluster] {
+			counts[j.rule]++
+		}
+	}
+	return counts
+}
+
 // reportRulesOf lists every rule with a settled outcome or an eligibility. G,
 // C and the learning cost carry the rule's guards (G/<rule>); U and utility
 // per wake carry the keep checks too (U/<rule>).
@@ -391,15 +415,12 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 	if why == "" {
 		why = reasonNoFit
 	}
+	wakes := reportWakeCounts(outcomes, x)
 	out := []reportRule{}
 	for _, name := range sortedKeys(byRule) {
 		r := byRule[name]
-		rule := reportRule{Rule: name, SubMind: r.agent, Stimulus: r.stimulus, Clusters: r.clusters}
-		for _, j := range x.jobs {
-			if j.rule == r.agent+"\x00"+r.stimulus && r.settled[j.cluster] {
-				rule.Wakes++
-			}
-		}
+		rule := reportRule{Rule: name, SubMind: r.agent, Stimulus: r.stimulus, Clusters: r.clusters,
+			Wakes: wakes[r.agent+"\x00"+r.stimulus]}
 		ruleWhy := why
 		if len(r.settled) == 0 {
 			ruleWhy, rule.Reason = reasonNoSettled, reasonNoSettled
@@ -584,6 +605,100 @@ func acceptanceItems(acc reportAcceptance, reconErr error, contract bool) []repo
 
 func (a app) estimatePath() string { return filepath.Join(a.state, estimateFile) }
 
+func estimateSources() (string, map[string]bool) {
+	root := transcriptRoot()
+	var coverage stepCoverage
+	mains, subagents := discoverTranscripts(root, &coverage)
+	paths := slices.Clone(mains)
+	sessions := map[string]bool{}
+	for _, path := range mains {
+		sessions[strings.TrimSuffix(filepath.Base(path), ".jsonl")] = true
+	}
+	for transcript, files := range subagents {
+		paths = append(paths, files...)
+		sessions[strings.TrimSuffix(filepath.Base(transcript), ".jsonl")] = true
+	}
+	card, _, err := priceCardPath()
+	var key strings.Builder
+	fmt.Fprintf(&key, "transcripts %q unreadable %q\nprice %q %v\n", root, coverage.Unreadable, card, err)
+	if card != "" {
+		paths = append(paths, card)
+	}
+	slices.Sort(paths)
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			fmt.Fprintf(&key, "%q %v\n", path, err)
+			continue
+		}
+		fmt.Fprintf(&key, "%q %d %d %v\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
+	}
+	return key.String(), sessions
+}
+
+func (a app) reportInputs(rows []settleRow, exp experiment, sources string, sessions map[string]bool, window [2]time.Time) string {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	_ = enc.Encode(exp)
+	_ = enc.Encode(sources)
+	_ = enc.Encode(window)
+	var inputRows []settleRow
+	for _, row := range rows {
+		switch row.Event {
+		case "outcome_settled", "cluster_started", "rule_eligible":
+			_ = enc.Encode(json.RawMessage(row.raw))
+		}
+		switch row.Event {
+		case "period_started", "learning_switched", "task_started", "acceptance_checked", "segment_started", "task_seen", "started",
+			"cluster_started", "cluster_joined", "task_admitted", "cluster_closed", "cluster_collided", "rule_eligible":
+			inputRows = append(inputRows, row)
+		default:
+			if row.Job != "" {
+				inputRows = append(inputRows, settleRow{ledgerRow: ledgerRow{Job: row.Job, Session: row.Session, At: row.At}})
+			}
+		}
+	}
+	x := newSettleIndex(settleInput{rows: inputRows, set: exp.clusterSettings(), state: a.state})
+	_ = enc.Encode(reportWakeCounts(settledOutcomes(rows), x))
+	if len(sessions) > 0 {
+		segments := map[string][]any{}
+		covered := map[segKey]bool{}
+		for session, starts := range x.segStarts {
+			if !sessions[session] {
+				continue
+			}
+			for _, row := range starts {
+				if row.At < float64(window[1].Unix()+1) {
+					segments[session] = append(segments[session], []any{row.At, row.Segment})
+					covered[segKey{session, row.Segment}] = true
+				}
+			}
+		}
+		owners := map[string]string{}
+		clusters := map[string][]any{}
+		for segment, cluster := range x.owner {
+			if !covered[segment] {
+				continue
+			}
+			owners[fmt.Sprintf("%s\x00%d", segment.session, segment.segment)] = cluster
+			if c := x.byID[cluster]; c != nil {
+				censorAt := c.censorAt
+				if censorAt >= float64(window[1].Unix()+1) {
+					censorAt = 0
+				}
+				clusters[cluster] = []any{c.Started, c.unmeasured, censorAt}
+			}
+		}
+		_ = enc.Encode([]any{owners, clusters, segments})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (r estimateReport) expired(now time.Time) bool {
+	window := r.Window[1].Sub(r.Window[0])
+	return window <= 0 || !now.Before(r.Generated.Add(window))
+}
+
 // refreshEstimate builds the report and writes the cache.
 func (a app) refreshEstimate(opts reportOptions) (estimateReport, error) {
 	rep, err := a.buildEstimate(opts)
@@ -614,8 +729,13 @@ func (a app) cachedEstimate() cachedEstimate {
 		c.Reason = "cannot read current estimate inputs: " + err.Error()
 	} else if rows, err := a.settleLedger(); err != nil {
 		c.Reason = "cannot read current estimate inputs: " + err.Error()
-	} else if hashModelInputs(settledOutcomes(rows), exp.Period) != rep.Inputs {
-		c.Reason = "settled outcomes or target period changed since this estimate was generated"
+	} else {
+		sources, sessions := estimateSources()
+		if a.reportInputs(rows, exp, sources, sessions, rep.Window) != rep.Inputs {
+			c.Reason = "report inputs changed since this estimate was generated"
+		} else if rep.expired(dashboardTime(a.clock())) {
+			c.Reason = "estimate generation falls outside the report window"
+		}
 	}
 	if c.Reason != "" {
 		c.Cache = "stale"

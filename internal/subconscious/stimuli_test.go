@@ -178,8 +178,12 @@ func TestHookPeriodicRivalDeferralsKeepInterval(t *testing.T) {
 				h.a.spawn = func(string) (int, error) { return 0, errors.New("spawn failed") }
 			}
 			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
+			attempts := 0
+			if deferred == "spawn failure" {
+				attempts = 1
+			}
 			state, err := h.a.readSession("s")
-			if err != nil || state.Turns["cache"] != 25 || state.Turns["cache-v1"] != 25 || len(hookEvents(t, h.a.state, "started")) != 0 {
+			if err != nil || state.Turns["cache"] != 25 || state.Turns["cache-v1"] != 25 || len(hookEvents(t, h.a.state, "started")) != attempts {
 				t.Fatalf("deferred pair turns = %v, error %v", state.Turns, err)
 			}
 			t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
@@ -193,7 +197,7 @@ func TestHookPeriodicRivalDeferralsKeepInterval(t *testing.T) {
 			h.a.spawn = func(string) (int, error) { return os.Getpid(), nil }
 			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
 			state, err = h.a.readSession("s")
-			if rows := hookEvents(t, h.a.state, "started"); err != nil || len(rows) != 1 || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
+			if rows := hookEvents(t, h.a.state, "started"); err != nil || len(rows) != attempts+1 || state.Turns["cache"] != 0 || state.Turns["cache-v1"] != 0 {
 				t.Fatalf("retried pair = %v, turns %v, error %v", rows, state.Turns, err)
 			}
 		})

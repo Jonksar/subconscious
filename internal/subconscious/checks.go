@@ -1086,6 +1086,11 @@ func (d *checkData) power(sc checkScope) checkResult {
 	if d.unsupportedCost(sc) {
 		return result("power", sc.name, sc.keep, nil, []part{{verdictNotShown, zeroCostReason}})
 	}
+	for _, i := range sc.rows {
+		if d.outcomes[i].Status == statusCensored {
+			return result("power", sc.name, sc.keep, nil, []part{{verdictNotShown, "cost power cannot be estimated from censored outcomes"}})
+		}
+	}
 	a := d.arms(sc.rows, d.observed)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {

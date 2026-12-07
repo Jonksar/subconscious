@@ -217,7 +217,7 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Experiment.Period != 2 || rep.Model.InputsHash != fit.InputHash || rep.Inputs != fit.InputHash {
+	if rep.Experiment.Period != 2 || rep.Model.InputsHash != fit.InputHash || rep.Inputs == "" {
 		t.Errorf("period prediction metadata = %+v, hash %s", rep.Experiment, rep.Model.InputsHash)
 	}
 	rule := rep.Rules[0]
@@ -674,6 +674,319 @@ func TestEstimateCacheCannotTrustUnreadableInputs(t *testing.T) {
 				t.Fatalf("unreadable inputs retained trust: %+v", cached)
 			}
 		})
+	}
+}
+
+func TestEstimateCacheTracksCheckInputsWithoutModelChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		row  map[string]any
+	}{
+		{"eligibility", map[string]any{"event": "rule_eligible", "cluster": "c", "agent": "mind", "stimulus": "prompt", "withhold_p": .3}},
+		{"assignment", map[string]any{"event": "cluster_started", "cluster": "c", "holdout_p": .2}},
+		{"placebo evidence", map[string]any{"pre_usd": 2}},
+		{"later-work evidence", map[string]any{"later_tasks": 3}},
+		{"cohort evidence", map[string]any{"cohort_usd": 4}},
+		{"learning cost", map[string]any{"learning_usd": 5}},
+		{"missing-task evidence", map[string]any{"kind": "rule_acceptance", "missing_tasks": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := reportState(t, nil, 1.7e9)
+			ledger := filepath.Join(a.state, "ledger.jsonl")
+			outcome := map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": "c",
+				"agent": "mind", "stimulus": "prompt", "status": statusComplete, "usd": 1}
+			checkinRows(t, ledger, outcome)
+			rep, err := a.refreshEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, event := tc.row["event"]; event {
+				checkinRows(t, ledger, tc.row)
+			} else {
+				for key, value := range tc.row {
+					outcome[key] = value
+				}
+				checkinRows(t, ledger, outcome)
+			}
+			rows, err := a.settleLedger()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hashModelInputs(settledOutcomes(rows), 0) != rep.Model.InputsHash {
+				t.Fatal("fixture changed model inputs instead of only report inputs")
+			}
+			if cached := a.cachedEstimate(); cached.Cache != "stale" || cached.Report == nil {
+				t.Fatalf("changed %s retained current report: %+v", tc.name, cached)
+			}
+		})
+	}
+}
+
+func TestEstimateCacheTracksReplayedMeasuredWindows(t *testing.T) {
+	f := newSettleFixture(t)
+	f.clock = settleT + day
+	c := clusterID("s1", 1, settleT)
+	f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT},
+		segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+		map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+		map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete, "usd": 1})
+	f.step("s1", "", "one", settleT+100, "feat/a", 1, "m")
+	f.flush()
+	before, err := f.a.refreshEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	share := func(rep estimateReport) float64 {
+		t.Helper()
+		for _, check := range rep.Checks {
+			if check.Name == "cluster size" {
+				if value, ok := check.Evidence["unmeasured spend share"]; ok {
+					return value
+				}
+			}
+		}
+		t.Fatal("unmeasured spend share was not measured")
+		return 0
+	}
+	if got := share(before); got != 0 {
+		t.Fatalf("initial measured spend share = %v", got)
+	}
+	f.rows(map[string]any{"event": "learning_switched", "on": false, "at": settleT + 50})
+	if cached := f.a.cachedEstimate(); cached.Cache != "stale" {
+		t.Fatalf("changed replayed window retained current report: %+v", cached)
+	}
+	after, err := f.a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Model.InputsHash != before.Model.InputsHash || share(after) != 1 {
+		t.Fatalf("window change did not alter coverage independently of the model: before %+v, after %+v", before.Model, after.Model)
+	}
+}
+
+func TestEstimateCacheIgnoresUnrelatedAndFutureSessionRows(t *testing.T) {
+	f := newSettleFixture(t)
+	f.clock = settleT + day
+	c := clusterID("s1", 1, settleT)
+	f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT},
+		segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+		map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+		map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete, "usd": 1})
+	f.step("s1", "", "one", settleT+100, "feat/a", 1, "m")
+	f.flush()
+	before, err := f.a.refreshEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []map[string]any{
+		segmentStarted("s2", 1, f.clock),
+		taskStarted("other-task", "feat/other", f.clock, "s2"),
+		{"event": "acceptance_checked", "task": "other-task", "accepted": true, "at": f.clock},
+		segmentStarted("s1", 2, f.clock+10),
+		taskStarted("future-task", "feat/future", f.clock+10, "s1"),
+		{"event": "acceptance_checked", "task": "future-task", "accepted": true, "at": f.clock + 10},
+		taskSeen(taskA, "s1", 2, f.clock+10),
+		{"event": "learning_switched", "on": false, "at": f.clock + 20},
+	} {
+		f.rows(row)
+		if cached := f.a.cachedEstimate(); cached.Cache != "current" {
+			t.Fatalf("unrelated %s changed report trust inputs: %+v", row["event"], cached)
+		}
+	}
+	after, err := f.a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Model.InputsHash != after.Model.InputsHash || !slices.Equal(before.Acceptance.Coverage.StepBuckets, after.Acceptance.Coverage.StepBuckets) {
+		t.Fatalf("routine future rows changed historical coverage: before %+v, after %+v", before.Acceptance.Coverage, after.Acceptance.Coverage)
+	}
+}
+
+func TestEstimateCacheTracksFutureAssignmentOfHistoricalSegment(t *testing.T) {
+	f := newSettleFixture(t)
+	f.clock = settleT + day
+	c := clusterID("s1", 1, settleT)
+	f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT},
+		segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+		map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+		segmentStarted("s2", 1, settleT),
+		map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete, "usd": 1})
+	f.step("s1", "", "one", settleT+100, "feat/a", 1, "m")
+	f.step("s2", "", "two", settleT+100, "feat/a", 1, "m")
+	f.flush()
+	before, err := f.a.refreshEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rows(taskSeen(taskA, "s2", 1, f.clock+10))
+	if cached := f.a.cachedEstimate(); cached.Cache != "stale" {
+		t.Fatalf("historical segment reassignment retained current trust: %+v", cached)
+	}
+	after, err := f.a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	share := func(rep estimateReport) float64 {
+		t.Helper()
+		for _, check := range rep.Checks {
+			if check.Name == "cluster size" {
+				if value, ok := check.Evidence["unmeasured spend share"]; ok {
+					return value
+				}
+			}
+		}
+		t.Fatal("unmeasured spend share was not measured")
+		return 0
+	}
+	if before.Model.InputsHash != after.Model.InputsHash || share(before) != .5 || share(after) != 0 {
+		t.Fatalf("assignment did not change historical coverage independently: before %+v, after %+v", before.Acceptance.Coverage, after.Acceptance.Coverage)
+	}
+}
+
+func TestEstimateCacheTracksEffectiveExperimentSettings(t *testing.T) {
+	for _, name := range []string{"holdout_p", "withhold_p", "admission_hours", "horizon_days", "period_days", "learning"} {
+		t.Run(name, func(t *testing.T) {
+			a := reportState(t, nil, 1.7e9)
+			if _, err := a.refreshEstimate(quickReportOptions()); err != nil {
+				t.Fatal(err)
+			}
+			path, change := filepath.Join(a.state, experimentOverride), any(map[string]any{"settings": map[string]float64{name: .25}})
+			if name == "learning" {
+				path, change = filepath.Join(a.state, experimentFile), experiment{Learning: true}
+			}
+			if err := writeJSON(path, change); err != nil {
+				t.Fatal(err)
+			}
+			if cached := a.cachedEstimate(); cached.Cache != "stale" {
+				t.Fatalf("changed %s retained current report: %+v", name, cached)
+			}
+		})
+	}
+}
+
+func TestEstimateCacheTracksUtilityPerWakeInputs(t *testing.T) {
+	for _, source := range []string{"ledger", "persisted"} {
+		t.Run(source, func(t *testing.T) {
+			f := newSettleFixture(t)
+			f.clock = settleT + day
+			c := clusterID("s1", 1, settleT)
+			f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT},
+				segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+				map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+				map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": c, "agent": "mind", "stimulus": "prompt", "status": statusComplete, "usd": 1},
+				map[string]any{"event": "started", "job": "first", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": settleT + 100})
+			fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"U/mind/prompt": {12, 12, 12}}}}
+			checks := []checkResult{{Name: "audit", Status: checkPass, Blocks: []string{allDecisions}}}
+			rule := func() reportRule {
+				t.Helper()
+				rows, err := f.a.settleLedger()
+				if err != nil {
+					t.Fatal(err)
+				}
+				x := newSettleIndex(settleInput{rows: rows, set: defaultClusterSettings, state: f.a.state})
+				return reportRulesOf(settledOutcomes(rows), rows, x, fit, checks, "", 1)[0]
+			}
+			rep, err := f.a.buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep.Rules = []reportRule{rule()}
+			if rep.Rules[0].Wakes != 1 || rep.Rules[0].UtilityPerWake.Mean == nil || *rep.Rules[0].UtilityPerWake.Mean != 12 || rep.Rules[0].UtilityPerWake.Status != statusTrusted {
+				t.Fatalf("initial per-wake utility = %+v", rep.Rules[0])
+			}
+			if err := writeJSON(f.a.estimatePath(), rep); err != nil {
+				t.Fatal(err)
+			}
+			add := func(id, agent string) {
+				t.Helper()
+				if source == "ledger" {
+					f.rows(map[string]any{"event": "started", "job": id, "cluster": c, "session": "s1", "agent": agent, "stimulus": "prompt", "at": f.clock + 10})
+				} else if err := f.a.writeState(filepath.Join(f.a.state, "runs", id, "job.json"), job{ID: id, Session: "s1", Agent: agent, Stimulus: "prompt", Cluster: c, Created: f.clock + 10}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			add("unrelated", "other")
+			if cached := f.a.cachedEstimate(); cached.Cache != "current" {
+				t.Fatalf("unrelated job changed per-wake inputs: %+v", cached)
+			}
+			add("second", "mind")
+			cached := f.a.cachedEstimate()
+			if cached.Cache != "stale" || cached.Report == nil || cached.Report.Rules[0].UtilityPerWake.Status != statusUnknown ||
+				cached.Report.Rules[0].UtilityPerWake.Mean == nil || *cached.Report.Rules[0].UtilityPerWake.Mean != 12 {
+				t.Fatalf("changed wake count retained current trust or lost historical value: %+v", cached)
+			}
+			if got := rule(); got.Wakes != 2 || got.UtilityPerWake.Mean == nil || *got.UtilityPerWake.Mean != 6 || got.UtilityPerWake.Status != statusTrusted {
+				t.Fatalf("new wake did not change per-wake utility: %+v", got)
+			}
+		})
+	}
+}
+
+func TestEstimateCacheTracksTranscriptAndPriceSources(t *testing.T) {
+	for _, name := range []string{"main mtime", "subagent added", "transcript removed", "transcript directory unreadable", "price mtime", "price removed", "price selection"} {
+		t.Run(name, func(t *testing.T) {
+			a := reportState(t, nil, 1.7e9)
+			root := stepsRoot(t, []string{stepLine("main", "m", time.Unix(1_700_000_000, 0), nil)}, nil)
+			t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", root)
+			if _, err := a.refreshEstimate(quickReportOptions()); err != nil {
+				t.Fatal(err)
+			}
+			if cached := a.cachedEstimate(); cached.Cache != "current" {
+				t.Fatalf("unchanged sources are stale: %+v", cached)
+			}
+			main := filepath.Join(root, "p", "s1.jsonl")
+			switch name {
+			case "main mtime", "price mtime":
+				path := main
+				if name == "price mtime" {
+					path = os.Getenv("SUBCONSCIOUS_PRICE_CARD")
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				later := info.ModTime().Add(time.Second)
+				if err := os.Chtimes(path, later, later); err != nil {
+					t.Fatal(err)
+				}
+			case "subagent added":
+				contractFile(t, filepath.Join(root, "p", "s1", "subagents", "agent-new.jsonl"), subagentLine("sub", "m", time.Unix(1_700_000_000, 0)))
+			case "transcript removed", "price removed":
+				path := main
+				if name == "price removed" {
+					path = os.Getenv("SUBCONSCIOUS_PRICE_CARD")
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			case "transcript directory unreadable":
+				other := filepath.Join(t.TempDir(), "not-a-directory")
+				contractFile(t, other, "unreadable as a directory")
+				t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", other)
+			case "price selection":
+				t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+			}
+			if cached := a.cachedEstimate(); cached.Cache != "stale" {
+				t.Fatalf("changed %s retained current report: %+v", name, cached)
+			}
+		})
+	}
+}
+
+func TestEstimateCacheExpiresOutsideItsReportWindow(t *testing.T) {
+	a := reportState(t, nil, 1.7e9)
+	rep, err := a.refreshEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := seconds(rep.Generated.Add(rep.Window[1].Sub(rep.Window[0])))
+	a.now = func() float64 { return expires - 1 }
+	if cached := a.cachedEstimate(); cached.Cache != "current" {
+		t.Fatalf("cache expired before its window: %+v", cached)
+	}
+	a.now = func() float64 { return expires }
+	if cached := a.cachedEstimate(); cached.Cache != "stale" || !strings.Contains(cached.Reason, "window") {
+		t.Fatalf("expired report remained current: %+v", cached)
 	}
 }
 

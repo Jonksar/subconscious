@@ -494,3 +494,103 @@ func TestDashboardServesTheEstimateFromItsCache(t *testing.T) {
 		t.Fatalf("stale cache: %+v", e)
 	}
 }
+
+func TestDashboardInvalidatesEstimateBodyForExternalInputsAndExpiry(t *testing.T) {
+	for _, name := range []string{"experiment override", "main transcript", "subagent transcript", "expired window"} {
+		t.Run(name, func(t *testing.T) {
+			testAgentsDir(t)
+			a := reportState(t, nil, 1.7e9)
+			now := a.clock()
+			a.now = func() float64 { return now }
+			rep, err := a.buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep.System.Status, rep.System.N.Status = statusTrusted, statusTrusted
+			if err := writeJSON(a.estimatePath(), rep); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(a.estimatePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := a.dashboardHandler("127.0.0.1", "7843")
+			first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+			var body dashboardPayload
+			if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
+				t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
+			}
+			switch name {
+			case "experiment override":
+				if err := writeJSON(filepath.Join(a.state, experimentOverride), map[string]any{"settings": map[string]float64{"holdout_p": .25}}); err != nil {
+					t.Fatal(err)
+				}
+			case "main transcript":
+				contractFile(t, filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "s.jsonl"), "malformed transcript\n")
+			case "subagent transcript":
+				contractFile(t, filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", "s", "subagents", "agent-new.jsonl"), "malformed subagent\n")
+			case "expired window":
+				now = seconds(rep.Generated.Add(rep.Window[1].Sub(rep.Window[0])))
+			}
+			second := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", first.Header().Get("ETag"))
+			if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
+				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
+				t.Fatalf("changed %s retained cached trust: %d %s", name, second.Code, second.Body)
+			}
+			third := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", second.Header().Get("ETag"))
+			if third.Code != http.StatusNotModified {
+				t.Fatalf("stable stale report was not cached: %d %s", third.Code, third.Body)
+			}
+			after, err := os.ReadFile(a.estimatePath())
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("request rewrote estimate: %v", err)
+			}
+		})
+	}
+}
+
+func TestDashboardInvalidatesEstimateBodyForPersistedWakeCount(t *testing.T) {
+	testAgentsDir(t)
+	f := newSettleFixture(t)
+	f.clock = settleT + day
+	c := clusterID("s1", 1, settleT)
+	f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT},
+		segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+		map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+		map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": c, "agent": "mind", "stimulus": "prompt", "status": statusComplete, "usd": 1},
+		map[string]any{"event": "started", "job": "first", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": settleT + 100})
+	rep, err := f.a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mean := 12.0
+	rep.Rules[0].UtilityPerWake = reportNumber{Mean: &mean, Status: statusTrusted}
+	if err := writeJSON(f.a.estimatePath(), rep); err != nil {
+		t.Fatal(err)
+	}
+	handler := f.a.dashboardHandler("127.0.0.1", "7843")
+	first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+	var body dashboardPayload
+	if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
+		t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
+	}
+	saved := job{ID: "second", Session: "s1", Agent: "mind", Stimulus: "prompt", Cluster: c, Created: f.clock + 10}
+	path := filepath.Join(f.a.state, "runs", saved.ID, "job.json")
+	if err := f.a.writeState(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	second := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", first.Header().Get("ETag"))
+	if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
+		body.Estimate.Report == nil || body.Estimate.Report.Rules[0].UtilityPerWake.Status != statusUnknown {
+		t.Fatalf("saved wake retained cached trust: %d %s", second.Code, second.Body)
+	}
+	saved.Agent = "other"
+	if err := f.a.writeState(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	third := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", second.Header().Get("ETag"))
+	if third.Code != http.StatusOK || json.Unmarshal(third.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" ||
+		body.Estimate.Report == nil || body.Estimate.Report.Rules[0].UtilityPerWake.Status != statusTrusted {
+		t.Fatalf("corrected saved metadata retained stale response: %d %s", third.Code, third.Body)
+	}
+}

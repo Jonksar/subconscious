@@ -422,10 +422,6 @@ func (a app) startAgent(j job) (bool, string, error) {
 	if err := writeJSON(filepath.Join(runDir, "job.json"), j); err != nil {
 		return false, "", err
 	}
-	started, err := a.startDetached("worker", runDir, agentLock(j.Session, j.Agent), a.spawn, runningLock{Job: j.ID, Group: j.Group})
-	if !started {
-		return false, "", err
-	}
 	// The contract clock: settlement places the job in its cluster's windows by this time.
 	row := map[string]any{"event": "started", "job": j.ID, "session": j.Session, "agent": j.Agent,
 		"prompt": cut(j.Prompt, 4000), "stimulus": j.Stimulus, "agent_version": j.Version, "group": j.Group, "at": roundSeconds(a.clock())}
@@ -450,7 +446,14 @@ func (a app) startAgent(j job) (bool, string, error) {
 	if j.TranscriptPath != nil && *j.TranscriptPath != "" {
 		row["transcript"] = *j.TranscriptPath
 	}
-	return true, j.ID, errors.Join(err, a.ledger(row))
+	if err := a.publishContract(contractPublication{Rows: []map[string]any{row}}); err != nil {
+		return false, "", err
+	}
+	started, err := a.startDetached("worker", runDir, agentLock(j.Session, j.Agent), a.spawn, runningLock{Job: j.ID, Group: j.Group})
+	if !started {
+		return false, "", err
+	}
+	return true, j.ID, err
 }
 
 // The caller holds the state lock until the worker PID and job are published.

@@ -935,14 +935,18 @@ func TestHookDeliverySurvivesFailedStartAndLockIsReleased(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(h.a.state, "running", "s1.lock")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed start left lock: %v", err)
 	}
-	h.a.spawn = func(string) (int, error) { return os.Getpid(), nil }
+	h.a.spawn = func(runDir string) (int, error) {
+		h.calls = append(h.calls, runDir)
+		return os.Getpid(), nil
+	}
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
-	if started := hookEvents(t, h.a.state, "started"); len(started) != 1 {
-		t.Fatalf("retry did not start once: %v", started)
+	started := hookEvents(t, h.a.state, "started")
+	if len(started) != 2 || started[0]["job"] == started[1]["job"] || len(h.calls) != 1 {
+		t.Fatalf("failed launch and successful retry = %v, workers %v", started, h.calls)
 	}
 }
 
-func TestSpawnedJobKeepsItsSlotIfLedgerWriteFails(t *testing.T) {
+func TestHookDoesNotSpawnJobsIfLedgerWriteFails(t *testing.T) {
 	h := newHookHarness(t)
 	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "1")
 	for _, file := range []string{"history.md", "upstream.md"} {
@@ -954,8 +958,8 @@ func TestSpawnedJobKeepsItsSlotIfLedgerWriteFails(t *testing.T) {
 	for _, session := range []string{"s1", "s2"} {
 		hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent(session))
 	}
-	if len(h.calls) != 1 {
-		t.Fatalf("spawned %d workers with one slot and an unwritable ledger", len(h.calls))
+	if len(h.calls) != 0 {
+		t.Fatalf("spawned %d workers with an unwritable ledger", len(h.calls))
 	}
 }
 
