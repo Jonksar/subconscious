@@ -1,7 +1,6 @@
 package subconscious
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -87,16 +86,8 @@ func TestReadStepsPricesSubagentStepsUnderParentSession(t *testing.T) {
 			t.Fatalf("step %s = %+v, want $1 in session s1", st.id, st)
 		}
 	}
-
-	report, err := app{state: t.TempDir()}.measureValue(7, valueT0.Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Sessions != 1 || report.PricedSessions != 1 || report.SessionUSD.Mean == nil || *report.SessionUSD.Mean != 2 {
-		t.Fatalf("session spend = %+v over %d/%d sessions, want $2 in one", report.SessionUSD, report.PricedSessions, report.Sessions)
-	}
-	if len(report.Models) != 1 || report.Models[0] != (modelSpend{Model: "m", Steps: 2, Priced: 2, UnknownShare: 0, USD: 2}) {
-		t.Fatalf("models = %+v", report.Models)
+	if models := modelTable(steps); len(models) != 1 || models[0] != (modelSpend{Model: "m", Steps: 2, Priced: 2, UnknownShare: 0, USD: 2}) {
+		t.Fatalf("models = %+v", models)
 	}
 }
 
@@ -109,17 +100,9 @@ func TestReadStepsKeepsUnpricedModelsUnknown(t *testing.T) {
 	if len(steps) != 2 || steps[1].model != "unpriced" || steps[1].cost.known || steps[1].cost.usd != 0 {
 		t.Fatalf("steps = %+v, want the unpriced step unknown", steps)
 	}
-
-	report, err := app{state: t.TempDir()}.measureValue(7, valueT0.Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Sessions != 1 || report.PricedSessions != 0 || report.SessionUSD.Mean != nil {
-		t.Fatalf("session with an unpriced step was priced: %+v over %d/%d", report.SessionUSD, report.PricedSessions, report.Sessions)
-	}
 	want := []modelSpend{{Model: "m", Steps: 1, Priced: 1, UnknownShare: 0, USD: 1}, {Model: "unpriced", Steps: 1, Priced: 0, UnknownShare: 1, USD: 0}}
-	if len(report.Models) != 2 || report.Models[0] != want[0] || report.Models[1] != want[1] {
-		t.Fatalf("models = %+v, want %+v", report.Models, want)
+	if models := modelTable(steps); len(models) != 2 || models[0] != want[0] || models[1] != want[1] {
+		t.Fatalf("models = %+v, want %+v", models, want)
 	}
 }
 
@@ -158,12 +141,8 @@ func TestReadStepsReturnsCompactionBoundaries(t *testing.T) {
 	if steps[0].boundary || steps[2].boundary {
 		t.Fatalf("calls marked as boundaries: %+v", steps)
 	}
-	report, err := app{state: t.TempDir()}.measureValue(7, valueT0.Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.PricedSessions != 1 || *report.SessionUSD.Mean != 2 || len(report.Models) != 1 || report.Models[0].Steps != 2 {
-		t.Fatalf("boundary counted as a step: %+v %+v", report.SessionUSD, report.Models)
+	if models := modelTable(steps); len(models) != 1 || models[0].Steps != 2 || models[0].USD != 2 {
+		t.Fatalf("boundary counted as a step: %+v", models)
 	}
 }
 
@@ -182,27 +161,6 @@ func TestReadStepsReturnsOnlyStepsInsideWindow(t *testing.T) {
 	}
 	if ids := strings.Join(stepIDs(steps), ","); ids != "first,sub-inside" {
 		t.Fatalf("steps = %s, want first,sub-inside", ids)
-	}
-}
-
-func TestValueCLIPrintsModelTable(t *testing.T) {
-	stepsRoot(t, []string{stepLine("main-1", "m", time.Now().Add(-time.Hour), nil)}, []string{subagentLine("sub-1", "unpriced", time.Now().Add(-time.Minute))})
-	var out, table bytes.Buffer
-	if err := (app{state: t.TempDir()}).valueCLI([]string{"7"}, &out, &table); err != nil {
-		t.Fatal(err)
-	}
-	var report valueReport
-	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-		t.Fatalf("stdout is not the JSON report: %v\n%s", err, out.String())
-	}
-	if len(report.Models) != 2 {
-		t.Fatalf("models = %+v", report.Models)
-	}
-	text := table.String()
-	for _, want := range []string{"MODEL", "STEPS", "PRICED", "UNKNOWN", "USD", "m", "unpriced", "100%", "1.00"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("table lacks %q:\n%s", want, text)
-		}
 	}
 }
 
@@ -300,20 +258,21 @@ func TestPriceStepPricesMixedCacheWritesExactly(t *testing.T) {
 
 func TestModelTableAttributesAdvisorSpend(t *testing.T) {
 	message := map[string]any{"id": "main-1", "model": "m", "content": "working", "usage": advisorUsage(661)}
-	stepsRoot(t, []string{stepLine("main-1", "m", valueT0, map[string]any{"message": message})}, nil)
+	root := stepsRoot(t, []string{stepLine("main-1", "m", valueT0, map[string]any{"message": message})}, nil)
 	if err := writeJSON(os.Getenv("SUBCONSCIOUS_PRICE_CARD"), advisorBook); err != nil {
 		t.Fatal(err)
 	}
-	report, err := app{state: t.TempDir()}.measureValue(7, valueT0.Add(time.Hour))
+	steps, coverage, err := readSteps(root, time.Time{}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Models) != 2 || report.Models[0].Model != "advisor" || report.Models[0].Steps != 1 || report.Models[0].Priced != 1 ||
-		!near(report.Models[0].USD, (170316*3+2844*15.0)/1e6) || report.Models[1].Model != "m" || report.Models[1].Steps != 1 || report.Models[1].Priced != 1 {
-		t.Fatalf("models = %+v, want advisor spend under its own model", report.Models)
+	models := modelTable(steps)
+	if len(models) != 2 || models[0].Model != "advisor" || models[0].Steps != 1 || models[0].Priced != 1 ||
+		!near(models[0].USD, (170316*3+2844*15.0)/1e6) || models[1].Model != "m" || models[1].Steps != 1 || models[1].Priced != 1 {
+		t.Fatalf("models = %+v, want advisor spend under its own model", models)
 	}
-	if report.Coverage.Steps != 1 || report.Coverage.MainFiles != 1 {
-		t.Fatalf("coverage = %+v", report.Coverage)
+	if coverage.Steps != 1 || coverage.MainFiles != 1 {
+		t.Fatalf("coverage = %+v", coverage)
 	}
 }
 

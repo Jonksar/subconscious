@@ -31,7 +31,7 @@ func (a app) clock() float64 {
 	return nowSeconds()
 }
 
-const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,value,experiment,settle,estimate,inventor,dashboard,off,on,update,version} ..."
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,experiment,settle,estimate,inventor,dashboard,off,on,update,version} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
@@ -136,8 +136,6 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 		case "utility":
 			return reportError(stderr, a.utilityCLI(args[1:], out))
-		case "value":
-			return reportError(stderr, a.valueCLI(args[1:], out, stderr))
 		case "experiment":
 			return reportError(stderr, a.experimentCLI(args[1:], out))
 		case "settle":
@@ -197,7 +195,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  utility {show [BASIS],replay [BASIS],record FILE}")
 			fmt.Fprintln(out, "  experiment show [SESSION|--audit]")
 			fmt.Fprintln(out, "  settle [--dry-run | --reconcile DAYS]")
-
+			fmt.Fprintln(out, "  estimate [--refresh] [--json] | --checks [--replicates N] [--seed S]")
 			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
 			fmt.Fprintln(out, "  inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")
 			fmt.Fprintln(out, "  update [--check]")

@@ -67,14 +67,14 @@ replace `subconscious` in each command with the quoted absolute path to the bina
 | `subconscious log [-n N]` | Show recent jobs and their outcomes |
 | `subconscious research "TEXT"` | Run a sub-mind in the foreground and print its outcome |
 | `subconscious stats` | Runs, notes, cost and verdicts for the last seven days |
-| `subconscious dashboard [--addr HOST:PORT]` | Watch local research activity, spend and rule utility |
+| `subconscious dashboard [--addr HOST:PORT]` | Watch the estimate, its checks and coverage, and local research activity and spend |
 | `subconscious review` | Judge recent notes against what the main agent did next |
 | `subconscious record [NAME]` | Show the ledger record for one or all sub-minds |
 | `subconscious tune NAME [--apply]` | Rewrite a struggling sub-mind from its record |
 | `subconscious revive NAME` | Bring a retired sub-mind back |
 | `subconscious eval FILE` | Run an eval set against the decision bar |
 | `subconscious utility` | Report recorded spend and comparable decision evidence; [price, record and replay](docs/inventor-utility.md#record-and-replay-comparable-decisions) |
-| `subconscious value [DAYS]` | Estimate each rule's utility per wake from logs alone; without DAYS, also publish the learned wake shares; [method](docs/inventor-utility.md#rule-value), [paper](docs/paper/proactive-agents.html) |
+| `subconscious estimate [--refresh] [--json]` | Print the experiment's estimate: the system saving N and each rule's G, C and U with intervals, whether each is trusted and what blocks it, every check, and coverage and pricing; `--refresh` also writes the dashboard's cache; `--checks` prints the checks alone |
 | `subconscious experiment show [SESSION]` | Inspect recorded segments and tasks; [observation rules](docs/how-it-works.md#sessions-segments-and-tasks) |
 | `subconscious inventor` | Inspect, run and explicitly admit optional inventor candidates; [runbook](docs/inventor-utility.md#run-the-inventor) |
 | `subconscious off` / `on` | Stop or resume research |

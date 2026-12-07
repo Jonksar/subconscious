@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -29,6 +30,7 @@ type deployment struct {
 	dominant          bool    // one holdout cluster costs 80 times the mean
 	oneWorkspace      bool
 	unrecordedHoldout bool
+	workspaceSD       float64 // a log-cost term per workspace, the same in every period
 }
 
 // quietSim has narrow costs (log sd about 0.27), so a deployment of 1,200
@@ -65,7 +67,7 @@ func (dep deployment) rows(t *testing.T) ([]clusterOutcome, []settleRow) {
 		if dep.oneWorkspace {
 			ws = "w00"
 		}
-		usd := o.USD
+		usd := o.USD * math.Exp(dep.workspaceSD*workspaceZ(ws))
 		cohortShare := 0.5 + 0.4*rng.Float64()
 		if dep.dominant && !dominantDone && o.system() && o.Holdout && o.Status == statusComplete {
 			usd, cohortShare, dominantDone = 80*3.4, 1, true
@@ -104,7 +106,7 @@ func (dep deployment) rows(t *testing.T) ([]clusterOutcome, []settleRow) {
 		} else {
 			arm := o.Arm
 			lines = append(lines, with(map[string]any{"event": "rule_eligible", "agent": o.Agent, "stimulus": o.Stimulus,
-				"arm": arm, "withhold_p": dep.withholdP}))
+				"arm": arm == armWithheld, "withhold_p": dep.withholdP})) // rule_eligible records the arm as a bool
 			cost["kind"], cost["agent"], cost["stimulus"], cost["arm"] = "rule_cost", o.Agent, o.Stimulus, arm
 			cost["operating_usd"], cost["pre_usd"] = o.Operating.usd, pre
 			accept["kind"], accept["agent"], accept["stimulus"] = "rule_acceptance", o.Agent, o.Stimulus
@@ -438,6 +440,126 @@ func TestCalibrationWithTheModel(t *testing.T) {
 			res.Keeps, res.Retires, res.WrongKeep, res.WrongRetire, res.Coverage, res.Intervals, res.MeanTruth)
 		if v := ocVerdict(res, 0.05, 0.9, 100); v != verdictPassed {
 			t.Errorf("%s: %s", inj.Name, v)
+		}
+	}
+}
+
+// TestAcceptanceSensitivity: a passing acceptance guard stands only if no
+// per-arm shift of the missing tasks' acceptance probability within the
+// acceptance margin moves it to failure. With no missing tasks the guard is
+// the plain guard; with most tasks missing the worst shift shows harm, so the
+// pass is withdrawn (not shown), and a harmful guard stays failed.
+func TestAcceptanceSensitivity(t *testing.T) {
+	rng := rand.New(rand.NewPCG(4, 4))
+	draws := func(centre, sd float64) []float64 {
+		out := make([]float64, 2000)
+		for i := range out {
+			out[i] = centre + sd*rng.NormFloat64()
+		}
+		return out
+	}
+	harmless := draws(0.02, 0.01)
+	cases := []struct {
+		name               string
+		sceptical, neutral []float64
+		missing            [2]float64
+		want               standing
+	}{
+		{"no missing tasks", harmless, harmless, [2]float64{0, 0}, verdictPassed},
+		{"few missing tasks", harmless, harmless, [2]float64{0.05, 0.05}, verdictPassed},
+		{"most tasks missing", harmless, harmless, [2]float64{0.9, 0.9}, verdictNotShown},
+		{"harmful", draws(-0.2, 0.01), draws(-0.2, 0.01), [2]float64{0, 0}, verdictFailed},
+	}
+	for _, c := range cases {
+		got, worst := acceptanceSensitivity(c.sceptical, c.neutral, c.missing, 0.05, 0.95)
+		if got != c.want {
+			t.Errorf("%s: %v (worst shift %.3f), want %v", c.name, got, worst, c.want)
+		}
+	}
+}
+
+// TestChecksHoldoutAuditUsesRecordedProbability: the holdout share audit
+// compares the realised holdout share with the holdout_p each cluster_started
+// recorded: a wrong recorded probability fails it, none recorded leaves it
+// not shown, and clusters started with learning off are not audited.
+func TestChecksHoldoutAuditUsesRecordedProbability(t *testing.T) {
+	audit := func(dep deployment, learningOff int) checkResult {
+		outs, rows := dep.rows(t)
+		for i := range learningOff {
+			raw, _ := json.Marshal(map[string]any{"event": "cluster_started", "cluster": fmt.Sprintf("off%d", i),
+				"period": 0, "holdout": false, "learning": false, "at": 1.0})
+			row, _ := parseSettleRow(len(rows), raw)
+			rows = append(rows, row)
+		}
+		for _, r := range runChecks(outs, rows, quickCheckSettings()) {
+			if r.Name == "assignment audit" {
+				return r
+			}
+		}
+		t.Fatal("no assignment audit")
+		return checkResult{}
+	}
+	dep := newDeployment(600)
+	if r := audit(dep, 400); r.Status != checkPass {
+		t.Errorf("recorded 0.1 with learning-off clusters: %s (%s) %v", r.Status, r.Reason, r.Evidence)
+	}
+	wrong := dep
+	wrong.holdoutP = 0.3
+	if r := audit(wrong, 0); r.Status != checkFail || !strings.Contains(r.Reason, "holdout") {
+		t.Errorf("recorded 0.3, realised 0.1: %s (%s)", r.Status, r.Reason)
+	}
+	unrecorded := dep
+	unrecorded.unrecordedHoldout = true
+	if r := audit(unrecorded, 0); r.Status != checkNotShown || !strings.Contains(r.Reason, "not recorded") {
+		t.Errorf("unrecorded: %s (%s)", r.Status, r.Reason)
+	}
+}
+
+// workspaceZ is a fixed standard-normal-like score per workspace name.
+func workspaceZ(ws string) float64 {
+	h := fnv.New32a()
+	h.Write([]byte(ws))
+	return distuv.UnitNormal.Quantile((float64(h.Sum32()%9973) + 0.5) / 9973)
+}
+
+// TestChecksResidualCorrelationFromFit: the residual correlation comes from
+// the fitted variance terms. A workspace term that persists across periods,
+// which the model's independent workspace-period terms leave out, fails the
+// check; without it the check does not fail. With no fit it is not shown.
+func TestChecksResidualCorrelationFromFit(t *testing.T) {
+	run := func(sd float64) checkResult {
+		dep := newDeployment(240)
+		dep.sim.Workspaces, dep.workspaceSD = 8, sd
+		outs, rows := dep.rows(t)
+		o := testModelOptions(9)
+		o.SkipAcceptance = true
+		fit, err := fitModel(outs, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fit.Variance.Draws == 0 || len(fit.Variance.Cell) != len(fit.Variance.Cells) {
+			t.Fatalf("no variance terms: %+v", fit.Variance)
+		}
+		s := quickCheckSettings()
+		s.Fit = fit
+		for _, r := range runChecks(outs, rows, s) {
+			if r.Name == "workspace dependence" {
+				return r
+			}
+		}
+		t.Fatal("no workspace dependence result")
+		return checkResult{}
+	}
+	if r := run(0.8); r.Status != checkFail || !strings.Contains(r.Reason, "residual correlation") {
+		t.Errorf("persistent workspace term: %s (%s) %v", r.Status, r.Reason, r.Evidence)
+	}
+	if r := run(0); r.Status == checkFail {
+		t.Errorf("no workspace term: %s (%s) %v", r.Status, r.Reason, r.Evidence)
+	}
+	outs, rows := newDeployment(240).rows(t)
+	for _, r := range runChecks(outs, rows, quickCheckSettings()) {
+		if r.Name == "workspace dependence" && !strings.Contains(r.Reason, "model fit") {
+			t.Errorf("no fit: %s (%s)", r.Status, r.Reason)
 		}
 	}
 }

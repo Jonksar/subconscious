@@ -127,86 +127,6 @@
     }
     for (const row of existing.values()) row.remove();
   }
-  // The learning loop: utility per wake across value reports, then each rule's standing.
-  function renderValue() {
-    const value = data.value || {},
-      latest = value.latest,
-      basis = (p) => (p.note_value_basis || "").split(":")[0],
-      // Reports on another note-value basis measure a different G, so the trend skips them.
-      history = (value.history || []).filter(
-        (p) => p.utility_usd_per_wake != null && latest && basis(p) === basis(latest),
-      ),
-      chart = $("value-trend"),
-      rows = $("value-rows");
-    chart.replaceChildren();
-    rows.replaceChildren();
-    if (!latest) return write("value-summary", "No value report yet. It appears after the first research or follow-up completes, or run: subconscious value");
-    const g = latest.note_value_usd,
-      per1000 = (v) => signedMoney(v * 1000),
-      now = latest.utility_usd_per_wake,
-      first = history.length ? history[0].utility_usd_per_wake : null,
-      rules = latest.rules || [],
-      valued = rules.filter((r) => r.utility_usd_per_wake != null).length;
-    write(
-      "value-summary",
-      (now == null
-        ? "Utility is unknown"
-        : "Utility " + per1000(now) + " per 1,000 wakes among valued rules" +
-          (history.length > 1 ? ", " + (now >= first ? "up" : "down") + " from " + per1000(first) + " at the first of " + history.length + " " + basis(latest) + " reports" : "")) +
-        ". " + valued + " of " + rules.length + " rules valued" + (valued < rules.length ? ", incomplete coverage" : "") +
-        ((latest.unknown || []).length ? ". Unknown: " + latest.unknown.join("; ") : "") +
-        ". A note is worth " + (g.mean == null ? "unknown" : signedMoney(g.mean) + " (" + signedMoney(g.lo) + " to " + signedMoney(g.hi) + ")") +
-        ", " + (latest.note_value_basis || "").split(":")[0] + ".",
-    );
-    if (history.length > 1) {
-      const values = history.map((p) => p.utility_usd_per_wake),
-        low = Math.min(0, ...values),
-        high = Math.max(0, ...values),
-        x = (i) => 8 + (i * 704) / (history.length - 1),
-        y = (v) => 118 - ((v - low) / (high - low || 1)) * 104;
-      chart.append(
-        svgNode("line", { x1: 8, x2: 712, y1: y(0), y2: y(0), stroke: "var(--grid)" }),
-        svgNode("polyline", { points: values.map((v, i) => x(i) + "," + y(v)).join(" "), fill: "none", stroke: now >= 0 ? "var(--gain)" : "var(--loss)", "stroke-width": 2 }),
-      );
-      values.forEach((v, i) => {
-        const dot = svgNode("circle", { cx: x(i), cy: y(v), r: 3, fill: v >= 0 ? "var(--gain)" : "var(--loss)" });
-        const point = history[i];
-        dot.append(svgNode("title", {}, new Date(point.at).toLocaleString() + ": " + per1000(v) + " per 1,000 wakes among valued rules. " +
-          (point.total_rules == null ? "Rule coverage unavailable" : point.valued_rules + " of " + point.total_rules + " rules valued" +
-            (point.valued_rules < point.total_rules ? ", incomplete coverage" : "")) +
-          ((point.unknown || []).length ? ". Unknown: " + point.unknown.join("; ") : "")));
-        chart.append(dot);
-      });
-    }
-    for (const r of latest.rules || []) {
-      const row = node("tr"),
-        u = r.utility_usd_per_wake;
-      [
-        r.sub_mind + " · " + (r.stimulus || "legacy"),
-        number(r.wakes),
-        number(r.notes),
-        r.break_even_usd_per_used_note == null ? "Unpriced" : money(r.break_even_usd_per_used_note),
-        u == null ? "Unknown" : per1000(u[1]) + " (" + per1000(u[0]) + " to " + per1000(u[2]) + ")",
-        r.call,
-        percent(r.wake_share * 100),
-        percent(r.need_for_learning * 100),
-        blockedBy(r),
-      ].forEach((text) => row.append(node("td", text)));
-      rows.append(row);
-    }
-  }
-  // Why a rule has no utility: the cost terms still unknown in its report row.
-  function blockedBy(r) {
-    if (r.utility_usd_per_wake != null) return "—";
-    const missing = [
-      ["research", r.research_usd_per_wake],
-      ["attention", r.attention_usd_per_note],
-      ["judging", r.judging_usd_per_note],
-    ]
-      .filter(([, v]) => v == null)
-      .map(([name]) => name);
-    return missing.length ? missing.join(", ") + " cost" : "note value";
-  }
   function renderMinds() {
     if (!data) return;
     write("mind-scope", "Active, retired, then ledger only" + (inDollars() ? "" : " · Metered runs only"));
@@ -265,6 +185,186 @@
     for (const th of $("mind-headings").children)
       th.setAttribute("aria-sort", th.dataset.key === sortKey ? (descending ? "descending" : "ascending") : "none");
   }
+  // The estimate tab: the cached report from `subconscious estimate`, never
+  // computed here. A null number is unknown and shows its reason, never 0.
+  const chip = (status) => node("span", status, "chip " + String(status).replace(/ /g, "-"));
+  const interval = (n) =>
+    n.mean == null ? "Unknown" : signedMoney(n.mean) + (n.lo == null ? "" : " (" + signedMoney(n.lo) + " to " + signedMoney(n.hi) + ")");
+  const ago = (iso) => {
+    const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+    return minutes < 60 ? minutes + " min" : minutes < 2880 ? Math.round(minutes / 60) + " h" : Math.round(minutes / 1440) + " days";
+  };
+  const evidenceNumber = (v) => (Math.abs(v) >= 100 || Number.isInteger(v) ? number(Math.round(v)) : round3.format(v));
+  const round3 = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 3 });
+  function numberCell(n) {
+    const cell = node("td", interval(n));
+    if (n.mean == null && n.reason) cell.append(node("span", n.reason, "status"));
+    return cell;
+  }
+  function tableRows(id, items, columns, fill, empty) {
+    const body = $(id);
+    if (!items.length) {
+      const cell = node("td", empty, "empty");
+      cell.colSpan = columns;
+      const row = node("tr");
+      row.append(cell);
+      body.replaceChildren(row);
+      return;
+    }
+    body.replaceChildren(...items.flatMap(fill));
+  }
+  function bucketRows(id, buckets, total) {
+    const row = (b, className) => {
+      const tr = node("tr");
+      if (className) tr.className = className;
+      tr.append(node("td", b.name, "text-cell"), node("td", number(b.count)), node("td", number(b.unknown_count)), node("td", money(b.priced_usd)));
+      return [tr];
+    };
+    tableRows(id, buckets, 4, (b) => row(b), "Nothing in the window");
+    if (buckets.length) $(id).append(...row(total, "total"));
+  }
+  function renderEstimate() {
+    const cached = data.estimate || {},
+      rep = cached.report;
+    $("estimate-cache").hidden = cached.cache === "current";
+    write(
+      "estimate-cache",
+      cached.cache === "stale"
+        ? "This estimate is " + ago(rep.generated) + " old: " + cached.reason + ". Settlement refreshes it, or run: subconscious estimate --refresh"
+        : cached.reason || "",
+    );
+    const system = rep?.system,
+      n = system?.n || { mean: null, reason: "no estimate yet" };
+    write("system-status", system?.status || "unknown");
+    $("system-status").className = chip(system?.status || "unknown").className;
+    write("system-n", interval(n));
+    write("system-detail", n.mean == null ? "Unknown: " + n.reason : "Per cluster, 90% interval · h " + system.h);
+    write(
+      "system-blocked",
+      system && system.status !== "trusted" && system.blocked_by.length ? "Not trusted. Blocked by " + system.blocked_by.join("; ") : "",
+    );
+    write(
+      "system-arms",
+      system ? interval(system.holdout_mean) + " vs " + interval(system.non_holdout_mean) : "Unknown",
+    );
+    write("system-spend", system ? interval(system.mean_spend) : "Unknown");
+    write("system-spend-detail", system?.mean_spend.mean == null && system ? "Unknown: " + system.mean_spend.reason : "Per cluster, holdouts at zero");
+    const c = system?.clusters || {};
+    write("system-clusters", system ? number(c.complete) + " · " + number(c.censored) + " · " + number(c.missing) : "None");
+    write(
+      "system-clusters-detail",
+      system ? "Complete · censored · missing; " + number(system.clusters_per_arm.holdout) + " holdout, " + number(system.clusters_per_arm["non-holdout"]) + " non-holdout" : "Complete, censored, missing",
+    );
+    const waiting = rep?.waiting;
+    $("estimate-empty").hidden = !waiting;
+    if (waiting)
+      write(
+        "estimate-empty",
+        "Waiting: " + waiting.reason + ". " + number(waiting.clusters_started) + " clusters started, " + number(waiting.clusters_closed) + " closed." +
+          (waiting.first_clusters_can_close
+            ? " The first clusters can close from " + new Date(waiting.first_clusters_can_close).toLocaleString() + " (admission and horizon after the first cluster started)."
+            : " A cluster starts with the first task step in a new segment while learning is on."),
+      );
+    tableRows("rule-rows", rep?.rules || [], 8, (r) => {
+      const row = node("tr"),
+        blocked = r.status === "trusted" ? "" : r.reason || (r.blocked_by.length ? "Blocked by " + r.blocked_by.join("; ") : r.u.reason || "");
+      row.append(node("td", r.rule, "name-cell"), numberCell(r.g), numberCell(r.c), numberCell(r.u), numberCell(r.learning_cost),
+        numberCell(r.utility_per_wake), node("td", number(r.clusters_per_arm.delivered) + " / " + number(r.clusters_per_arm.withheld)));
+      const status = node("td");
+      status.append(chip(r.status));
+      row.append(status);
+      if (!blocked) return [row];
+      row.setAttribute("title", blocked);
+      row.className = "has-details";
+      const details = node("tr"),
+        cell = node("td", blocked);
+      details.className = "details";
+      cell.colSpan = 8;
+      details.append(cell);
+      return [row, details];
+    }, rep ? "No rule has become eligible yet" : "No estimate yet");
+    tableRows("check-rows", rep?.checks || [], 5, (check) => {
+      const row = node("tr"),
+        status = node("td"),
+        evidence = node(
+          "td",
+          Object.entries(check.evidence || {}).map(([key, value]) => key + " " + evidenceNumber(value)).join(" · ") || "No evidence yet",
+          "evidence",
+        );
+      status.append(chip(check.status));
+      if (check.reason) evidence.append(node("span", check.reason, "status"));
+      row.append(node("td", check.name, "text-cell"), node("td", check.scope, "text-cell"), status, evidence,
+        node("td", check.blocks.map((b) => (b === "*" ? "all learning decisions" : b)).join(", "), "text-cell"));
+      return [row];
+    }, rep ? "No settled outcomes to check yet" : "No estimate yet");
+    const acc = rep?.acceptance;
+    tableRows("acceptance-rows", acc?.items || [], 3, (item) => {
+      const row = node("tr"),
+        status = node("td");
+      status.append(chip(item.status));
+      row.append(node("td", item.name, "text-cell"), status, node("td", item.detail || "—", "text-cell"));
+      return [row];
+    }, "No estimate yet");
+    bucketRows("step-buckets", acc?.coverage.step_buckets || [], acc?.coverage.step_total);
+    bucketRows("spend-buckets", acc?.coverage.spend_buckets || [], acc?.coverage.spend_total);
+    tableRows("model-rows", acc?.accuracy.models || [], 5, (m) => {
+      const row = node("tr");
+      row.append(node("td", m.model, "text-cell"), node("td", number(m.steps)), node("td", number(m.priced_steps)),
+        node("td", round1.format(m.unknown_share * 100) + "%"), node("td", money(m.priced_usd)));
+      return [row];
+    }, "No steps in the window");
+    write(
+      "price-rows",
+      acc
+        ? "Price rows in use: " + (acc.accuracy.price_rows_in_use.map((r) => r.model + " " + r.version + " from " + r.effective).join(", ") || "none") +
+            ". Models without a row: " + (acc.accuracy.models_without_row.join(", ") || "none") + "."
+        : "",
+    );
+    const cov = acc?.coverage;
+    write(
+      "transcript-coverage",
+      cov
+        ? "Transcript files: " + number(cov.files_read) + " read (" + number(cov.main_files) + " main, " + number(cov.subagent_files) + " subagent), " +
+            number(cov.unreadable_files.length) + " unreadable. Assistant lines " + number(cov.assistant_lines) + " = " + number(cov.steps) + " steps + " +
+            Object.entries(cov.skipped).map(([reason, count]) => number(count) + " " + reason.replace(/_/g, " ")).join(", ") + "."
+        : "",
+    );
+    write(
+      "acceptance-window",
+      rep ? new Date(rep.window[0]).toLocaleDateString() + " to " + new Date(rep.window[1]).toLocaleDateString() : "Coverage and accuracy",
+    );
+    write(
+      "estimate-meta",
+      rep
+        ? "Generated " + new Date(rep.generated).toLocaleString() + ", " + ago(rep.generated) + " ago · period " + rep.experiment.period +
+            ", learning " + (rep.experiment.learning ? "on" : "off") + " · holdout " + rep.experiment.settings.holdout_p + ", withhold " +
+            rep.experiment.settings.withhold_p + ", horizon " + rep.experiment.settings.horizon_days + " days · inputs " + rep.inputs.slice(0, 12) +
+            " · model seed " + rep.model.seed + (rep.model.error ? " · model: " + rep.model.error : "")
+        : "",
+    );
+  }
+  const tabs = ["estimate", "activity"];
+  function selectTab(name, focus = false) {
+    for (const tab of tabs) {
+      const on = tab === name;
+      $("tab-" + tab).setAttribute("aria-selected", String(on));
+      $("tab-" + tab).setAttribute("tabindex", on ? "0" : "-1");
+      $("panel-" + tab).hidden = !on;
+      if (on && focus) $("tab-" + tab).focus();
+    }
+    if (name === "activity" && data) {
+      renderAnalytics();
+      renderSparks();
+    }
+  }
+  tabs.forEach((tab, index) => {
+    $("tab-" + tab).addEventListener("click", () => selectTab(tab));
+    $("tab-" + tab).addEventListener("keydown", (event) => {
+      if (event.key === "ArrowRight" || event.key === "ArrowLeft")
+        selectTab(tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length], true);
+    });
+  });
+  selectTab("estimate");
   function tone(el, value) {
     el.classList.toggle("gain", value === "gain");
     el.classList.toggle("loss", value === "loss");
@@ -300,27 +400,27 @@
     write("per-used", data.used ? costPerUsed(spend) : "No used notes yet");
     $("per-used").classList.toggle("words", !data.used);
     write("per-used-detail", priced ? unpriced(spend) : data.used ? "Metered runs only ÷ notes judged used" : "");
-    // Headline: the latest value report, the same number the learning loop acts on.
-    const latest = data.value?.latest,
-      rules = latest?.rules || [],
-      valued = rules.filter((r) => r.utility_usd_per_wake != null).length,
-      now = latest?.utility_usd_per_wake;
+    // Headline: the system saving N from the cached estimate. Its sign is shown
+    // only when the estimate is trusted; otherwise it says what blocks it.
+    const report = data.estimate?.report,
+      n = report?.system.n,
+      trustedN = report?.system.status === "trusted" && n.mean != null;
     const call =
-      now == null ? { tone: "", text: latest ? "No rule valued yet" : "Not measured yet" }
-      : now > 0 ? { tone: "gain", text: "▲ Saving money" }
-      : now < 0 ? { tone: "loss", text: "▼ Costing money" }
+      !report ? { tone: "", text: "Not measured yet" }
+      : !trustedN ? { tone: "", text: "Not trusted yet" }
+      : n.mean > 0 ? { tone: "gain", text: "▲ Saving money" }
+      : n.mean < 0 ? { tone: "loss", text: "▼ Costing money" }
       : { tone: "", text: "Break-even" };
     write("net-verdict", call.text);
     tone($("net-verdict"), call.tone);
-    write("net", now != null ? signedMoney(now * 1000) : latest ? valued + " of " + rules.length + " rules valued" : "—");
+    write("net", !report ? "—" : n.mean == null ? "Unknown" : signedMoney(n.mean));
     tone($("net"), call.tone);
-    $("net").classList.toggle("words", now == null);
+    $("net").classList.toggle("words", !report || n.mean == null);
     write(
       "net-detail",
-      !latest
-        ? "Waiting for the first value report"
-        : (now == null ? "" : valued + " of " + rules.length + " rules valued · ") +
-            "Report " + new Date(latest.generated).toLocaleString(),
+      !report
+        ? "Waiting for the first estimate"
+        : (n.mean == null ? "Unknown: " + n.reason + " · " : "") + "Estimate " + new Date(report.generated).toLocaleString(),
     );
     const warnings = [];
     if (data.missing_rate_model)
@@ -337,8 +437,8 @@
     if (data.price_error) warnings.push("Price card: " + data.price_error);
     $("price-warning").hidden = !warnings.length;
     write("price-warning", warnings.join(" "));
+    renderEstimate();
     renderAnalytics();
-    renderValue();
     renderMinds();
     renderSparks();
     updateOptions("mind", data.mind_options || []);

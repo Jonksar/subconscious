@@ -105,9 +105,10 @@ func defaultCheckSettings() checkSettings {
 
 // outcomeExtra holds the outcome_settled fields the model does not use.
 type outcomeExtra struct {
-	PreUSD    *float64 `json:"pre_usd"`
-	Later     *float64 `json:"later_tasks"`
-	CohortUSD *float64 `json:"cohort_usd"`
+	PreUSD       *float64 `json:"pre_usd"`
+	Later        *float64 `json:"later_tasks"`
+	CohortUSD    *float64 `json:"cohort_usd"`
+	MissingTasks int      `json:"-"` // from the acceptance outcome
 }
 
 type assignRecord struct {
@@ -146,6 +147,7 @@ func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) 
 	d := &checkData{outcomes: outcomes, s: s, hash: hashOutcomes(outcomes), clusterOf: map[string][]int{}}
 	key := func(cluster, agent, stimulus string) string { return cluster + "\x00" + agent + "\x00" + stimulus }
 	extras := map[string]outcomeExtra{}
+	missingTasks := map[string]int{}
 	for _, r := range rows {
 		var raw struct {
 			outcomeExtra
@@ -158,13 +160,19 @@ func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) 
 				_ = json.Unmarshal(r.raw, &raw)
 				extras[key(r.Cluster, r.Agent, r.Stimulus)] = raw.outcomeExtra
 			}
+			if r.Kind == "system_acceptance" || r.Kind == "rule_acceptance" {
+				missingTasks[key(r.Cluster, r.Agent, r.Stimulus)] = r.extra.MissingTasks
+			}
 		case "cluster_started":
 			_ = json.Unmarshal(r.raw, &raw)
-			holdout := r.extra.Holdout != nil && *r.extra.Holdout
-			d.clusters = append(d.clusters, assignRecord{period: r.extra.Period, treated: !holdout, p: raw.HoldoutP})
+			if r.Learning != nil && !*r.Learning { // started with learning off: no holdout draw
+				continue
+			}
+			holdout := r.Holdout != nil && *r.Holdout
+			d.clusters = append(d.clusters, assignRecord{period: r.Period, treated: !holdout, p: raw.HoldoutP})
 		case "rule_eligible":
 			_ = json.Unmarshal(r.raw, &raw)
-			d.eligible = append(d.eligible, assignRecord{period: r.extra.Period, treated: !r.withheld(), p: raw.WithholdP})
+			d.eligible = append(d.eligible, assignRecord{period: r.Period, treated: !r.withheld(), p: raw.WithholdP})
 		}
 	}
 	byRule := map[string][]int{}
@@ -172,6 +180,7 @@ func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) 
 	d.extra = make([]outcomeExtra, len(outcomes))
 	for i, o := range outcomes {
 		d.extra[i] = extras[key(o.Cluster, o.Agent, o.Stimulus)]
+		d.extra[i].MissingTasks = missingTasks[key(o.Cluster, o.Agent, o.Stimulus)]
 		d.clusterOf[o.Cluster] = append(d.clusterOf[o.Cluster], i)
 		if o.system() {
 			system = append(system, i)
@@ -451,22 +460,17 @@ func (d *checkData) clusterSize() checkResult {
 // workspaceDependence counts the workspaces carrying evidence and measures the
 // correlation the model leaves out: it gives every workspace-period cell its
 // own independent term, so cells of one workspace in different periods are
-// assumed unrelated. The residual correlation is the one-way ICC(1) of cell
-// means of log cost, centred by period, grouped by workspace.
+// assumed unrelated. From the fitted variance terms, the correlation between
+// two clusters of one workspace in different periods is
+//
+//	ρ = ICC(cell terms by workspace) · cellSD² / (σ² + clusterSD² + cellSD²),
+//
+// the one-way ICC(1) of the posterior-mean cell terms grouped by workspace,
+// scaled by the cell term's share of a system outcome's log-cost variance.
 func (d *checkData) workspaceDependence() checkResult {
 	perWorkspace := map[string]int{}
-	cellSum, cellN := map[string]float64{}, map[string]int{}
-	periodSum, periodN := map[int]float64{}, map[int]int{}
 	for _, i := range d.scopes[0].rows {
-		o := d.outcomes[i]
-		perWorkspace[o.Workspace]++
-		if o.Status == statusComplete {
-			k := fmt.Sprintf("%s\x00%d", o.Workspace, o.Period)
-			cellSum[k] += math.Log(o.USD)
-			cellN[k]++
-			periodSum[o.Period] += math.Log(o.USD)
-			periodN[o.Period]++
-		}
+		perWorkspace[d.outcomes[i].Workspace]++
 	}
 	total := len(d.scopes[0].rows)
 	ev := map[string]float64{"workspaces": float64(len(perWorkspace))}
@@ -488,40 +492,47 @@ func (d *checkData) workspaceDependence() checkResult {
 	default:
 		parts = append(parts, part{s: verdictPassed})
 	}
-	groups := map[string][]float64{}
-	for k, s := range cellSum {
-		ws, periodText, _ := strings.Cut(k, "\x00")
-		var period int
-		fmt.Sscan(periodText, &period)
-		groups[ws] = append(groups[ws], s/float64(cellN[k])-periodSum[period]/float64(periodN[period]))
+	parts = append(parts, d.residualCorrelation(ev))
+	return result("workspace dependence", "system", []string{allDecisions}, ev, parts)
+}
+
+func (d *checkData) residualCorrelation(ev map[string]float64) part {
+	if d.s.Fit == nil || d.s.Fit.Variance.Draws == 0 {
+		return part{verdictNotShown, "residual correlation needs the model fit"}
+	}
+	v := d.s.Fit.Variance
+	groups, periods := map[string][]float64{}, map[int]bool{}
+	for i, w := range v.Cell {
+		ws, period := v.stratumBlock(i)
+		groups[ws] = append(groups[ws], w)
+		periods[period] = true
 	}
 	var grouped [][]float64
 	multi := 0
 	for _, ws := range sortedKeys(groups) {
-		slices.Sort(groups[ws])
 		grouped = append(grouped, groups[ws])
 		if len(groups[ws]) > 1 {
 			multi++
 		}
 	}
-	icc := anovaICC(grouped, 0.90)
-	switch {
-	case len(periodN) < 2 || multi < 2:
-		parts = append(parts, part{verdictNotShown, "residual correlation needs two workspaces with cells in two periods"})
-	case math.IsNaN(icc.ICC):
-		parts = append(parts, part{verdictNotShown, "residual correlation undefined"})
-	default:
-		ev["residual correlation"], ev["residual correlation lower"], ev["residual correlation upper"] = icc.ICC, icc.Lower, icc.Upper
-		switch {
-		case icc.Lower > d.s.ResidualICC:
-			parts = append(parts, part{verdictFailed, fmt.Sprintf("residual correlation %.3f (90%% lower bound %.3f) above %.2f", icc.ICC, icc.Lower, d.s.ResidualICC)})
-		case icc.ICC <= d.s.ResidualICC:
-			parts = append(parts, part{s: verdictPassed})
-		default:
-			parts = append(parts, part{verdictNotShown, fmt.Sprintf("residual correlation %.3f not shown below %.2f", icc.ICC, d.s.ResidualICC)})
-		}
+	if len(periods) < 2 || multi < 2 {
+		return part{verdictNotShown, "residual correlation needs two workspaces with cells in two periods"}
 	}
-	return result("workspace dependence", "system", []string{allDecisions}, ev, parts)
+	icc := anovaICC(grouped, 0.90)
+	if math.IsNaN(icc.ICC) {
+		return part{verdictNotShown, "residual correlation undefined"}
+	}
+	share := v.CellSD * v.CellSD / (v.SigmaOverall*v.SigmaOverall + v.UnitSD*v.UnitSD + v.CellSD*v.CellSD)
+	rho, lower, upper := share*max(icc.ICC, 0), share*max(icc.Lower, 0), share*max(icc.Upper, 0)
+	ev["cell term correlation"], ev["cell term variance share"] = icc.ICC, share
+	ev["residual correlation"], ev["residual correlation lower"], ev["residual correlation upper"] = rho, lower, upper
+	switch {
+	case lower > d.s.ResidualICC:
+		return part{verdictFailed, fmt.Sprintf("residual correlation %.3f (90%% lower bound %.3f) above %.2f", rho, lower, d.s.ResidualICC)}
+	case upper <= d.s.ResidualICC:
+		return part{s: verdictPassed}
+	}
+	return part{verdictNotShown, fmt.Sprintf("residual correlation %.3f not shown below %.2f", rho, d.s.ResidualICC)}
 }
 
 // ---- placebo ----
@@ -813,13 +824,68 @@ func (d *checkData) acceptance(sc checkScope) checkResult {
 	}
 	ev["P(no harm beyond margin | sceptical)"] = 1 - shareBelow(sceptical, -d.s.AcceptMargin)
 	ev["P(harm beyond margin | neutral)"] = shareBelow(neutral, -d.s.AcceptMargin)
-	switch scepticalGuard(sceptical, neutral, d.s.AcceptMargin, d.s.GuardProb) {
-	case verdictPassed:
-		return result("acceptance", sc.name, sc.keep, ev, []part{{s: verdictPassed}})
-	case verdictFailed:
+	missing := d.missingTaskShare(sc)
+	ev["missing task share withheld"], ev["missing task share delivered"] = missing[0], missing[1]
+	plain := scepticalGuard(sceptical, neutral, d.s.AcceptMargin, d.s.GuardProb)
+	guard, worst := acceptanceSensitivity(sceptical, neutral, missing, d.s.AcceptMargin, d.s.GuardProb)
+	ev["worst missing-task shift"] = worst
+	switch {
+	case guard == verdictFailed:
 		return result("acceptance", sc.name, sc.keep, ev, []part{{verdictFailed, "shown harmful: delivery lowers acceptance by more than the margin"}})
+	case guard == verdictPassed:
+		return result("acceptance", sc.name, sc.keep, ev, []part{{s: verdictPassed}})
+	case plain == verdictPassed:
+		return result("acceptance", sc.name, sc.keep, ev, []part{{verdictNotShown, fmt.Sprintf(
+			"a shift of the missing tasks' acceptance within the %.0f-point margin shows harm", 100*d.s.AcceptMargin)}})
 	}
 	return result("acceptance", sc.name, sc.keep, ev, []part{{verdictNotShown, "acceptance not yet shown"}})
+}
+
+// missingTaskShare is, per arm (withheld, delivered), the share of the scope's
+// cohort tasks whose acceptance is missing.
+func (d *checkData) missingTaskShare(sc checkScope) [2]float64 {
+	var missing, all [2]float64
+	for _, i := range sc.rows {
+		arm := boolInt01(d.outcomes[i].treated())
+		missing[arm] += float64(d.extra[i].MissingTasks)
+		all[arm] += float64(d.extra[i].MissingTasks + d.outcomes[i].Tasks)
+	}
+	var share [2]float64
+	for arm := range 2 {
+		if all[arm] > 0 {
+			share[arm] = missing[arm] / all[arm]
+		}
+	}
+	return share
+}
+
+// acceptanceSensitivity is the delta adjustment of "Missing Data" for
+// acceptance. The acceptance contrast (delivered − withheld rate) is fitted on
+// tasks with a known outcome, which assumes a missing task is accepted at its
+// arm's rate. Shifting the missing tasks' acceptance probability by δ in an arm
+// moves that arm's rate by δ times its missing share. Each arm's δ ranges over
+// [−margin, margin]; the guard is monotone in the contrast, so the worst case
+// is the corner that lowers delivered and raises withheld. Harm shown without
+// a shift fails; a pass stands only if that corner does not show harm, and is
+// otherwise not shown. It returns the guard and the contrast shift at the
+// corner.
+func acceptanceSensitivity(sceptical, neutral []float64, missing [2]float64, margin, prob float64) (standing, float64) {
+	worst := -margin*missing[1] - margin*missing[0]
+	plain := scepticalGuard(sceptical, neutral, margin, prob)
+	if plain != verdictPassed {
+		return plain, worst
+	}
+	shift := func(draws []float64) []float64 {
+		out := make([]float64, len(draws))
+		for j, v := range draws {
+			out[j] = v + worst
+		}
+		return out
+	}
+	if scepticalGuard(shift(sceptical), shift(neutral), margin, prob) == verdictFailed {
+		return verdictNotShown, worst
+	}
+	return verdictPassed, worst
 }
 
 // ---- power ----
@@ -999,9 +1065,9 @@ func printCheckTable(w io.Writer, rep checkReport) error {
 
 // ---- command line ----
 
-// estimateCLI is `subconscious estimate --checks [--replicates N] [--seed S]`:
+// checksCLI is `subconscious estimate --checks [--replicates N] [--seed S]`:
 // the checks over the settled outcomes in the ledger, as a table and JSON.
-func (a app) estimateCLI(args []string, out io.Writer) error {
+func (a app) checksCLI(args []string, out io.Writer) error {
 	const use = "usage: subconscious estimate --checks [--replicates N] [--seed S]"
 	if len(args) == 0 || args[0] != "--checks" || len(args)%2 != 1 {
 		return errors.New(use)
