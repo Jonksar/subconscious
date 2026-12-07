@@ -1,0 +1,1092 @@
+package subconscious
+
+// The checks of docs/design/goal.md "Trusting the Estimate", with the guards of
+// "Outcome" and "Missing Data". This file is the adapter: it knows rules,
+// clusters, holdouts and the ledger, and maps them onto the domain-neutral
+// modules guard.go, audit.go, sensitivity.go, power.go and calibrate.go.
+//
+// Every check reports pass, fail or not shown, the evidence numbers and the
+// quantities it blocks. A check passes only on evidence: too little data is
+// "not shown", never "pass". trusted() labels a quantity trusted only when
+// every check that blocks it passed. Thresholds are the plan's starting values
+// (docs/plans/goal-delivery.md "Starting values"); the few the plan leaves open
+// are named in checkSettings.
+//
+// Scopes. A rule scope is that rule's outcomes, arms delivered (treated) and
+// withheld. The system scope is every cluster's system outcome, arms
+// non-holdout (treated) and holdout. Quantities: G/<rule>, U/<rule> for a rule;
+// N/gross and N for the system. A check of "all learning decisions" blocks "*".
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"gonum.org/v1/gonum/stat"
+)
+
+type checkStatus string
+
+const (
+	checkPass     checkStatus = "pass"
+	checkFail     checkStatus = "fail"
+	checkNotShown checkStatus = "not shown"
+)
+
+const allDecisions = "*"
+
+type checkResult struct {
+	Name     string             `json:"name"`
+	Scope    string             `json:"scope"` // "system" or agent/stimulus
+	Status   checkStatus        `json:"status"`
+	Reason   string             `json:"reason,omitempty"`
+	Evidence map[string]float64 `json:"evidence"`
+	Blocks   []string           `json:"blocks"`
+	// Seed, InputsHash and Settings let a slow check be rerun (C3).
+	Seed       uint64         `json:"seed,omitempty"`
+	InputsHash string         `json:"inputs_hash,omitempty"`
+	Settings   map[string]any `json:"settings,omitempty"`
+}
+
+type checkSettings struct {
+	Seed              uint64
+	GuardProb         float64 // guard probability, 0.95
+	AcceptMargin      float64 // 5 percentage points
+	LaterMargin       float64 // 10% fewer later tasks
+	CohortMargin      float64 // share of mean cluster cost, 0.10
+	SensitivityMargin float64 // share of mean cluster cost, 0.10
+	MinPerArm         int     // minimum cohorts per arm, 30
+	MinClusters       int     // clusters before cluster size is judged, 30
+	CensoredCap       float64 // 0.20
+	MissingCap        float64 // 0.10
+	UnmeasuredCap     float64 // 0.15 of main-agent spend
+	TopClusterCap     float64 // no cluster above 0.05 of total cost
+	EffectiveShare    float64 // effective sample at least 0.5 of the clusters
+	MinWorkspaces     int     // 5
+	MaxWorkspaceShare float64 // 0.5
+	ResidualICC       float64 // 0.05
+	WrongCallTarget   float64 // 0.05
+	Interval          float64 // 0.90
+	Keep, Retire      float64 // stage 2 thresholds, 0.90 and 0.95
+	BalanceSplits     int     // 200
+	// Not in the plan, chosen here: the level of the balance and audit tests
+	// (0.001: dozens of rules are tested at once), permutations per test,
+	// replay size and posterior draws per bootstrap fit, and the power of the
+	// power check (0.80 at a two-sided 5% level).
+	AuditAlpha, BalanceAlpha  float64
+	Permutations              int
+	Replicates, MinReplicates int
+	Draws                     int
+	PowerAlpha, Power         float64
+	// Fit supplies the acceptance draws (A/<rule>/<prior>); nil leaves the
+	// acceptance guard not shown.
+	Fit *modelFit
+	// UnmeasuredShare is the share of main-agent spend outside every measured
+	// window (settle --reconcile); nil leaves that part not shown.
+	UnmeasuredShare *float64
+}
+
+func defaultCheckSettings() checkSettings {
+	return checkSettings{Seed: 1, GuardProb: 0.95, AcceptMargin: 0.05, LaterMargin: 0.10, CohortMargin: 0.10,
+		SensitivityMargin: 0.10, MinPerArm: 30, MinClusters: 30, CensoredCap: 0.20, MissingCap: 0.10,
+		UnmeasuredCap: 0.15, TopClusterCap: 0.05, EffectiveShare: 0.5, MinWorkspaces: 5, MaxWorkspaceShare: 0.5,
+		ResidualICC: 0.05, WrongCallTarget: 0.05, Interval: 0.90, Keep: 0.90, Retire: 0.95, BalanceSplits: 200,
+		AuditAlpha: 0.001, BalanceAlpha: 0.001, Permutations: 4999, Replicates: 200, MinReplicates: 100,
+		Draws: 400, PowerAlpha: 0.05, Power: 0.80}
+}
+
+// outcomeExtra holds the outcome_settled fields the model does not use.
+type outcomeExtra struct {
+	PreUSD    *float64 `json:"pre_usd"`
+	Later     *float64 `json:"later_tasks"`
+	CohortUSD *float64 `json:"cohort_usd"`
+}
+
+type assignRecord struct {
+	period  int
+	treated bool     // non-holdout, or delivered
+	p       *float64 // recorded probability of the untreated arm (holdout_p, withhold_p)
+}
+
+type checkData struct {
+	outcomes  []clusterOutcome
+	extra     []outcomeExtra
+	clusters  []assignRecord // cluster_started
+	eligible  []assignRecord // rule_eligible
+	s         checkSettings
+	hash      string
+	scopes    []checkScope
+	clusterOf map[string][]int // outcome rows per cluster
+}
+
+type checkScope struct {
+	name       string
+	rows       []int
+	system     bool
+	quantities []string // blocked by guards
+	keep       []string // blocked by acceptance and power (keep and retire calls)
+}
+
+func (o clusterOutcome) treated() bool {
+	if o.system() {
+		return !o.Holdout
+	}
+	return o.Arm == armDelivered
+}
+
+func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) *checkData {
+	d := &checkData{outcomes: outcomes, s: s, hash: hashOutcomes(outcomes), clusterOf: map[string][]int{}}
+	key := func(cluster, agent, stimulus string) string { return cluster + "\x00" + agent + "\x00" + stimulus }
+	extras := map[string]outcomeExtra{}
+	for _, r := range rows {
+		var raw struct {
+			outcomeExtra
+			HoldoutP  *float64 `json:"holdout_p"`
+			WithholdP *float64 `json:"withhold_p"`
+		}
+		switch r.Event {
+		case "outcome_settled":
+			if r.Kind == "system_cost" || r.Kind == "rule_cost" {
+				_ = json.Unmarshal(r.raw, &raw)
+				extras[key(r.Cluster, r.Agent, r.Stimulus)] = raw.outcomeExtra
+			}
+		case "cluster_started":
+			_ = json.Unmarshal(r.raw, &raw)
+			holdout := r.extra.Holdout != nil && *r.extra.Holdout
+			d.clusters = append(d.clusters, assignRecord{period: r.extra.Period, treated: !holdout, p: raw.HoldoutP})
+		case "rule_eligible":
+			_ = json.Unmarshal(r.raw, &raw)
+			d.eligible = append(d.eligible, assignRecord{period: r.extra.Period, treated: !r.withheld(), p: raw.WithholdP})
+		}
+	}
+	byRule := map[string][]int{}
+	var system []int
+	d.extra = make([]outcomeExtra, len(outcomes))
+	for i, o := range outcomes {
+		d.extra[i] = extras[key(o.Cluster, o.Agent, o.Stimulus)]
+		d.clusterOf[o.Cluster] = append(d.clusterOf[o.Cluster], i)
+		if o.system() {
+			system = append(system, i)
+		} else {
+			byRule[o.rule()] = append(byRule[o.rule()], i)
+		}
+	}
+	d.scopes = append(d.scopes, checkScope{name: "system", rows: system, system: true,
+		quantities: []string{"N/gross", "N"}, keep: []string{"N"}})
+	for _, name := range sortedKeys(byRule) {
+		d.scopes = append(d.scopes, checkScope{name: name, rows: byRule[name],
+			quantities: []string{"G/" + name, "U/" + name}, keep: []string{"U/" + name}})
+	}
+	return d
+}
+
+// runChecks runs every check over settled outcomes and the ledger rows that
+// recorded their assignment.
+func runChecks(outcomes []clusterOutcome, rows []settleRow, s checkSettings) []checkResult {
+	d := newCheckData(outcomes, rows, s)
+	out := []checkResult{d.assignmentAudit(), d.clusterSize(), d.workspaceDependence(), d.balance(), d.calibration()}
+	for _, sc := range d.scopes {
+		if !sc.system {
+			out = append(out, d.placebo(sc))
+		}
+		out = append(out, d.shares(sc), d.armBalance(sc), d.laterWork(sc), d.cohortAgreement(sc),
+			d.sensitivity(sc), d.acceptance(sc), d.power(sc))
+	}
+	return out
+}
+
+// trusted reports whether every check that blocks quantity passed, and the
+// checks that block it otherwise. A quantity no check covers is not trusted.
+func trusted(results []checkResult, quantity string) (bool, []string) {
+	var blocked []string
+	covered := false
+	for _, r := range results {
+		if !slices.Contains(r.Blocks, quantity) && !slices.Contains(r.Blocks, allDecisions) {
+			continue
+		}
+		covered = true
+		if r.Status != checkPass {
+			blocked = append(blocked, fmt.Sprintf("%s (%s): %s", r.Name, r.Scope, r.Status))
+		}
+	}
+	if !covered {
+		return false, []string{"no check covers " + quantity}
+	}
+	return len(blocked) == 0, blocked
+}
+
+// ---- assembly helpers ----
+
+type part struct {
+	s   standing
+	why string
+}
+
+func result(name, scope string, blocks []string, ev map[string]float64, parts []part) checkResult {
+	r := checkResult{Name: name, Scope: scope, Status: checkNotShown, Evidence: ev, Blocks: blocks}
+	var failed, unshown []string
+	for _, p := range parts {
+		switch p.s {
+		case verdictFailed:
+			failed = append(failed, p.why)
+		case verdictNotShown:
+			unshown = append(unshown, p.why)
+		}
+	}
+	switch {
+	case len(parts) == 0:
+		r.Reason = "nothing to check"
+	case len(failed) > 0:
+		r.Status, r.Reason = checkFail, strings.Join(failed, "; ")
+	case len(unshown) > 0:
+		r.Reason = strings.Join(unshown, "; ")
+	default:
+		r.Status = checkPass
+	}
+	if r.Evidence == nil {
+		r.Evidence = map[string]float64{}
+	}
+	return r
+}
+
+func (d *checkData) seed(name, scope string) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(name + "\x00" + scope))
+	return d.s.Seed ^ h.Sum64()
+}
+
+// arms splits a scope's rows into untreated (0) and treated (1).
+func (d *checkData) arms(rows []int, keep func(int) bool) [2][]int {
+	var a [2][]int
+	for _, i := range rows {
+		if keep == nil || keep(i) {
+			a[boolInt01(d.outcomes[i].treated())] = append(a[boolInt01(d.outcomes[i].treated())], i)
+		}
+	}
+	return a
+}
+
+func (d *checkData) observed(i int) bool { return d.outcomes[i].Status != statusMissing }
+
+// permutation tests value between the arms of rows, whole clusters moving.
+func (d *checkData) permutation(name, scope string, rows []int, value func(int) float64) (float64, float64) {
+	vals := make([]float64, len(rows))
+	arm := make([]int, len(rows))
+	unit := make([]string, len(rows))
+	for k, i := range rows {
+		vals[k], arm[k], unit[k] = value(i), boolInt01(d.outcomes[i].treated()), d.outcomes[i].Cluster
+	}
+	return permutationBalance(vals, arm, unit, d.s.Permutations, d.seed(name, scope))
+}
+
+func (d *checkData) balancePart(label string, diff, p float64) part {
+	if math.IsNaN(p) {
+		return part{verdictNotShown, label + ": an arm is empty"}
+	}
+	if p < d.s.BalanceAlpha {
+		return part{verdictFailed, fmt.Sprintf("%s differs between arms (difference %.4g, p %.4g)", label, diff, p)}
+	}
+	return part{s: verdictPassed}
+}
+
+func (d *checkData) meanCost(rows []int) float64 {
+	s, n := 0.0, 0
+	for _, i := range rows {
+		if d.outcomes[i].Status == statusComplete {
+			s += d.outcomes[i].USD
+			n++
+		}
+	}
+	if n == 0 {
+		return math.NaN()
+	}
+	return s / float64(n)
+}
+
+func enough(a [2][]int, n int) bool { return len(a[0]) >= n && len(a[1]) >= n }
+
+func (d *checkData) tooFew(a [2][]int) part {
+	return part{verdictNotShown, fmt.Sprintf("%d and %d outcomes per arm, need %d", len(a[0]), len(a[1]), d.s.MinPerArm)}
+}
+
+// bootWeights is draws × n normalised Dirichlet(1, ..., 1) weights.
+func bootWeights(rng *rand.Rand, draws, n int) [][]float64 {
+	w := make([][]float64, draws)
+	for j := range w {
+		w[j] = make([]float64, n)
+		total := 0.0
+		for i := range w[j] {
+			w[j][i] = rng.ExpFloat64()
+			total += w[j][i]
+		}
+		for i := range w[j] {
+			w[j][i] /= total
+		}
+	}
+	return w
+}
+
+func weighted(w []float64, v []float64) float64 {
+	s := 0.0
+	for i, x := range v {
+		s += w[i] * x
+	}
+	return s
+}
+
+// ---- assignment audit ----
+
+func (d *checkData) assignmentAudit() checkResult {
+	ev := map[string]float64{}
+	var parts []part
+	audit := func(label string, recs []assignRecord) {
+		periods := map[int][]assignRecord{}
+		for _, r := range recs {
+			periods[r.period] = append(periods[r.period], r)
+		}
+		keys := make([]int, 0, len(periods))
+		for p := range periods {
+			keys = append(keys, p)
+		}
+		slices.Sort(keys)
+		for _, period := range keys {
+			rs := periods[period]
+			tag := fmt.Sprintf("period %d %s", period, label)
+			untreated, expected, same := 0.0, 0.0, true
+			for _, r := range rs {
+				if r.p == nil {
+					parts = append(parts, part{verdictNotShown, tag + ": probability not recorded"})
+					return
+				}
+				expected += *r.p
+				untreated += boolF64(!r.treated)
+				same = same && *r.p == *rs[0].p
+			}
+			n := float64(len(rs))
+			ev[tag+" share"], ev[tag+" expected share"] = untreated/n, expected/n
+			if expected < 5 || n-expected < 5 {
+				parts = append(parts, part{verdictNotShown, fmt.Sprintf("%s: expected counts %.1f and %.1f, need 5", tag, expected, n-expected)})
+				continue
+			}
+			var p float64
+			if same {
+				p = binomialTwoSided(int(untreated), len(rs), *rs[0].p)
+			} else {
+				_, p = chiSquareGoodness([]float64{untreated, n - untreated}, []float64{expected, n - expected})
+			}
+			ev[tag+" p"] = p
+			if p < d.s.AuditAlpha {
+				parts = append(parts, part{verdictFailed, fmt.Sprintf("%s: %.0f of %.0f against %.1f expected (p %.3g)", tag, untreated, n, expected, p)})
+			} else {
+				parts = append(parts, part{s: verdictPassed})
+			}
+		}
+	}
+	audit("holdout", d.clusters)
+	audit("withheld", d.eligible)
+	return result("assignment audit", "system", []string{allDecisions}, ev, parts)
+}
+
+func boolF64(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ---- cluster size ----
+
+func (d *checkData) clusterSize() checkResult {
+	var costs, weights []float64
+	for _, i := range d.scopes[0].rows {
+		if d.observed(i) {
+			costs = append(costs, d.outcomes[i].USD)
+		}
+	}
+	for _, rows := range d.clusterOf {
+		weights = append(weights, float64(len(rows)))
+	}
+	ev := map[string]float64{"clusters": float64(len(d.clusterOf))}
+	var parts []part
+	if len(costs) < d.s.MinClusters {
+		parts = append(parts, part{verdictNotShown, fmt.Sprintf("%d clusters with a cost, need %d", len(costs), d.s.MinClusters)})
+	} else {
+		top, ess := topShare(costs, 1), kishESS(weights)
+		ev["top cluster share"], ev["effective clusters"] = top, ess
+		if top > d.s.TopClusterCap {
+			parts = append(parts, part{verdictFailed, fmt.Sprintf("one cluster holds %.1f%% of cost, cap %.0f%%", 100*top, 100*d.s.TopClusterCap)})
+		} else {
+			parts = append(parts, part{s: verdictPassed})
+		}
+		if ess < d.s.EffectiveShare*float64(len(weights)) {
+			parts = append(parts, part{verdictFailed, fmt.Sprintf("effective sample %.1f of %d clusters", ess, len(weights))})
+		} else {
+			parts = append(parts, part{s: verdictPassed})
+		}
+	}
+	if d.s.UnmeasuredShare == nil {
+		parts = append(parts, part{verdictNotShown, "unmeasured spend share not reconciled"})
+	} else {
+		u := *d.s.UnmeasuredShare
+		ev["unmeasured spend share"] = u
+		if u > d.s.UnmeasuredCap {
+			parts = append(parts, part{verdictFailed, fmt.Sprintf("%.1f%% of spend unmeasured, cap %.0f%%", 100*u, 100*d.s.UnmeasuredCap)})
+		} else {
+			parts = append(parts, part{s: verdictPassed})
+		}
+	}
+	return result("cluster size", "system", []string{allDecisions}, ev, parts)
+}
+
+// ---- workspace dependence ----
+
+// workspaceDependence counts the workspaces carrying evidence and measures the
+// correlation the model leaves out: it gives every workspace-period cell its
+// own independent term, so cells of one workspace in different periods are
+// assumed unrelated. The residual correlation is the one-way ICC(1) of cell
+// means of log cost, centred by period, grouped by workspace.
+func (d *checkData) workspaceDependence() checkResult {
+	perWorkspace := map[string]int{}
+	cellSum, cellN := map[string]float64{}, map[string]int{}
+	periodSum, periodN := map[int]float64{}, map[int]int{}
+	for _, i := range d.scopes[0].rows {
+		o := d.outcomes[i]
+		perWorkspace[o.Workspace]++
+		if o.Status == statusComplete {
+			k := fmt.Sprintf("%s\x00%d", o.Workspace, o.Period)
+			cellSum[k] += math.Log(o.USD)
+			cellN[k]++
+			periodSum[o.Period] += math.Log(o.USD)
+			periodN[o.Period]++
+		}
+	}
+	total := len(d.scopes[0].rows)
+	ev := map[string]float64{"workspaces": float64(len(perWorkspace))}
+	var parts []part
+	if total == 0 {
+		return result("workspace dependence", "system", []string{allDecisions}, ev, nil)
+	}
+	largest := 0
+	for _, n := range perWorkspace {
+		largest = max(largest, n)
+	}
+	share := float64(largest) / float64(total)
+	ev["largest workspace share"] = share
+	switch {
+	case len(perWorkspace) < d.s.MinWorkspaces:
+		parts = append(parts, part{verdictFailed, fmt.Sprintf("%d workspace(s) carry the evidence, need %d; only the exploration budget runs", len(perWorkspace), d.s.MinWorkspaces)})
+	case share > d.s.MaxWorkspaceShare:
+		parts = append(parts, part{verdictFailed, fmt.Sprintf("one workspace holds %.0f%% of clusters, cap %.0f%%", 100*share, 100*d.s.MaxWorkspaceShare)})
+	default:
+		parts = append(parts, part{s: verdictPassed})
+	}
+	groups := map[string][]float64{}
+	for k, s := range cellSum {
+		ws, periodText, _ := strings.Cut(k, "\x00")
+		var period int
+		fmt.Sscan(periodText, &period)
+		groups[ws] = append(groups[ws], s/float64(cellN[k])-periodSum[period]/float64(periodN[period]))
+	}
+	var grouped [][]float64
+	multi := 0
+	for _, ws := range sortedKeys(groups) {
+		slices.Sort(groups[ws])
+		grouped = append(grouped, groups[ws])
+		if len(groups[ws]) > 1 {
+			multi++
+		}
+	}
+	icc := anovaICC(grouped, 0.90)
+	switch {
+	case len(periodN) < 2 || multi < 2:
+		parts = append(parts, part{verdictNotShown, "residual correlation needs two workspaces with cells in two periods"})
+	case math.IsNaN(icc.ICC):
+		parts = append(parts, part{verdictNotShown, "residual correlation undefined"})
+	default:
+		ev["residual correlation"], ev["residual correlation lower"], ev["residual correlation upper"] = icc.ICC, icc.Lower, icc.Upper
+		switch {
+		case icc.Lower > d.s.ResidualICC:
+			parts = append(parts, part{verdictFailed, fmt.Sprintf("residual correlation %.3f (90%% lower bound %.3f) above %.2f", icc.ICC, icc.Lower, d.s.ResidualICC)})
+		case icc.ICC <= d.s.ResidualICC:
+			parts = append(parts, part{s: verdictPassed})
+		default:
+			parts = append(parts, part{verdictNotShown, fmt.Sprintf("residual correlation %.3f not shown below %.2f", icc.ICC, d.s.ResidualICC)})
+		}
+	}
+	return result("workspace dependence", "system", []string{allDecisions}, ev, parts)
+}
+
+// ---- placebo ----
+
+func (d *checkData) placebo(sc checkScope) checkResult {
+	a := d.arms(sc.rows, func(i int) bool { return d.extra[i].PreUSD != nil })
+	ev := map[string]float64{"withheld": float64(len(a[0])), "delivered": float64(len(a[1]))}
+	if !enough(a, d.s.MinPerArm) {
+		return result("placebo", sc.name, sc.quantities, ev, []part{d.tooFew(a)})
+	}
+	diff, p := d.permutation("placebo", sc.name, append(slices.Clone(a[0]), a[1]...), func(i int) float64 { return *d.extra[i].PreUSD })
+	ev["pre-eligibility spend difference"], ev["p"] = diff, p
+	return result("placebo", sc.name, sc.quantities, ev, []part{d.balancePart("spend before eligibility", diff, p)})
+}
+
+// ---- censored and missing shares ----
+
+func (d *checkData) shares(sc checkScope) checkResult {
+	n := len(sc.rows)
+	ev := map[string]float64{"outcomes": float64(n)}
+	if n < d.s.MinPerArm {
+		return result("censored and missing shares", sc.name, sc.quantities, ev,
+			[]part{{verdictNotShown, fmt.Sprintf("%d outcomes, need %d", n, d.s.MinPerArm)}})
+	}
+	var censored, missing, acceptMissing float64
+	for _, i := range sc.rows {
+		o := d.outcomes[i]
+		censored += boolF64(o.Status == statusCensored)
+		missing += boolF64(o.Status == statusMissing)
+		acceptMissing += boolF64(o.Tasks == 0)
+	}
+	cs, ms, as := censored/float64(n), missing/float64(n), acceptMissing/float64(n)
+	ev["censored share"], ev["missing share"], ev["acceptance missing share"] = cs, ms, as
+	cap := func(label string, share, limit float64) part {
+		if share > limit {
+			return part{verdictFailed, fmt.Sprintf("%s %.1f%% above %.0f%%", label, 100*share, 100*limit)}
+		}
+		return part{s: verdictPassed}
+	}
+	return result("censored and missing shares", sc.name, sc.quantities, ev, []part{
+		cap("censored share", cs, d.s.CensoredCap), cap("missing share", ms, d.s.MissingCap),
+		cap("acceptance missing share", as, d.s.MissingCap)})
+}
+
+// ---- arm balance of truncation and missingness ----
+
+func (d *checkData) armBalance(sc checkScope) checkResult {
+	a := d.arms(sc.rows, nil)
+	ev := map[string]float64{}
+	if !enough(a, d.s.MinPerArm) {
+		return result("arm balance", sc.name, sc.quantities, ev, []part{d.tooFew(a)})
+	}
+	all := append(slices.Clone(a[0]), a[1]...)
+	var parts []part
+	test := func(label string, rows []int, value func(int) float64) {
+		diff, p := d.permutation("arm balance "+label, sc.name, rows, value)
+		ev[label+" difference"], ev[label+" p"] = diff, p
+		parts = append(parts, d.balancePart(label, diff, p))
+	}
+	test("truncation rate", all, func(i int) float64 { return boolF64(d.outcomes[i].Status == statusCensored) })
+	test("missing share", all, func(i int) float64 { return boolF64(d.outcomes[i].Status == statusMissing) })
+	test("acceptance missing share", all, func(i int) float64 { return boolF64(d.outcomes[i].Tasks == 0) })
+	// Among truncated and among missing outcomes, compared only when each arm
+	// has at least five: with fewer there is nothing to compare.
+	sub := func(label string, keep func(int) bool, value func(int) float64) {
+		s := d.arms(sc.rows, keep)
+		if enough(s, 5) {
+			test(label, append(slices.Clone(s[0]), s[1]...), value)
+		}
+	}
+	sub("cost at truncation", func(i int) bool { return d.outcomes[i].Status == statusCensored },
+		func(i int) float64 { return d.outcomes[i].USD })
+	for k := range len(d.outcomes[sc.rows[0]].Features) {
+		sub(fmt.Sprintf("feature %d among missing", k), func(i int) bool { return d.outcomes[i].Status == statusMissing },
+			func(i int) float64 { return d.outcomes[i].Features[k] })
+	}
+	return result("arm balance", sc.name, sc.quantities, ev, parts)
+}
+
+// ---- later work ----
+
+// laterDraws gives posterior draws of the relative change in later tasks,
+// (treated − untreated)/untreated mean, by the Bayesian bootstrap per arm.
+func (d *checkData) laterDraws(sc checkScope) ([]float64, [2][]int) {
+	a := d.arms(sc.rows, func(i int) bool { return d.extra[i].Later != nil && d.observed(i) })
+	if !enough(a, d.s.MinPerArm) {
+		return nil, a
+	}
+	rng := rand.New(rand.NewPCG(d.seed("later work", sc.name), 1))
+	var means [2][]float64
+	base := 0.0
+	for arm := range 2 {
+		v := make([]float64, len(a[arm]))
+		for k, i := range a[arm] {
+			v[k] = *d.extra[i].Later
+		}
+		if arm == 0 {
+			base = stat.Mean(v, nil)
+		}
+		for _, w := range bootWeights(rng, d.s.Draws, len(v)) {
+			means[arm] = append(means[arm], weighted(w, v))
+		}
+	}
+	out := make([]float64, d.s.Draws)
+	for j := range out {
+		out[j] = means[1][j] - means[0][j]
+		if base > 0 {
+			out[j] /= base
+		}
+	}
+	return out, a
+}
+
+func (d *checkData) laterWork(sc checkScope) checkResult {
+	draws, a := d.laterDraws(sc)
+	ev := map[string]float64{}
+	if draws == nil {
+		return result("later work", sc.name, sc.quantities, ev, []part{d.tooFew(a)})
+	}
+	ev["relative change"] = stat.Mean(draws, nil)
+	ev["P(not fewer by margin)"] = 1 - shareBelow(draws, -d.s.LaterMargin)
+	s := nonInferior(draws, d.s.LaterMargin, d.s.GuardProb)
+	why := map[standing]string{verdictFailed: fmt.Sprintf("delivery lowers later tasks by more than %.0f%%", 100*d.s.LaterMargin),
+		verdictNotShown: fmt.Sprintf("not shown that later tasks fall by less than %.0f%%", 100*d.s.LaterMargin)}[s]
+	return result("later work", sc.name, sc.quantities, ev, []part{{s, why}})
+}
+
+func shareBelow(draws []float64, x float64) float64 {
+	n := 0
+	for _, v := range draws {
+		if v < x {
+			n++
+		}
+	}
+	return float64(n) / float64(len(draws))
+}
+
+// ---- cohort agreement ----
+
+func (d *checkData) cohortAgreement(sc checkScope) checkResult {
+	a := d.arms(sc.rows, func(i int) bool {
+		return d.outcomes[i].Status == statusComplete && d.extra[i].CohortUSD != nil
+	})
+	ev := map[string]float64{}
+	if !enough(a, d.s.MinPerArm) {
+		return result("cohort agreement", sc.name, sc.quantities, ev, []part{d.tooFew(a)})
+	}
+	rng := rand.New(rand.NewPCG(d.seed("cohort agreement", sc.name), 1))
+	var whole, cohort [2][]float64
+	for arm := range 2 {
+		w, c := make([]float64, len(a[arm])), make([]float64, len(a[arm]))
+		for k, i := range a[arm] {
+			w[k], c[k] = d.outcomes[i].USD, *d.extra[i].CohortUSD
+		}
+		for _, wt := range bootWeights(rng, d.s.Draws, len(w)) {
+			whole[arm] = append(whole[arm], weighted(wt, w))
+			cohort[arm] = append(cohort[arm], weighted(wt, c))
+		}
+	}
+	diff := make([]float64, d.s.Draws)
+	agree := 0
+	for j := range diff {
+		gw, gc := whole[0][j]-whole[1][j], cohort[0][j]-cohort[1][j]
+		diff[j] = gc - gw
+		if (gw > 0) == (gc > 0) {
+			agree++
+		}
+	}
+	margin := d.s.CohortMargin * d.meanCost(sc.rows)
+	pAgree := float64(agree) / float64(d.s.Draws)
+	ev["P(same sign)"], ev["P(within margin)"], ev["margin usd"] = pAgree, ropeShare(diff, -margin, margin), margin
+	eq := equivalence(diff, -margin, margin, d.s.GuardProb)
+	switch {
+	case eq == verdictPassed || pAgree >= d.s.GuardProb:
+		return result("cohort agreement", sc.name, sc.quantities, ev, []part{{s: verdictPassed}})
+	case eq == verdictFailed && pAgree <= 1-d.s.GuardProb:
+		return result("cohort agreement", sc.name, sc.quantities, ev, []part{{verdictFailed, "the cohort's cost contrast disagrees with the whole cluster's"}})
+	}
+	return result("cohort agreement", sc.name, sc.quantities, ev, []part{{verdictNotShown, "agreement of cohort and cluster contrasts not shown"}})
+}
+
+// ---- sensitivity ----
+
+// sensitivity shifts the missing and censored outcomes' cost by δ·(mean
+// cluster cost) in each arm, separately, and finds the smallest shift that
+// changes the keep or retire call made from the Bayesian-bootstrap posterior
+// of utility. A missing outcome starts at its arm's mean complete cost (the
+// stated assumption), a censored one at its bound. The call stands only if
+// that shift exceeds the sensitivity margin. Each arm mean is linear in its δ,
+// so every evaluation reuses one set of weights.
+func (d *checkData) sensitivity(sc checkScope) checkResult {
+	a := d.arms(sc.rows, nil)
+	ev := map[string]float64{}
+	if !enough(a, d.s.MinPerArm) {
+		return result("sensitivity", sc.name, sc.quantities, ev, []part{d.tooFew(a)})
+	}
+	unit := d.meanCost(sc.rows)
+	cost, known := d.spendPerOutcome(sc)
+	if !known || math.IsNaN(unit) {
+		return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "an operating cost or every cost is unknown"}})
+	}
+	rng := rand.New(rand.NewPCG(d.seed("sensitivity", sc.name), 1))
+	var base, shifted [2][]float64
+	for arm := range 2 {
+		complete := d.meanCost(a[arm])
+		if math.IsNaN(complete) {
+			return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "an arm has no complete outcome"}})
+		}
+		v, s := make([]float64, len(a[arm])), make([]float64, len(a[arm]))
+		for k, i := range a[arm] {
+			switch o := d.outcomes[i]; o.Status {
+			case statusComplete:
+				v[k] = o.USD
+			case statusCensored:
+				v[k], s[k] = o.USD, 1
+			default:
+				v[k], s[k] = complete, 1
+			}
+		}
+		for _, w := range bootWeights(rng, d.s.Draws, len(v)) {
+			base[arm] = append(base[arm], weighted(w, v))
+			shifted[arm] = append(shifted[arm], unit*weighted(w, s))
+		}
+	}
+	scale := 1.0
+	if sc.system {
+		scale = float64(len(a[1])) / float64(len(a[0])+len(a[1])) // per cluster, as N is
+	}
+	utility := make([]float64, d.s.Draws)
+	callAt := func(dA, dB float64) int {
+		for j := range utility {
+			m0 := base[0][j] + dA*shifted[0][j]
+			m1 := base[1][j] + dB*shifted[1][j]
+			utility[j] = scale*(m0-m1) - cost
+		}
+		return int(decide(utility, d.s.Keep, d.s.Retire))
+	}
+	made := callAt(0, 0)
+	ev["call"] = float64(made)
+	if call(made) == callNone {
+		return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "no keep or retire call to test"}})
+	}
+	tp := tippingPoint(callAt, 1, 16, 8)
+	ev["tipping shift"], ev["tipping withheld"], ev["tipping delivered"] = tp.Norm, tp.DeltaA, tp.DeltaB
+	if tp.Found && tp.Norm <= d.s.SensitivityMargin {
+		return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictFailed,
+			fmt.Sprintf("a shift of %.3f mean cluster costs changes the call, margin %.2f", tp.Norm, d.s.SensitivityMargin)}})
+	}
+	return result("sensitivity", sc.name, sc.quantities, ev, []part{{s: verdictPassed}})
+}
+
+// spendPerOutcome is the mean operating cost of a rule's outcomes, or the mean
+// sub-mind spend of the system outcomes with holdouts at zero, as estimate.go
+// counts them. Any unknown cost makes it unknown.
+func (d *checkData) spendPerOutcome(sc checkScope) (float64, bool) {
+	s := 0.0
+	for _, i := range sc.rows {
+		o := d.outcomes[i]
+		c := o.Operating
+		if sc.system {
+			if o.Holdout {
+				continue
+			}
+			c = o.Spend
+		}
+		if !c.known {
+			return 0, false
+		}
+		s += c.usd
+	}
+	return s / float64(len(sc.rows)), true
+}
+
+// ---- acceptance guard ----
+
+func (d *checkData) acceptance(sc checkScope) checkResult {
+	a := d.arms(sc.rows, func(i int) bool { return d.outcomes[i].Tasks > 0 })
+	ev := map[string]float64{"withheld cohorts": float64(len(a[0])), "delivered cohorts": float64(len(a[1]))}
+	if !enough(a, d.s.MinPerArm) {
+		return result("acceptance", sc.name, sc.keep, ev, []part{d.tooFew(a)})
+	}
+	label := sc.name
+	var sceptical, neutral []float64
+	if d.s.Fit != nil {
+		sceptical, neutral = d.s.Fit.Draws["A/"+label+"/sceptical"], d.s.Fit.Draws["A/"+label+"/neutral"]
+	}
+	if len(sceptical) == 0 || len(neutral) == 0 {
+		return result("acceptance", sc.name, sc.keep, ev, []part{{verdictNotShown, "no acceptance fit"}})
+	}
+	ev["P(no harm beyond margin | sceptical)"] = 1 - shareBelow(sceptical, -d.s.AcceptMargin)
+	ev["P(harm beyond margin | neutral)"] = shareBelow(neutral, -d.s.AcceptMargin)
+	switch scepticalGuard(sceptical, neutral, d.s.AcceptMargin, d.s.GuardProb) {
+	case verdictPassed:
+		return result("acceptance", sc.name, sc.keep, ev, []part{{s: verdictPassed}})
+	case verdictFailed:
+		return result("acceptance", sc.name, sc.keep, ev, []part{{verdictFailed, "shown harmful: delivery lowers acceptance by more than the margin"}})
+	}
+	return result("acceptance", sc.name, sc.keep, ev, []part{{verdictNotShown, "acceptance not yet shown"}})
+}
+
+// ---- power ----
+
+// power compares the minimum detectable change in mean cost with the
+// sensitivity margin (a share of mean cluster cost), and the smallest
+// later-work margin the guard can pass with its margin. The model compares
+// log-normal arms, so the closed form runs on log cost, where a shift of δ
+// changes the arm mean by the ratio exp(δ). The cluster is the randomised unit
+// and carries one outcome per scope, so m = 1; workspace-period cells hold
+// both arms (strata), and their term cancels in the contrast. Below the
+// minimum cohorts per arm it is not shown: no call is made there anyway.
+func (d *checkData) power(sc checkScope) checkResult {
+	a := d.arms(sc.rows, d.observed)
+	ev := map[string]float64{}
+	if !enough(a, d.s.MinPerArm) {
+		return result("power", sc.name, sc.keep, ev, []part{d.tooFew(a)})
+	}
+	var logs []float64
+	for _, i := range append(slices.Clone(a[0]), a[1]...) {
+		logs = append(logs, math.Log(d.outcomes[i].USD))
+	}
+	mdeLog := minimumDetectable(float64(len(a[0])), float64(len(a[1])), 1, 0, stat.StdDev(logs, nil), d.s.PowerAlpha, d.s.Power)
+	relative := math.Expm1(mdeLog)
+	ev["minimum detectable relative change"], ev["decision relative change"] = relative, d.s.SensitivityMargin
+	parts := []part{{powered(relative, d.s.SensitivityMargin), fmt.Sprintf("detectable change %.1f%% of mean cost, need below %.0f%%", 100*relative, 100*d.s.SensitivityMargin)}}
+	if draws, _ := d.laterDraws(sc); draws != nil {
+		margin := smallestExcludable(stat.StdDev(draws, nil), d.s.GuardProb, d.s.Power, false)
+		ev["smallest excludable later-work margin"] = margin
+		parts = append(parts, part{powered(margin, d.s.LaterMargin), fmt.Sprintf("later-work guard can rule out only %.3f, margin %.2f", margin, d.s.LaterMargin)})
+	}
+	return result("power", sc.name, sc.keep, ev, parts)
+}
+
+// ---- balance (A/A) and calibration ----
+
+// treatedPool is the non-holdout system outcomes as rows of one arm.
+func (d *checkData) treatedPool() []obsRow {
+	var pool []obsRow
+	for _, i := range d.scopes[0].rows {
+		o := d.outcomes[i]
+		if o.Holdout {
+			continue
+		}
+		pool = append(pool, obsRow{Unit: o.Cluster, Stratum: o.Workspace, Block: o.Period, Value: o.USD,
+			Censored: o.Status == statusCensored, Missing: o.Status == statusMissing})
+	}
+	return pool
+}
+
+func (d *checkData) rerunSettings(extra map[string]any) map[string]any {
+	m := map[string]any{"fitter": "bayesian bootstrap of cluster means", "draws": d.s.Draws}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+func (d *checkData) balance() checkResult {
+	seed := d.seed("balance", "system")
+	res, err := aaBalance(d.treatedPool(), bootstrapContrast(d.s.Draws), d.s.BalanceSplits, d.s.MinPerArm, d.s.Interval, seed)
+	ev := map[string]float64{"splits": float64(res.Splits), "mean centre": res.MeanCentre, "centre se": res.SECentre,
+		"coverage": res.Coverage, "coverage p": res.CoverageP}
+	r := result("balance", "system", []string{allDecisions}, ev, []part{{res.Verdict, res.Reason}})
+	if err != nil {
+		r.Status, r.Reason = checkNotShown, err.Error()
+	}
+	r.Seed, r.InputsHash = seed, d.hash
+	r.Settings = d.rerunSettings(map[string]any{"splits": d.s.BalanceSplits, "interval": d.s.Interval, "min units": d.s.MinPerArm})
+	return r
+}
+
+// calibration replays the stage-2 call (keep, retire thresholds) on the
+// non-holdout clusters as one arm, split period by period with the recorded
+// withholding probability, resampling whole workspaces, with no effect, a 20%
+// shift and a halved top decile. The per-cluster utility cost is the recorded
+// mean sub-mind spend.
+func (d *checkData) calibration() checkResult {
+	seed := d.seed("calibration", "system")
+	withhold := map[int][2]float64{}
+	for _, r := range d.eligible {
+		if r.p != nil {
+			w := withhold[r.period]
+			withhold[r.period] = [2]float64{w[0] + *r.p, w[1] + 1}
+		}
+	}
+	r := checkResult{Name: "calibration", Scope: "system", Status: checkNotShown, Blocks: []string{allDecisions},
+		Evidence: map[string]float64{}, Seed: seed, InputsHash: d.hash}
+	cost, known := d.spendPerOutcome(d.scopes[0])
+	pool := d.treatedPool()
+	switch {
+	case len(withhold) == 0:
+		r.Reason = "no recorded withholding probability to replay"
+		return r
+	case !known:
+		r.Reason = "a sub-mind spend is unknown"
+		return r
+	case len(pool) < 2*d.s.MinPerArm:
+		r.Reason = fmt.Sprintf("%d clusters, need %d", len(pool), 2*d.s.MinPerArm)
+		return r
+	}
+	if f := float64(len(pool)) / float64(len(d.scopes[0].rows)); f > 0 {
+		cost /= f // per non-holdout cluster
+	}
+	s := ocSettings{Replicates: d.s.Replicates, Seed: seed, Keep: d.s.Keep, Retire: d.s.Retire, MinUnits: d.s.MinPerArm,
+		Cost: cost, Interval: d.s.Interval, Treated: func(block int) float64 {
+			if w, ok := withhold[block]; ok {
+				return 1 - w[0]/w[1]
+			}
+			return 0.7
+		}}
+	r.Settings = d.rerunSettings(map[string]any{"replicates": s.Replicates, "keep": s.Keep, "retire": s.Retire,
+		"min units": s.MinUnits, "cost": cost, "interval": s.Interval, "target": d.s.WrongCallTarget})
+	var parts []part
+	for _, inj := range []injection{{"no effect", 1, 0}, {"shift", 0.8, 0}, {"tail", 0.5, 0.9}} {
+		oc, err := operatingCharacteristics(pool, bootstrapContrast(d.s.Draws), inj, s)
+		if err != nil {
+			r.Reason = err.Error()
+			return r
+		}
+		r.Evidence[inj.Name+" wrong keep"], r.Evidence[inj.Name+" wrong retire"] = oc.WrongKeep, oc.WrongRetire
+		r.Evidence[inj.Name+" coverage"] = oc.Coverage
+		v := ocVerdict(oc, d.s.WrongCallTarget, d.s.Interval, d.s.MinReplicates)
+		parts = append(parts, part{v, fmt.Sprintf("%s: wrong keep %.3f, wrong retire %.3f, coverage %.3f over %d replicates",
+			inj.Name, oc.WrongKeep, oc.WrongRetire, oc.Coverage, oc.Replicates)})
+	}
+	out := result("calibration", "system", r.Blocks, r.Evidence, parts)
+	out.Seed, out.InputsHash, out.Settings = r.Seed, r.InputsHash, r.Settings
+	return out
+}
+
+// ---- printing ----
+
+type checkReport struct {
+	InputsHash string               `json:"inputs_hash"`
+	Seed       uint64               `json:"seed"`
+	Outcomes   int                  `json:"outcomes"`
+	Checks     []checkResult        `json:"checks"`
+	Trusted    map[string]trustLine `json:"quantities"`
+}
+
+type trustLine struct {
+	Trusted   bool     `json:"trusted"`
+	BlockedBy []string `json:"blocked_by,omitempty"`
+}
+
+func newCheckReport(outcomes []clusterOutcome, results []checkResult, s checkSettings) checkReport {
+	rep := checkReport{InputsHash: hashOutcomes(outcomes), Seed: s.Seed, Outcomes: len(outcomes), Checks: results,
+		Trusted: map[string]trustLine{}}
+	names := []string{"N/gross", "N"}
+	seen := map[string]bool{}
+	for _, o := range outcomes {
+		if !o.system() && !seen[o.rule()] {
+			seen[o.rule()] = true
+			names = append(names, "G/"+o.rule(), "U/"+o.rule())
+		}
+	}
+	for _, q := range names {
+		ok, by := trusted(results, q)
+		rep.Trusted[q] = trustLine{ok, by}
+	}
+	return rep
+}
+
+func printCheckTable(w io.Writer, rep checkReport) error {
+	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "CHECK\tSCOPE\tSTATUS\tREASON")
+	for _, r := range rep.Checks {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Name, r.Scope, r.Status, r.Reason)
+	}
+	fmt.Fprintln(tw, "\nQUANTITY\tTRUSTED\t\t")
+	for _, q := range sortedKeys(rep.Trusted) {
+		fmt.Fprintf(tw, "%s\t%v\t\t\n", q, rep.Trusted[q].Trusted)
+	}
+	return tw.Flush()
+}
+
+// ---- command line ----
+
+// estimateCLI is `subconscious estimate --checks [--replicates N] [--seed S]`:
+// the checks over the settled outcomes in the ledger, as a table and JSON.
+func (a app) estimateCLI(args []string, out io.Writer) error {
+	const use = "usage: subconscious estimate --checks [--replicates N] [--seed S]"
+	if len(args) == 0 || args[0] != "--checks" || len(args)%2 != 1 {
+		return errors.New(use)
+	}
+	s := defaultCheckSettings()
+	for i := 1; i < len(args); i += 2 {
+		n, err := strconv.ParseUint(args[i+1], 10, 64)
+		if err != nil {
+			return errors.New(use)
+		}
+		switch args[i] {
+		case "--replicates":
+			s.Replicates = int(n)
+		case "--seed":
+			s.Seed = n
+		default:
+			return errors.New(use)
+		}
+	}
+	rows, err := a.settleLedger()
+	if err != nil {
+		return err
+	}
+	outcomes := settledOutcomes(rows)
+	if report, err := a.reconcileDays(14); err == nil && report.StepTotal.USD > 0 {
+		share := (report.StepTotal.USD - report.Steps[bucketMeasured].USD) / report.StepTotal.USD
+		s.UnmeasuredShare = &share
+	}
+	if enoughToFit(outcomes, s.MinPerArm) {
+		o := defaultModelOptions()
+		o.Seed = s.Seed
+		if fit, err := fitModel(outcomes, o); err == nil {
+			s.Fit = fit
+		} else {
+			fmt.Fprintf(out, "model fit failed, acceptance not shown: %v\n\n", err)
+		}
+	}
+	rep := newCheckReport(outcomes, runChecks(outcomes, rows, s), s)
+	if err := printCheckTable(out, rep); err != nil {
+		return err
+	}
+	fmt.Fprintln(out)
+	return printJSON(out, rep, "  ")
+}
+
+// enoughToFit reports whether some scope has min acceptance cohorts per arm,
+// the only use the checks make of the fit.
+func enoughToFit(outcomes []clusterOutcome, min int) bool {
+	counts := map[string]*[2]int{}
+	for _, o := range outcomes {
+		if o.Tasks == 0 {
+			continue
+		}
+		key := "system"
+		if !o.system() {
+			key = o.rule()
+		}
+		if counts[key] == nil {
+			counts[key] = &[2]int{}
+		}
+		counts[key][boolInt01(o.treated())]++
+	}
+	for _, c := range counts {
+		if c[0] >= min && c[1] >= min {
+			return true
+		}
+	}
+	return false
+}
+
+// modelContrast is a contrastFitter by the cost model (multilevel.go) on rows
+// of the overall comparison: the posterior of the arm-mean contrast, as G and
+// N are estimated. A fit that fails the sampler's gate gives no draws.
+func modelContrast(o modelOptions) contrastFitter {
+	return func(rows []obsRow, seed uint64) ([]float64, error) {
+		d, err := newDesign(rows)
+		if err != nil {
+			return nil, err
+		}
+		so := o.sampler(0)
+		so.seed = seed
+		ds := drawSet{Draws: map[string][]float64{}}
+		if _, err := fitMultilevel(d, o.Priors.cost(), false, so, func(string) string { return "contrast" }, &ds); err != nil {
+			return nil, nil
+		}
+		return ds.Draws["contrast"], nil
+	}
+}

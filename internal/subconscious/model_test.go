@@ -712,7 +712,8 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 // statistical files; estimate.go is the only adapter.
 func TestStatisticalCodeIsDomainNeutral(t *testing.T) {
 	banned := regexp.MustCompile(`(?i)rule|sub-?minds?|\bnotes?\b|wake|holdout|session|cluster|agent|stimul`)
-	for _, file := range []string{"sampler.go", "design.go", "density.go", "multilevel.go", "logistic.go", "bootstrap.go"} {
+	for _, file := range []string{"sampler.go", "design.go", "density.go", "multilevel.go", "logistic.go", "bootstrap.go",
+		"guard.go", "audit.go", "sensitivity.go", "power.go", "calibrate.go"} {
 		src, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

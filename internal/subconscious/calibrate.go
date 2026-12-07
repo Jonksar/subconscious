@@ -1,0 +1,530 @@
+package subconscious
+
+// Calibration of a two-arm comparison and of a sequential decision policy run
+// on it.
+//
+//   - A/A balance: one arm's units split at random into two halves many times
+//     (seeded); the posterior contrast of each split is collected. The check
+//     passes when the posterior centres average to zero and the central
+//     intervals cover zero at their nominal rate (Kohavi, Tang and Xu 2020,
+//     "Trustworthy Online Controlled Experiments", ch. 19, A/A tests).
+//   - Operating characteristics by replay: whole strata are resampled with
+//     replacement (the stratum bootstrap; Davison and Hinkley 1997, "Bootstrap
+//     Methods and their Application", §3.8), units are assigned to arms with
+//     the block's recorded probability, a known effect is injected into the
+//     treated arm (a shift of the whole distribution or a change of its upper
+//     tail only), and the decision policy is replayed block by block as it
+//     would run, stopping at its first call. Over replicates this gives the
+//     rates of wrong keeps (kept while the true utility is not above zero) and
+//     wrong retirements (retired while it is), and the coverage of the central
+//     posterior interval of the contrast on all blocks.
+//   - Simulation-based calibration ranks (Talts et al. 2018, "Validating
+//     Bayesian Inference Algorithms with Simulation-Based Calibration"; the R
+//     SBC package): the rank of the true value among posterior draws, uniform
+//     when the posterior is calibrated, tested by chi-square over bins.
+//   - Residual intraclass correlation: from fitted variance terms, between²
+//     over the total, or by one-way ANOVA, ICC(1) of Shrout and Fleiss (1979,
+//     "Intraclass correlations: uses in assessing rater reliability", Psychol.
+//     Bull. 86(2)) with its F-based confidence interval; unequal group sizes
+//     use the average size k0 of Snedecor and Cochran.
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"slices"
+
+	"gonum.org/v1/gonum/stat"
+	"gonum.org/v1/gonum/stat/distuv"
+)
+
+// contrastFitter returns posterior draws of E[untreated] − E[treated] for rows
+// of one comparison. It must be deterministic in its seed. No draws and no
+// error means the fit failed its own gate: the estimate is unknown.
+type contrastFitter func(rows []obsRow, seed uint64) ([]float64, error)
+
+// bootstrapContrast is a contrastFitter by the Bayesian bootstrap of each arm's
+// mean over units (bootstrap.go). A unit's value is the mean of its observed
+// rows; censored rows count at their bound, missing rows not at all.
+func bootstrapContrast(draws int) contrastFitter {
+	return func(rows []obsRow, seed uint64) ([]float64, error) {
+		var arm [2][]float64
+		for _, u := range unitMeans(rows) {
+			arm[boolInt01(u.treated)] = append(arm[boolInt01(u.treated)], u.value)
+		}
+		if len(arm[0]) == 0 || len(arm[1]) == 0 {
+			return nil, errors.New("calibrate: an arm has no observed units")
+		}
+		boot := bayesianBootstrap{rng: rand.New(rand.NewPCG(seed, 0xb007))}
+		m0 := boot.means(draws, len(arm[0]), func(_, i int) float64 { return arm[0][i] })
+		m1 := boot.means(draws, len(arm[1]), func(_, i int) float64 { return arm[1][i] })
+		out := make([]float64, draws)
+		for j := range out {
+			out[j] = m0[j] - m1[j]
+		}
+		return out, nil
+	}
+}
+
+func boolInt01(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+type unitValue struct {
+	unit    string
+	treated bool
+	value   float64
+}
+
+// unitMeans averages each unit's observed rows, in order of first appearance.
+func unitMeans(rows []obsRow) []unitValue {
+	index := map[string]int{}
+	var out []unitValue
+	var n []int
+	for _, r := range rows {
+		if r.Missing {
+			continue
+		}
+		i, ok := index[r.Unit]
+		if !ok {
+			i = len(out)
+			index[r.Unit] = i
+			out = append(out, unitValue{unit: r.Unit, treated: r.Treated})
+			n = append(n, 0)
+		}
+		out[i].value += r.Value
+		n[i]++
+	}
+	for i := range out {
+		out[i].value /= float64(n[i])
+	}
+	return out
+}
+
+// centralInterval is the equal-tailed interval holding mass of the draws.
+func centralInterval(draws []float64, mass float64) (float64, float64) {
+	sorted := slices.Clone(draws)
+	slices.Sort(sorted)
+	tail := (1 - mass) / 2
+	return stat.Quantile(tail, stat.Empirical, sorted, nil), stat.Quantile(1-tail, stat.Empirical, sorted, nil)
+}
+
+func units(rows []obsRow) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range rows {
+		if !seen[r.Unit] {
+			seen[r.Unit] = true
+			out = append(out, r.Unit)
+		}
+	}
+	return out
+}
+
+// ---- A/A balance ----
+
+type aaResult struct {
+	Splits, Covered int
+	Nominal         float64
+	MeanCentre      float64 // mean of the splits' posterior means
+	SECentre        float64 // its standard error over splits
+	Coverage        float64 // share of splits whose interval covers zero
+	CoverageP       float64 // one-sided binomial P(covered ≤ observed | nominal)
+	Verdict         standing
+	Reason          string
+}
+
+// aaBalance splits rows' units in two halves at random, splits times, and
+// fits each split. Pass: |mean centre| ≤ 2.58 standard errors and coverage
+// not below nominal at the 1% level. Units fewer than 2·minUnits: not shown.
+func aaBalance(rows []obsRow, fit contrastFitter, splits, minUnits int, nominal float64, seed uint64) (aaResult, error) {
+	res := aaResult{Nominal: nominal, Verdict: verdictNotShown}
+	ids := units(rows)
+	if len(ids) < 2*minUnits || splits < 2 {
+		res.Reason = fmt.Sprintf("%d units, need %d for two halves of %d", len(ids), 2*minUnits, minUnits)
+		return res, nil
+	}
+	rng := rand.New(rand.NewPCG(seed, 0xaa))
+	centres := make([]float64, 0, splits)
+	for s := range splits {
+		order := slices.Clone(ids)
+		rng.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+		half := map[string]bool{}
+		for _, u := range order[:len(order)/2] {
+			half[u] = true
+		}
+		split := slices.Clone(rows)
+		for i := range split {
+			split[i].Treated = half[split[i].Unit]
+		}
+		draws, err := fit(split, seed+uint64(s)+1)
+		if err != nil {
+			return res, err
+		}
+		centres = append(centres, stat.Mean(draws, nil))
+		if lo, hi := centralInterval(draws, nominal); lo <= 0 && hi >= 0 {
+			res.Covered++
+		}
+	}
+	res.Splits = len(centres)
+	res.MeanCentre = stat.Mean(centres, nil)
+	res.SECentre = stat.StdDev(centres, nil) / math.Sqrt(float64(len(centres)))
+	res.Coverage = float64(res.Covered) / float64(res.Splits)
+	res.CoverageP = distuv.Binomial{N: float64(res.Splits), P: nominal}.CDF(float64(res.Covered))
+	centred := math.Abs(res.MeanCentre) <= 2.58*res.SECentre
+	covers := res.CoverageP >= 0.01
+	res.Verdict = verdictPassed
+	switch {
+	case !centred && !covers:
+		res.Verdict, res.Reason = verdictFailed, "centres are off zero and intervals under-cover"
+	case !centred:
+		res.Verdict, res.Reason = verdictFailed, "centres are off zero"
+	case !covers:
+		res.Verdict, res.Reason = verdictFailed, "intervals cover zero less often than nominal"
+	}
+	return res, nil
+}
+
+// ---- operating characteristics of a sequential policy ----
+
+type call int
+
+const (
+	callNone call = iota // not enough units, or neither threshold crossed
+	callKeep
+	callRetire
+)
+
+// injection describes a known effect on the treated arm: values are multiplied
+// by Factor, all of them (TailQuantile 0) or only those above the pool's
+// TailQuantile quantile. Factor 1 is an A/A replay.
+type injection struct {
+	Name         string
+	Factor       float64
+	TailQuantile float64
+}
+
+type ocSettings struct {
+	Replicates   int
+	Seed         uint64
+	Keep, Retire float64 // posterior probability thresholds
+	MinUnits     int     // units per arm before any call
+	Cost         float64 // known per-unit cost: utility = contrast − Cost
+	Interval     float64 // nominal central interval
+	// Treated gives the probability that a unit of a block is treated; nil
+	// means one half.
+	Treated func(block int) float64
+}
+
+type ocResult struct {
+	Name                     string
+	Replicates, Fits         int
+	FailedFits               int // fits that returned no draws
+	Keeps, Retires           int
+	WrongKeeps, WrongRetires int
+	Covered, Intervals       int
+	WrongKeep, WrongRetire   float64 // shares of replicates
+	Coverage                 float64
+	MeanTruth                float64 // mean true utility over replicates
+}
+
+// decide is the threshold policy on posterior draws of utility.
+func decide(utility []float64, keep, retire float64) call {
+	if len(utility) == 0 {
+		return callNone
+	}
+	above := 0
+	for _, u := range utility {
+		if u > 0 {
+			above++
+		}
+	}
+	p := float64(above) / float64(len(utility))
+	switch {
+	case p >= keep:
+		return callKeep
+	case 1-p >= retire:
+		return callRetire
+	}
+	return callNone
+}
+
+// operatingCharacteristics replays the policy on stratum-bootstrap replicates
+// of rows (one arm's rows; their Treated flags are reassigned) with inj.
+func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, s ocSettings) (ocResult, error) {
+	res := ocResult{Name: inj.Name}
+	strata := map[string][]obsRow{}
+	for _, r := range rows {
+		strata[r.Stratum] = append(strata[r.Stratum], r)
+	}
+	names := sortedKeys(strata)
+	if len(names) == 0 {
+		return res, errors.New("calibrate: no rows")
+	}
+	treated := s.Treated
+	if treated == nil {
+		treated = func(int) float64 { return 0.5 }
+	}
+	truthSum := 0.0
+	for rep := range s.Replicates {
+		rng := rand.New(rand.NewPCG(s.Seed, uint64(rep)))
+		var pool []obsRow
+		for i := range names {
+			k := names[rng.IntN(len(names))]
+			tag := fmt.Sprintf("#%d", i)
+			for _, r := range strata[k] {
+				r.Unit, r.Stratum = r.Unit+tag, r.Stratum+tag
+				pool = append(pool, r)
+			}
+		}
+		arm := map[string]bool{}
+		for _, r := range pool {
+			if _, ok := arm[r.Unit]; !ok {
+				arm[r.Unit] = rng.Float64() < treated(r.Block)
+			}
+		}
+		cut := math.Inf(-1)
+		if inj.TailQuantile > 0 {
+			var observed []float64
+			for _, r := range pool {
+				if !r.Missing {
+					observed = append(observed, r.Value)
+				}
+			}
+			slices.Sort(observed)
+			cut = stat.Quantile(inj.TailQuantile, stat.Empirical, observed, nil)
+		}
+		effect := func(v float64) float64 {
+			if v > cut {
+				return v * inj.Factor
+			}
+			return v
+		}
+		truth, n := 0.0, 0
+		for i := range pool {
+			pool[i].Treated = arm[pool[i].Unit]
+			if pool[i].Missing {
+				continue
+			}
+			truth += pool[i].Value - effect(pool[i].Value)
+			n++
+			if pool[i].Treated {
+				pool[i].Value = effect(pool[i].Value)
+			}
+		}
+		if n > 0 {
+			truth /= float64(n)
+		}
+		utilityTruth := truth - s.Cost
+		truthSum += utilityTruth
+
+		blocks := map[int]bool{}
+		for _, r := range pool {
+			blocks[r.Block] = true
+		}
+		order := make([]int, 0, len(blocks))
+		for b := range blocks {
+			order = append(order, b)
+		}
+		slices.Sort(order)
+		var last []float64
+		lastFull := false
+		decision := callNone
+		for bi, b := range order {
+			var sub []obsRow
+			for _, r := range pool {
+				if r.Block <= b {
+					sub = append(sub, r)
+				}
+			}
+			if !enoughUnits(sub, s.MinUnits) {
+				continue
+			}
+			draws, err := fit(sub, s.Seed^uint64(rep)<<20^uint64(bi))
+			if err != nil {
+				return res, err
+			}
+			res.Fits++
+			if len(draws) == 0 { // a fit that failed its own gate: no call
+				res.FailedFits++
+				continue
+			}
+			last, lastFull = draws, bi == len(order)-1
+			utility := make([]float64, len(draws))
+			for j, d := range draws {
+				utility[j] = d - s.Cost
+			}
+			if decision = decide(utility, s.Keep, s.Retire); decision != callNone {
+				break
+			}
+		}
+		switch decision {
+		case callKeep:
+			res.Keeps++
+			if utilityTruth <= 0 {
+				res.WrongKeeps++
+			}
+		case callRetire:
+			res.Retires++
+			if utilityTruth > 0 {
+				res.WrongRetires++
+			}
+		}
+		if !lastFull && enoughUnits(pool, 1) {
+			draws, err := fit(pool, s.Seed^uint64(rep)<<20^0xfffff)
+			if err != nil {
+				return res, err
+			}
+			res.Fits++
+			if len(draws) > 0 {
+				last = draws
+			} else {
+				res.FailedFits++
+			}
+		}
+		if last != nil {
+			res.Intervals++
+			if lo, hi := centralInterval(last, s.Interval); lo <= truth && truth <= hi {
+				res.Covered++
+			}
+		}
+	}
+	res.Replicates = s.Replicates
+	if s.Replicates > 0 {
+		res.WrongKeep = float64(res.WrongKeeps) / float64(s.Replicates)
+		res.WrongRetire = float64(res.WrongRetires) / float64(s.Replicates)
+		res.MeanTruth = truthSum / float64(s.Replicates)
+	}
+	if res.Intervals > 0 {
+		res.Coverage = float64(res.Covered) / float64(res.Intervals)
+	}
+	return res, nil
+}
+
+// ocVerdict judges a replay: not shown below minReplicates or without
+// intervals; failed when a wrong-call rate is above target at the one-sided 1%
+// level, or interval coverage differs from nominal at the two-sided 1% level;
+// passed when both rates are at most target and coverage is consistent with
+// nominal; not shown otherwise (a rate above target that the replicates
+// cannot yet tell from it).
+func ocVerdict(r ocResult, target, nominal float64, minReplicates int) standing {
+	if r.Replicates < minReplicates || r.Intervals == 0 {
+		return verdictNotShown
+	}
+	above := func(k int) bool {
+		return distuv.Binomial{N: float64(r.Replicates), P: target}.Survival(float64(k)-0.5) < 0.01
+	}
+	if above(r.WrongKeeps) || above(r.WrongRetires) || binomialTwoSided(r.Covered, r.Intervals, nominal) < 0.01 {
+		return verdictFailed
+	}
+	if r.WrongKeep <= target && r.WrongRetire <= target {
+		return verdictPassed
+	}
+	return verdictNotShown
+}
+
+// enoughUnits reports whether both arms have at least min observed units.
+func enoughUnits(rows []obsRow, min int) bool {
+	var n [2]int
+	for _, u := range unitMeans(rows) {
+		n[boolInt01(u.treated)]++
+	}
+	return n[0] >= min && n[1] >= min
+}
+
+// ---- simulation-based calibration ranks ----
+
+// sbcRank is the number of draws below the true value.
+func sbcRank(truth float64, draws []float64) int {
+	n := 0
+	for _, d := range draws {
+		if d < truth {
+			n++
+		}
+	}
+	return n
+}
+
+// rankUniformity is the chi-square p-value that ranks in [0, maxRank] are
+// uniform, over bins of equal width.
+func rankUniformity(ranks []int, maxRank, bins int) float64 {
+	counts := make([]float64, bins)
+	for _, r := range ranks {
+		counts[min(bins-1, r*bins/(maxRank+1))]++
+	}
+	probs := make([]float64, bins)
+	for i := range probs {
+		probs[i] = 1
+	}
+	_, p := chiSquareGoodness(counts, probs)
+	return p
+}
+
+// ---- residual intraclass correlation ----
+
+// varianceICC is the intraclass correlation from the standard deviations of a
+// shared group term and of everything else.
+func varianceICC(between, within float64) float64 {
+	b, w := between*between, within*within
+	if b+w == 0 {
+		return math.NaN()
+	}
+	return b / (b + w)
+}
+
+type iccResult struct {
+	ICC, Lower, Upper float64
+	Groups, N         int
+}
+
+// anovaICC is the one-way ANOVA ICC(1) of the groups with a level-confidence
+// interval. Groups with fewer than one value are ignored; fewer than two
+// groups, or no within-group degrees of freedom, give NaN.
+func anovaICC(groups [][]float64, level float64) iccResult {
+	var keep [][]float64
+	N := 0
+	grand := 0.0
+	for _, g := range groups {
+		if len(g) > 0 {
+			keep = append(keep, g)
+			N += len(g)
+			for _, v := range g {
+				grand += v
+			}
+		}
+	}
+	res := iccResult{ICC: math.NaN(), Lower: math.NaN(), Upper: math.NaN(), Groups: len(keep), N: N}
+	g := len(keep)
+	if g < 2 || N-g < 1 {
+		return res
+	}
+	grand /= float64(N)
+	ssb, ssw, sumSq := 0.0, 0.0, 0.0
+	for _, grp := range keep {
+		m := stat.Mean(grp, nil)
+		ssb += float64(len(grp)) * (m - grand) * (m - grand)
+		for _, v := range grp {
+			ssw += (v - m) * (v - m)
+		}
+		sumSq += float64(len(grp) * len(grp))
+	}
+	df1, df2 := float64(g-1), float64(N-g)
+	msb, msw := ssb/df1, ssw/df2
+	k0 := (float64(N) - sumSq/float64(N)) / df1
+	icc := func(f float64) float64 { return (f - 1) / (f + k0 - 1) }
+	if msw == 0 {
+		res.ICC = 1
+		res.Lower, res.Upper = 1, 1
+		return res
+	}
+	f := msb / msw
+	res.ICC = icc(f)
+	q := 1 - (1-level)/2
+	res.Lower = icc(f / distuv.F{D1: df1, D2: df2}.Quantile(q))
+	res.Upper = icc(f * distuv.F{D1: df2, D2: df1}.Quantile(q))
+	return res
+}

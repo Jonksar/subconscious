@@ -1,0 +1,443 @@
+package subconscious
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"gonum.org/v1/gonum/stat/distuv"
+)
+
+// deployment is a simulated experiment written as ledger rows, with the
+// faults the acceptance tests inject.
+type deployment struct {
+	sim               simParams
+	seed              uint64
+	holdoutP          float64 // recorded holdout probability
+	withholdP         float64 // recorded withholding probability (sim.Withhold is the realised one)
+	laterMean         float64 // later tasks ~ Poisson(laterMean)
+	laterFactor       float64 // delivered arm's later tasks multiplied by this (fewer later work)
+	preFactor         float64 // delivered arm's pre-eligibility spend multiplied by this
+	dominant          bool    // one holdout cluster costs 80 times the mean
+	oneWorkspace      bool
+	unrecordedHoldout bool
+}
+
+// quietSim has narrow costs (log sd about 0.27), so a deployment of 1,200
+// clusters has the power the checks need, no rule effect, one rule eligible in
+// every non-holdout cluster.
+func quietSim(clusters int) simParams {
+	p := fixedSim(clusters, 2, testRules(1, 1), 0)
+	p.Cost.Sigma, p.Cost.SigmaOverall, p.Cost.UnitSD, p.Cost.CellSD = 0.25, 0.25, 0.1, 0.05
+	p.Cost.Beta = []float64{0.05, -0.05}
+	p.Censor, p.Missing = [2]float64{0.05, 0.05}, [2]float64{0.03, 0.03}
+	p.OperatingUSD, p.SpendUSD = 0.03, 0.17 // mean cluster cost is about 3.4
+	p.TasksMean = 3
+	return p
+}
+
+func newDeployment(clusters int) deployment {
+	return deployment{sim: quietSim(clusters), seed: 61, holdoutP: 0.1, withholdP: 0.3, laterMean: 8, laterFactor: 1, preFactor: 1}
+}
+
+func (dep deployment) rows(t *testing.T) ([]clusterOutcome, []settleRow) {
+	t.Helper()
+	outs := simulate(dep.sim, dep.seed)
+	rng := rand.New(rand.NewPCG(dep.seed, 77))
+	var lines []map[string]any
+	maxCost := 0.0
+	for _, o := range outs {
+		if o.Status != statusMissing {
+			maxCost = max(maxCost, o.USD)
+		}
+	}
+	dominantDone := false
+	for _, o := range outs {
+		ws := o.Workspace
+		if dep.oneWorkspace {
+			ws = "w00"
+		}
+		usd := o.USD
+		cohortShare := 0.5 + 0.4*rng.Float64()
+		if dep.dominant && !dominantDone && o.system() && o.Holdout && o.Status == statusComplete {
+			usd, cohortShare, dominantDone = 80*3.4, 1, true
+		}
+		later := float64(distuv.Poisson{Lambda: dep.laterMean, Src: rng}.Rand())
+		pre := 0.4 * math.Exp(0.3*rng.NormFloat64())
+		if o.treated() && !o.system() {
+			later = float64(distuv.Poisson{Lambda: dep.laterMean * dep.laterFactor, Src: rng}.Rand())
+			pre *= dep.preFactor
+		}
+		base := map[string]any{"cluster": o.Cluster, "workspace": ws, "period": o.Period, "holdout": o.Holdout, "at": 1.0}
+		with := func(extra map[string]any) map[string]any {
+			m := map[string]any{}
+			for k, v := range base {
+				m[k] = v
+			}
+			for k, v := range extra {
+				m[k] = v
+			}
+			return m
+		}
+		cost := map[string]any{"event": "outcome_settled", "status": o.Status, "later_tasks": later}
+		if o.Status != statusMissing {
+			cost["usd"], cost["cohort_usd"] = usd, cohortShare*usd
+		}
+		accept := map[string]any{"event": "outcome_settled", "status": o.Status, "accepted": o.Accepted,
+			"tasks": max(o.Tasks, 1), "missing_tasks": boolInt(o.Tasks == 0) * max(o.Tasks, 1)}
+		if o.system() {
+			start := map[string]any{"event": "cluster_started"}
+			if !dep.unrecordedHoldout {
+				start["holdout_p"] = dep.holdoutP
+			}
+			lines = append(lines, with(start))
+			cost["kind"], cost["spend_usd"] = "system_cost", o.Spend.usd
+			accept["kind"] = "system_acceptance"
+		} else {
+			arm := o.Arm
+			lines = append(lines, with(map[string]any{"event": "rule_eligible", "agent": o.Agent, "stimulus": o.Stimulus,
+				"arm": arm, "withhold_p": dep.withholdP}))
+			cost["kind"], cost["agent"], cost["stimulus"], cost["arm"] = "rule_cost", o.Agent, o.Stimulus, arm
+			cost["operating_usd"], cost["pre_usd"] = o.Operating.usd, pre
+			accept["kind"], accept["agent"], accept["stimulus"] = "rule_acceptance", o.Agent, o.Stimulus
+		}
+		lines = append(lines, with(cost), with(accept))
+	}
+	var rows []settleRow
+	for _, l := range lines {
+		raw, err := json.Marshal(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, ok := parseSettleRow(len(rows), raw)
+		if !ok {
+			t.Fatalf("unparsable row %s", raw)
+		}
+		rows = append(rows, row)
+	}
+	return settledOutcomes(rows), rows
+}
+
+func quickCheckSettings() checkSettings {
+	s := defaultCheckSettings()
+	s.Seed = 3
+	s.Replicates, s.BalanceSplits, s.Permutations = 100, 120, 1999
+	share := 0.05
+	s.UnmeasuredShare = &share
+	return s
+}
+
+func statusOf(results []checkResult) map[string]checkStatus {
+	m := map[string]checkStatus{}
+	for _, r := range results {
+		m[r.Name+" | "+r.Scope] = r.Status
+	}
+	return m
+}
+
+func failing(results []checkResult) []string {
+	var out []string
+	for _, r := range results {
+		if r.Status == checkFail {
+			out = append(out, r.Name+" | "+r.Scope+": "+r.Reason)
+		}
+	}
+	return out
+}
+
+func logResults(t *testing.T, results []checkResult) {
+	t.Helper()
+	for _, r := range results {
+		t.Logf("%-28s %-8s %-9s %s", r.Name, r.Scope, r.Status, r.Reason)
+	}
+}
+
+// TestChecksNoEffectDeployment: a deployment with no effect gives no failed
+// check; with enough clusters the directly observed checks pass, and with few
+// clusters every model-based check is not shown and nothing is trusted.
+func TestChecksNoEffectDeployment(t *testing.T) {
+	outs, rows := newDeployment(1200).rows(t)
+	results := runChecks(outs, rows, quickCheckSettings())
+	if f := failing(results); len(f) > 0 {
+		logResults(t, results)
+		t.Fatalf("no-effect deployment failed: %v", f)
+	}
+	for _, r := range results {
+		if r.Name == "calibration" || r.Name == "balance" {
+			t.Logf("%s: %v (seed %d)", r.Name, r.Evidence, r.Seed)
+		}
+	}
+	st := statusOf(results)
+	// Workspace dependence counts pass; its residual correlation over six
+	// workspaces and two periods is too noisy to show below 0.05, so the check
+	// stays not shown, as it should.
+	for _, name := range []string{"assignment audit | system", "cluster size | system", "balance | system", "calibration | system", "placebo | ma/saa", "arm balance | ma/saa", "power | ma/saa",
+		"censored and missing shares | system"} {
+		if st[name] != checkPass {
+			logResults(t, results)
+			t.Errorf("%s: %s, want pass", name, st[name])
+		}
+	}
+
+	few, fewRows := newDeployment(40).rows(t)
+	results = runChecks(few, fewRows, quickCheckSettings())
+	if f := failing(results); len(f) > 0 {
+		t.Fatalf("few clusters failed: %v", f)
+	}
+	for _, r := range results {
+		switch r.Name {
+		case "balance", "calibration", "later work", "cohort agreement", "sensitivity", "acceptance", "power":
+			if r.Status != checkNotShown {
+				t.Errorf("%s (%s) with 40 clusters: %s, want not shown", r.Name, r.Scope, r.Status)
+			}
+		}
+	}
+	for _, q := range []string{"N", "N/gross", "G/ma/saa", "U/ma/saa"} {
+		if ok, by := trusted(results, q); ok || len(by) == 0 {
+			t.Errorf("%s trusted with 40 clusters", q)
+		}
+	}
+}
+
+// TestChecksInjectedFaults: each fault fails its own check and no other check
+// that passed or was not shown without it. One exception is allowed and
+// required by the design: truncation in one arm only biases that arm's mean
+// (censored costs sit at their lower bound), so a call made on it is fragile
+// and sensitivity fails too. Arm balance and sensitivity are both parts of the
+// design's one "Outcome and missing-data guards" check.
+func TestChecksInjectedFaults(t *testing.T) {
+	base := newDeployment(1200)
+	baseOuts, baseRows := base.rows(t)
+	s := quickCheckSettings()
+	baseline := runChecks(baseOuts, baseRows, s)
+	baseFail := map[string]bool{}
+	for _, f := range failing(baseline) {
+		baseFail[strings.SplitN(f, ":", 2)[0]] = true
+	}
+	faults := []struct {
+		check string
+		also  string // may trip as well
+		apply func(*deployment)
+	}{
+		{"assignment audit", "", func(d *deployment) { d.sim.Withhold = 0.4 }},
+		{"placebo", "", func(d *deployment) { d.preFactor = 1.3 }},
+		{"cluster size", "", func(d *deployment) { d.dominant = true }},
+		{"arm balance", "sensitivity", func(d *deployment) { d.sim.Censor = [2]float64{0, 0.12} }},
+		{"later work", "", func(d *deployment) { d.laterFactor = 0.7 }},
+		{"workspace dependence", "", func(d *deployment) { d.oneWorkspace = true }},
+	}
+	for _, f := range faults {
+		t.Run(f.check, func(t *testing.T) {
+			dep := base
+			f.apply(&dep)
+			outs, rows := dep.rows(t)
+			results := runChecks(outs, rows, s)
+			tripped := map[string]bool{}
+			for _, line := range failing(results) {
+				key := strings.SplitN(line, ":", 2)[0]
+				if !baseFail[key] {
+					tripped[strings.SplitN(key, " | ", 2)[0]] = true
+				}
+			}
+			delete(tripped, f.also)
+			if !tripped[f.check] || len(tripped) != 1 {
+				logResults(t, results)
+				t.Errorf("tripped %v, want only %q", sortedKeys(tripped), f.check)
+			}
+		})
+	}
+}
+
+// TestChecksAcceptanceHarm: delivery lowering acceptance by about 15 points
+// makes the acceptance guard show harm from the model's neutral fit; the same
+// deployment without harm does not fail it.
+func TestChecksAcceptanceHarm(t *testing.T) {
+	run := func(effect float64) checkResult {
+		dep := newDeployment(170)
+		dep.sim.Withhold = 0.5
+		dep.sim.Accept.Effect = []float64{effect}
+		outs, rows := dep.rows(t)
+		o := testModelOptions(8)
+		fit, err := fitModel(outs, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := quickCheckSettings()
+		s.Fit = fit
+		for _, r := range runChecks(outs, rows, s) {
+			if r.Name == "acceptance" && r.Scope == "ma/saa" {
+				return r
+			}
+		}
+		t.Fatal("no acceptance result")
+		return checkResult{}
+	}
+	harm := run(-0.9)
+	if harm.Status != checkFail {
+		t.Errorf("harmful delivery: %s (%v)", harm.Status, harm.Evidence)
+	}
+	none := run(0)
+	if none.Status == checkFail {
+		t.Errorf("no harm: %s (%v)", none.Status, none.Evidence)
+	}
+	t.Logf("harm %v; none %s %v", harm.Evidence, none.Status, none.Evidence)
+}
+
+// TestChecksSensitivityFragileCall: a keep call made while 30% of the
+// delivered arm is missing flips once the missing outcomes cost about a fifth
+// of a mean cluster more than assumed. Against a margin of half a mean cluster
+// the call is fragile (fail); against the starting margin of 0.1 it stands.
+func TestChecksSensitivityFragileCall(t *testing.T) {
+	dep := newDeployment(1200)
+	dep.sim.Missing = [2]float64{0.03, 0.3}
+	dep.sim.Cost.Effect = []float64{0.1, 0.1}
+	outs, rows := dep.rows(t)
+	sensitivity := func(margin float64) checkResult {
+		s := quickCheckSettings()
+		s.SensitivityMargin = margin
+		for _, r := range runChecks(outs, rows, s) {
+			if r.Name == "sensitivity" && r.Scope == "ma/saa" {
+				return r
+			}
+		}
+		t.Fatal("no sensitivity result")
+		return checkResult{}
+	}
+	if r := sensitivity(0.5); r.Status != checkFail || r.Evidence["call"] != float64(callKeep) {
+		t.Errorf("margin 0.5: %s (%s) %v", r.Status, r.Reason, r.Evidence)
+	}
+	if r := sensitivity(0.1); r.Status != checkPass {
+		t.Errorf("margin 0.1: %s (%s) %v", r.Status, r.Reason, r.Evidence)
+	}
+}
+
+// TestChecksSameSeedSameResults: the checks are a function of their inputs and
+// seed.
+func TestChecksSameSeedSameResults(t *testing.T) {
+	outs, rows := newDeployment(300).rows(t)
+	s := quickCheckSettings()
+	a, b := runChecks(outs, rows, s), runChecks(outs, rows, s)
+	if !reflect.DeepEqual(a, b) {
+		t.Fatal("same seed, different results")
+	}
+	var buf bytes.Buffer
+	if err := printCheckTable(&buf, newCheckReport(outs, a, s)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "calibration") {
+		t.Errorf("table:\n%s", buf.String())
+	}
+	for _, r := range a {
+		if r.Name == "calibration" || r.Name == "balance" {
+			if r.Seed == 0 || r.InputsHash != hashOutcomes(outs) || r.Settings == nil {
+				t.Errorf("%s does not record how to rerun it: %+v", r.Name, r)
+			}
+		}
+	}
+}
+
+// TestTrustedNeedsEveryBlockingCheck: a quantity is trusted only when every
+// check blocking it passed; a check of all decisions blocks everything.
+func TestTrustedNeedsEveryBlockingCheck(t *testing.T) {
+	results := []checkResult{
+		{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}},
+		{Name: "placebo", Scope: "a/b", Status: checkPass, Blocks: []string{"G/a/b", "U/a/b"}},
+		{Name: "acceptance", Scope: "a/b", Status: checkNotShown, Blocks: []string{"U/a/b"}},
+	}
+	if ok, by := trusted(results, "G/a/b"); !ok || len(by) != 0 {
+		t.Errorf("G: %v %v", ok, by)
+	}
+	if ok, by := trusted(results, "U/a/b"); ok || len(by) != 1 || !strings.HasPrefix(by[0], "acceptance") {
+		t.Errorf("U: %v %v", ok, by)
+	}
+	results[0].Status = checkFail
+	if ok, _ := trusted(results, "G/a/b"); ok {
+		t.Error("a failed system check must block G")
+	}
+	if ok, by := trusted(nil, "N"); ok || len(by) != 1 {
+		t.Errorf("uncovered: %v %v", ok, by)
+	}
+}
+
+// TestChecksCLI prints the table and JSON from the state directory's ledger.
+func TestChecksCLI(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("SUBCONSCIOUS_STATE", state)
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	_, rows := newDeployment(60).rows(t)
+	var ledger bytes.Buffer
+	for _, r := range rows {
+		ledger.Write(r.raw)
+		ledger.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(state, "ledger.jsonl"), ledger.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := (app{state: state}).run([]string{"estimate", "--checks", "--replicates", "100"}, nil, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	text := out.String()
+	if !strings.Contains(text, "workspace dependence") || !strings.Contains(text, `"checks"`) {
+		t.Errorf("output:\n%s", text)
+	}
+	var rep checkReport
+	if err := json.Unmarshal([]byte(text[strings.Index(text, "{"):]), &rep); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if rep.Outcomes == 0 || len(rep.Checks) == 0 || rep.Trusted["N"].Trusted {
+		t.Errorf("report %+v", rep)
+	}
+	if code := (app{state: state}).run([]string{"estimate", "--bogus"}, nil, &out, &errOut); code == 0 {
+		t.Error("bad arguments accepted")
+	}
+}
+
+// TestCalibrationWithTheModel replays the stage-2 call (keep 0.90, retire
+// 0.95) on the simulated deployment with the cost model itself as the fitter,
+// period by period with the recorded withholding probability, resampling
+// whole workspaces, under no effect, a 20% shift and a halved top decile.
+// Slow: SUBCONSCIOUS_SLOW_TESTS=1, replicates from SUBCONSCIOUS_CALIBRATION_REPLICATES
+// (default 100).
+func TestCalibrationWithTheModel(t *testing.T) {
+	if !slowModelTests() {
+		t.Skip("set SUBCONSCIOUS_SLOW_TESTS=1")
+	}
+	reps := 100
+	if v := os.Getenv("SUBCONSCIOUS_CALIBRATION_REPLICATES"); v != "" {
+		if _, err := fmt.Sscan(v, &reps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outs, rows := newDeployment(400).rows(t)
+	cs := quickCheckSettings()
+	d := newCheckData(outs, rows, cs)
+	pool := d.treatedPool()
+	cost, _ := d.spendPerOutcome(d.scopes[0])
+	cost /= float64(len(pool)) / float64(len(d.scopes[0].rows))
+	o := defaultModelOptions()
+	o.Chains, o.Warmup, o.Draws = 4, 300, 400
+	s := ocSettings{Replicates: reps, Seed: 2026, Keep: 0.90, Retire: 0.95, MinUnits: 30, Cost: cost, Interval: 0.9,
+		Treated: func(int) float64 { return 0.7 }}
+	for _, inj := range []injection{{"no effect", 1, 0}, {"shift", 0.8, 0}, {"tail", 0.5, 0.9}} {
+		start := time.Now()
+		res, err := operatingCharacteristics(pool, modelContrast(o), inj, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s (seed %d, %d replicates, %d fits, %d failed, %s): keeps %d retires %d, wrong keep %.3f, wrong retire %.3f, 90%% coverage %.3f over %d, mean true utility %.4f",
+			inj.Name, s.Seed, res.Replicates, res.Fits, res.FailedFits, time.Since(start).Round(time.Second),
+			res.Keeps, res.Retires, res.WrongKeep, res.WrongRetire, res.Coverage, res.Intervals, res.MeanTruth)
+		if v := ocVerdict(res, 0.05, 0.9, 100); v != verdictPassed {
+			t.Errorf("%s: %s", inj.Name, v)
+		}
+	}
+}
