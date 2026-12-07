@@ -71,7 +71,6 @@ func (execRunner) run(dir string, timeout time.Duration, name string, args ...st
 type acceptanceResult struct {
 	accepted bool
 	at       *float64 // known only from pull request metadata
-	source   string
 }
 
 // githubSlug reads owner/name from a GitHub remote URL.
@@ -85,58 +84,59 @@ func githubSlug(url string) string {
 	return ""
 }
 
-// checkAcceptance asks whether branch is merged into base: GitHub pull request
-// metadata when the origin is on GitHub and gh answers, else local refs only.
-// It never fetches. An error means nothing is known.
-func checkAcceptance(r commandRunner, repo, branch, base, head string) (acceptanceResult, error) {
+func checkAcceptance(r commandRunner, repo, branch, base, head string, started float64) (acceptanceResult, error) {
 	git := func(timeout time.Duration, args ...string) ([]byte, int, error) {
 		return r.run(repo, timeout, "git", append([]string{"--git-dir=" + repo}, args...)...)
 	}
-	if out, code, err := git(5*time.Second, "config", "--get", "remote.origin.url"); err == nil && code == 0 {
-		if slug := githubSlug(string(out)); slug != "" {
-			out, code, err := r.run(repo, 20*time.Second, "gh", "pr", "list", "--repo", slug, "--head", branch,
-				"--state", "merged", "--json", "mergedAt,number")
-			var prs []struct {
-				MergedAt time.Time `json:"mergedAt"`
-			}
-			if err == nil && code == 0 && json.Unmarshal(out, &prs) == nil {
-				result := acceptanceResult{source: "gh"}
-				for _, pr := range prs {
-					if at := seconds(pr.MergedAt); !pr.MergedAt.IsZero() && (result.at == nil || at < *result.at) {
-						result.accepted, result.at = true, &at
-					}
-				}
-				return result, nil
+	if base == "" || head == "" {
+		return acceptanceResult{}, errors.New("missing task base or head")
+	}
+	out, code, err := git(5*time.Second, "config", "--get", "remote.origin.url")
+	if err != nil || code != 0 || githubSlug(string(out)) == "" {
+		return acceptanceResult{}, errors.New("GitHub origin unavailable")
+	}
+	out, code, err = r.run(repo, 20*time.Second, "gh", "pr", "list", "--repo", githubSlug(string(out)), "--head", branch,
+		"--base", base, "--state", "all", "--json", "createdAt,mergedAt,headRefOid,commits")
+	var prs []struct {
+		CreatedAt  time.Time       `json:"createdAt"`
+		MergedAt   json.RawMessage `json:"mergedAt"`
+		HeadRefOID string          `json:"headRefOid"`
+		Commits    []struct {
+			OID string `json:"oid"`
+		} `json:"commits"`
+	}
+	if err != nil || code != 0 || json.Unmarshal(out, &prs) != nil {
+		return acceptanceResult{}, errors.New("pull request metadata unavailable")
+	}
+	result := acceptanceResult{}
+	matched := false
+	for _, pr := range prs {
+		var merged *time.Time
+		if pr.CreatedAt.IsZero() || pr.HeadRefOID == "" || json.Unmarshal(pr.MergedAt, &merged) != nil || merged != nil && (merged.IsZero() || seconds(*merged) < started) {
+			continue
+		}
+		related := pr.HeadRefOID == head
+		for _, commit := range pr.Commits {
+			related = related || commit.OID == head
+		}
+		if !related && seconds(pr.CreatedAt) >= math.Floor(started) {
+			_, code, err := git(10*time.Second, "merge-base", "--is-ancestor", head, pr.HeadRefOID)
+			related = err == nil && code == 0
+		}
+		if !related {
+			continue
+		}
+		matched = true
+		if merged != nil {
+			if at := seconds(*merged); result.at == nil || at < *result.at {
+				result.accepted, result.at = true, &at
 			}
 		}
 	}
-	if base == "" {
-		return acceptanceResult{}, errors.New("no base branch")
+	if !matched {
+		return acceptanceResult{}, errors.New("no pull request matches the task history")
 	}
-	tip, code, err := git(5*time.Second, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
-	if err != nil || code != 0 {
-		return acceptanceResult{}, fmt.Errorf("branch %s not found", branch)
-	}
-	if strings.TrimSpace(string(tip)) == head {
-		return acceptanceResult{source: "git"}, nil // no commit since the task started
-	}
-	_, code, err = git(10*time.Second, "merge-base", "--is-ancestor", "refs/heads/"+branch, "refs/heads/"+base)
-	switch {
-	case err != nil || code > 1:
-		return acceptanceResult{}, fmt.Errorf("merge-base exited %d: %v", code, err)
-	case code == 0:
-		return acceptanceResult{accepted: true, source: "git-ancestor"}, nil
-	}
-	out, code, err := git(10*time.Second, "cherry", "refs/heads/"+base, "refs/heads/"+branch)
-	if err != nil || code != 0 {
-		return acceptanceResult{}, fmt.Errorf("cherry exited %d: %v", code, err)
-	}
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if strings.HasPrefix(line, "+") {
-			return acceptanceResult{source: "git-cherry"}, nil
-		}
-	}
-	return acceptanceResult{accepted: true, source: "git-cherry"}, nil
+	return result, nil
 }
 
 type settleOptions struct {
@@ -158,17 +158,11 @@ func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
 		return in, err
 	}
 	in.book = book
-	from := 0.0
-	for _, row := range rows {
-		if row.Event == "segment_started" && (from == 0 || row.At < from) {
-			from = row.At
-		}
-	}
-	if from == 0 {
+	if !slices.ContainsFunc(rows, func(row settleRow) bool { return row.Event == "segment_started" }) {
 		return in, nil // no contract rows: no cluster to settle
 	}
 	var coverage stepCoverage
-	in.steps, coverage = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Time{}, book)
+	in.steps, coverage = readStepsWith(transcriptRoot(), time.Time{}, time.Unix(int64(now)+1, 0), book)
 	in.coverage = &coverage
 	return in, nil
 }
@@ -386,12 +380,12 @@ func (x *settleIndex) acceptanceCheck(r commandRunner, task string, now float64)
 			from = *to
 		}
 	}
-	result, err := checkAcceptance(r, start.Repo, start.Branch, start.Base, start.Head)
+	result, err := checkAcceptance(r, start.Repo, start.Branch, start.Base, start.Head, start.At)
 	if err != nil {
 		return nil // a failed check writes nothing
 	}
 	row := map[string]any{"event": "acceptance_checked", "task": task, "accepted": result.accepted,
-		"covered_from": from, "covered_to": now, "source": result.source, "at": now}
+		"covered_from": from, "covered_to": now, "source": "gh", "at": now}
 	if result.at != nil {
 		row["accepted_at"] = *result.at
 	}

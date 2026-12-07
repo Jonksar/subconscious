@@ -161,6 +161,8 @@ chmod 0500 "$BLOCK_STATE"`))
 }
 
 func TestRetiredSubMindDoesNotWakeButStillFollowsUp(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	h := newHookHarness(t)
 	dir, _ := agentsPath()
 	writeAgentFile(t, dir, "cache.md", tuneOriginal)

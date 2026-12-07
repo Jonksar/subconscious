@@ -6,47 +6,6 @@ import (
 	"testing"
 )
 
-// TestMinimumDetectableTextbookValues checks the closed form against three
-// textbook sample sizes for a two-sided 5% test with 80% power, where
-// (z_.975 + z_.8)² = 7.84886 and the per-arm size is n = 2·7.84886·σ²/δ²:
-//
-//  1. δ = 0.5σ needs n = 62.79 ≈ 63 per arm by the normal-approximation
-//     formula above (Chow, Shao and Wang 2008, §3.2.1); 63 per arm therefore
-//     detects 0.49916σ.
-//  2. Cohen's small effect δ = 0.2σ needs n = 392.4 ≈ 393 per arm (Cohen 1988,
-//     "Statistical Power Analysis", table 2.4.1 gives 393 by the normal
-//     approximation); 393 per arm detects 0.19986σ.
-//  3. Groups of m = 20 with ρ = 0.05 have design effect 1 + 19·0.05 = 1.95
-//     (Donner and Klar 2000, eq. 5.1: inflate the individual size by it), so
-//     δ = 0.5σ needs 62.79·1.95/20 = 6.1221 groups per arm, and that many
-//     groups detect exactly 0.5σ.
-func TestMinimumDetectableTextbookValues(t *testing.T) {
-	n5 := 2 * 7.848879734349509 / 0.25
-	cases := []struct {
-		name            string
-		n, m, rho, want float64
-	}{
-		{"63 per arm", 63, 1, 0, 0.49916},
-		{"393 per arm", 393, 1, 0, 0.19986},
-		{"6.12 groups of 20 at rho 0.05", n5 * 1.95 / 20, 20, 0.05, 0.5},
-	}
-	for _, c := range cases {
-		if got := minimumDetectable(c.n, c.n, c.m, c.rho, 1, 0.05, 0.8); math.Abs(got-c.want) > 1e-4 {
-			t.Errorf("%s: %.5f, want %.5f", c.name, got, c.want)
-		}
-	}
-	if math.Abs(designEffect(20, 0.05)-1.95) > 1e-12 {
-		t.Error("design effect")
-	}
-	// Must fail: 10 groups of 20 at ρ = 0.05 cannot detect 0.3σ.
-	if mde := minimumDetectable(10, 10, 20, 0.05, 1, 0.05, 0.8); powered(mde, 0.3) != verdictFailed {
-		t.Errorf("underpowered design reported %s (mde %.3f)", powered(mde, 0.3), mde)
-	}
-	if powered(minimumDetectable(0, 10, 1, 0, 1, 0.05, 0.8), 0.3) != verdictNotShown {
-		t.Error("an empty arm must be not shown")
-	}
-}
-
 // TestSmallestExcludable: with se 1, a one-sided guard at probability 0.95
 // passes with 80% power at a true difference of zero only when the margin is
 // at least z_.95 + z_.8 = 1.644854 + 0.841621 = 2.486475; the two one-sided

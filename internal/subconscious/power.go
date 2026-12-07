@@ -1,17 +1,7 @@
 package subconscious
 
-// Power of a two-arm comparison whose units come in groups that share a term,
-// as in a group-randomised trial (Donner and Klar 2000, ch. 5; Hayes and
-// Moulton 2017, 2nd ed., ch. 7; both books on group-randomised trials in
-// health research).
+// Power of a two-arm comparison.
 //
-//   - Closed form, normal approximation: with n0 and n1 groups of m units per
-//     arm, outcome standard deviation sigma and intraclass correlation rho, the
-//     design effect is 1 + (m − 1)·rho and the minimum detectable difference at
-//     two-sided level alpha and power 1 − beta is
-//     (z_{1−alpha/2} + z_{1−beta}) · sigma · sqrt(DE · (1/n0 + 1/n1) / m).
-//     It is a bound: unequal group sizes and estimated variance terms only
-//     raise it.
 //   - By simulation through a supplied simulator: the share of replicates in
 //     which a supplied test detects each candidate difference, and the
 //     smallest difference reaching the target power.
@@ -27,17 +17,6 @@ import (
 
 	"gonum.org/v1/gonum/stat/distuv"
 )
-
-func designEffect(m, rho float64) float64 { return 1 + (m-1)*rho }
-
-// minimumDetectable is the closed-form minimum detectable difference.
-func minimumDetectable(n0, n1, m, rho, sigma, alpha, power float64) float64 {
-	if n0 <= 0 || n1 <= 0 || m <= 0 {
-		return math.Inf(1)
-	}
-	z := distuv.UnitNormal.Quantile
-	return (z(1-alpha/2) + z(power)) * sigma * math.Sqrt(designEffect(m, rho)*(1/n0+1/n1)/m)
-}
 
 // smallestExcludable is the smallest guard margin that passes with the given
 // power when the true difference is zero.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -489,5 +490,115 @@ func TestSettleRefreshesTheCacheAfterOutcomes(t *testing.T) {
 	}
 	if _, err := os.Stat(a.estimatePath()); err != nil {
 		t.Fatalf("cache not written after an outcome: %v", err)
+	}
+}
+
+func TestDashboardStaleEstimateKeepsNumbersWithoutCurrentTrust(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stale bool
+		mean  float64
+	}{
+		{"current saving", false, 1.25},
+		{"current costing", false, -.5},
+		{"stale saving", true, 1.25},
+		{"stale costing", true, -.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testAgentsDir(t)
+			a := reportState(t, nil, 1.7e9)
+			lo, hi := tc.mean-1, tc.mean+1
+			number := reportNumber{Mean: &tc.mean, Lo: &lo, Hi: &hi, Status: statusTrusted, BlockedBy: []string{}}
+			rep := estimateReport{Generated: time.Unix(1_700_000_000, 250_000_000).UTC(), System: reportSystem{
+				N: number, Gross: number, HoldoutMean: number, NonHoldoutMean: number, Spend: number,
+				Status: statusTrusted, BlockedBy: []string{}}, Rules: []reportRule{{Rule: "mind/prompt",
+				G: number, C: number, U: number, Learning: number, UtilityPerWake: number, Status: statusTrusted, BlockedBy: []string{}}}}
+			ledgerAt := rep.Generated.Add(-250 * time.Millisecond)
+			if tc.stale {
+				ledgerAt = rep.Generated.Add(250 * time.Millisecond)
+			}
+			if err := os.Chtimes(filepath.Join(a.state, "ledger.jsonl"), ledgerAt, ledgerAt); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeJSON(a.estimatePath(), rep); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(a.estimatePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := dashboardHTTPRequest(a.dashboardHandler("127.0.0.1", "7843"), "GET", "/data.json", "localhost:7843", "")
+			var body struct {
+				Estimate cachedEstimate `json:"estimate"`
+			}
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Report == nil {
+				t.Fatalf("dashboard response %d: %s", response.Code, response.Body)
+			}
+			wantCache, wantStatus := "current", statusTrusted
+			if tc.stale {
+				wantCache, wantStatus = "stale", statusUnknown
+			}
+			got := body.Estimate.Report
+			if body.Estimate.Cache != wantCache || got.System.Status != wantStatus || len(got.Rules) != 1 || got.Rules[0].Status != wantStatus {
+				t.Fatalf("cache %s, system %+v, rules %+v", body.Estimate.Cache, got.System, got.Rules)
+			}
+			rule := got.Rules[0]
+			for _, n := range []reportNumber{got.System.N, got.System.Gross, got.System.HoldoutMean, got.System.NonHoldoutMean,
+				got.System.Spend, rule.G, rule.C, rule.U, rule.Learning, rule.UtilityPerWake} {
+				if n.Status != wantStatus || n.Mean == nil || *n.Mean != tc.mean || n.Lo == nil || *n.Lo != lo || n.Hi == nil || *n.Hi != hi {
+					t.Errorf("quantity %+v lost its historical values or has wrong trust status", n)
+				}
+				if tc.stale && !strings.Contains(strings.Join(n.BlockedBy, "; "), body.Estimate.Reason) {
+					t.Errorf("stale quantity has no cache blocker: %+v", n)
+				}
+			}
+			after, err := os.ReadFile(a.estimatePath())
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("request changed the persisted estimate: %v", err)
+			}
+		})
+	}
+}
+
+func TestEstimateGeneratedPreservesFractionalClock(t *testing.T) {
+	a := reportState(t, nil, 1_700_000_000.25)
+	rep, err := a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Unix(1_700_000_000, 250_000_000).UTC()
+	if !rep.Generated.Equal(want) || !rep.Window[1].Equal(want) {
+		t.Fatalf("generated %v, window end %v, want %v", rep.Generated, rep.Window[1], want)
+	}
+}
+
+func TestEstimateAccuracyRequiresIndependentVerification(t *testing.T) {
+	a := reportState(t, nil, float64(valueT0.Add(time.Hour).Unix()))
+	root := os.Getenv("SUBCONSCIOUS_TRANSCRIPTS")
+	var tr transcript
+	tr.step("m")
+	contractFile(t, filepath.Join(root, "p", "s.jsonl"), tr.text())
+	card := filepath.Join(t.TempDir(), "rates.json")
+	if err := writeJSON(card, valueBook); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	rep, err := a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := map[string]reportItem{}
+	for _, item := range rep.Acceptance.Items {
+		items[item.Name] = item
+	}
+	for _, name := range []string{"B1 provider price rows verified", "B2 billed usage hand-checked", "B3 settled outcomes hand-recomputed"} {
+		if item, ok := items[name]; !ok || item.Status != itemNotMeasured || item.Number != nil || item.Detail == "" {
+			t.Errorf("%s has no honest verification gap: %+v", name, item)
+		}
+	}
+	for _, name := range []string{"B steps priced", "B models with a price row"} {
+		if item := items[name]; item.Status != itemOK {
+			t.Errorf("priced coverage counter %s = %+v, want ok", name, item)
+		}
 	}
 }

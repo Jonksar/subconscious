@@ -17,9 +17,13 @@ groups. A main-agent step (from `readSteps`) belongs to a cluster when its sessi
 in one of the cluster's segments (segment = from its `segment_started` to the next one in that
 session), and to a task by `taskOf(session, step cwd, step branch)` computed from the step's own
 recorded `cwd` and `gitBranch` (add a pure variant of `taskOf` that takes the branch instead of
-reading `.git`, plus the base branch from the task's `task_started` row). A step whose task has no
-`task_started` at or before the step makes every outcome whose window contains it `missing`
-(reason `unattributed step`).
+reading `.git`, plus the base branch from the task's `task_started` row). Transcript history before
+the first segment is retained. A step before its task's global `task_started` makes that task's
+start unknown, except for the triggering tool step named by that row. Every cost and acceptance
+outcome touched by the task is then `missing`. A later session's first sighting does not reset a
+task's start. Acceptance uses only its frozen cohort; an unknown-start task outside that cohort
+does not invalidate acceptance. A step whose task cannot be identified makes its window's cost
+`missing`.
 
 ## Outcomes (`outcome_settled`, once each, idempotent)
 
@@ -54,12 +58,16 @@ byte-identical and a changed input is detectable.
 ## Acceptance
 
 `acceptance_checked` rows for every `branch` task that is open and belongs to a cluster not yet
-settled: prefer `gh pr list --repo <origin> --head <branch> --state merged --json mergedAt,number`
-when the repo's origin is GitHub and `gh` runs (timeout 20 s), else local refs only: the branch
-tip is an ancestor of the base, or `git cherry base branch` shows no `+` lines. No `git fetch`.
-Record `source`, `covered_from` (previous check or task start) and `covered_to` (now). A failed
-check writes nothing. Put the command runner behind an interface so tests fake it. `context`
-tasks get no rows: their acceptance is missing.
+settled: query GitHub PR metadata for the recorded branch and base, including open PRs, creation
+and merge times, head and commits. The recorded task head must match the PR's head or commits.
+For a PR created in or after the task's start second, immutable commit ancestry may instead link the recorded
+head to the PR head, covering tasks that start before their first commit. This linkage is not
+acceptance evidence; only GitHub metadata establishes acceptance or nonacceptance. Merges before
+the task start and unrelated old PRs on a reused branch do not count. Missing metadata or history
+leaves acceptance missing and writes no coverage. No local-ref acceptance fallback or `git fetch`.
+Record `source`, `covered_from` (previous check or task start) and `covered_to` (now). Put the
+command runner behind an interface so tests fake it. `context` tasks get no rows: their acceptance
+is missing.
 
 ## Starting it
 

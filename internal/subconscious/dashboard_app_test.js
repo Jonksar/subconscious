@@ -270,8 +270,9 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     system: { ...report({}).system, n: known(2.5, "unknown", ["balance (system): not shown"]), status: "unknown", blocked_by: ["balance (system): not shown"],
       clusters: { complete: 40, censored: 2, missing: 1 } },
     rules: [
-      { rule: "ma/prompt", g: known(1, "trusted"), c: known(0.5, "trusted"), u: known(0.5, "trusted"), learning_cost: known(0.1, "trusted"),
-        utility_per_wake: known(0.25, "trusted"), clusters_per_arm: { delivered: 30, withheld: 31 }, status: "trusted", blocked_by: [] },
+      { rule: "ma/prompt", g: known(1), c: known(0.5), u: known(0.5), learning_cost: known(0.1),
+        utility_per_wake: known(0.25), clusters_per_arm: { delivered: 30, withheld: 31 }, status: "unknown",
+        blocked_by: ["estimate cache is stale: the ledger changed after this estimate was generated"] },
       { rule: "mb/turns", g: known(3), c: unknown("an operating cost is unknown"), u: unknown("an operating cost is unknown"),
         learning_cost: unknown("a value is unknown"), utility_per_wake: unknown("an operating cost is unknown"),
         clusters_per_arm: { delivered: 3, withheld: 2 }, status: "unknown", blocked_by: ["placebo (mb/turns): fail"] },
@@ -293,16 +294,17 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("net").textContent, "+$2.50");
   assert.deepEqual(["gain", "loss"].filter((name) => $("net").classList.contains(name)), []);
   const ruleRows = $("rule-rows").children;
-  assert.equal(ruleRows.length, 3); // the trusted rule, then the unknown rule and its details row
-  assert.equal(ruleRows[0].children[7].children[0].className, "chip trusted");
-  assert.equal(ruleRows[0].attributes.title, undefined);
-  assert.equal(ruleRows[1].children[2].textContent, "Unknown");
-  assert.equal(ruleRows[1].children[2].children[0].textContent, "an operating cost is unknown");
-  assert.doesNotMatch(texts(ruleRows[1]).join(" "), /\$0\.00/);
-  assert.equal(ruleRows[1].children[7].children[0].className, "chip unknown");
-  assert.equal(ruleRows[1].attributes.title, "Blocked by placebo (mb/turns): fail");
-  assert.equal(ruleRows[2].className, "details");
-  assert.equal(ruleRows[2].children[0].textContent, "Blocked by placebo (mb/turns): fail");
+  assert.equal(ruleRows.length, 4);
+  assert.equal(ruleRows[0].children[7].children[0].className, "chip unknown");
+  assert.match(ruleRows[0].attributes.title, /estimate cache is stale/);
+  assert.match(ruleRows[1].children[0].textContent, /estimate cache is stale/);
+  assert.equal(ruleRows[2].children[2].textContent, "Unknown");
+  assert.equal(ruleRows[2].children[2].children[0].textContent, "an operating cost is unknown");
+  assert.doesNotMatch(texts(ruleRows[2]).join(" "), /\$0\.00/);
+  assert.equal(ruleRows[2].children[7].children[0].className, "chip unknown");
+  assert.equal(ruleRows[2].attributes.title, "Blocked by placebo (mb/turns): fail");
+  assert.equal(ruleRows[3].className, "details");
+  assert.equal(ruleRows[3].children[0].textContent, "Blocked by placebo (mb/turns): fail");
   const checkRows = $("check-rows").children;
   assert.deepEqual(checkRows.map((row) => row.children[2].children[0].className), ["chip not-shown", "chip fail", "chip pass"]);
   assert.equal(checkRows[0].children[4].textContent, "all learning decisions");
@@ -320,10 +322,14 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   poll();
   const trustedReport = report({});
   trustedReport.system = { ...trustedReport.system, n: known(-0.5, "trusted"), status: "trusted" };
+  trustedReport.rules = [{ rule: "ma/prompt", g: known(1, "trusted"), c: known(0.5, "trusted"), u: known(0.5, "trusted"), learning_cost: known(0.1, "trusted"),
+    utility_per_wake: known(0.25, "trusted"), clusters_per_arm: { delivered: 30, withheld: 31 }, status: "trusted", blocked_by: [] }];
   await succeed(requests.at(-1), true, 0, { estimate: { cache: "current", report: trustedReport } });
   assert.equal($("net-verdict").textContent, "▼ Costing money");
   assert.equal($("net").textContent, "-$0.50");
   assert.ok($("net").classList.contains("loss"));
   assert.equal($("system-status").className, "chip trusted");
   assert.equal($("system-blocked").textContent, "");
+  assert.equal($("rule-rows").children[0].children[7].children[0].className, "chip trusted");
+  assert.equal($("rule-rows").children[0].attributes.title, undefined);
 });

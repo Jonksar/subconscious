@@ -207,6 +207,9 @@ func (a app) reviewNotes(out io.Writer) error {
 }
 
 func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
+	if !a.learningEnabled() {
+		return false, nil
+	}
 	lock, err := a.lockReview(delivered.Job)
 	if err != nil {
 		return false, err
@@ -301,6 +304,9 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 		return err
 	}
 	defer lock.Close()
+	if !a.learningEnabled() {
+		return nil
+	}
 	if start.Agent != "" {
 		agent = start.Agent
 	}
@@ -399,6 +405,9 @@ type verdict struct {
 }
 
 func (a app) judgeNote(start ledgerRow, note, message, excerpt string) (verdict, error) {
+	if !a.learningEnabled() {
+		return verdict{}, errors.New("learning is disabled")
+	}
 	dir, err := os.MkdirTemp("", "subconscious-review-")
 	if err != nil {
 		return verdict{}, err

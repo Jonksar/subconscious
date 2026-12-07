@@ -11,6 +11,8 @@ import (
 )
 
 func TestFollowupQueueLivesOutsideSessionState(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	h := newHookHarness(t)
 	hookPlant(t, h.a.state, "session", "job", 0)
 	hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("session"))
@@ -28,6 +30,8 @@ func TestFollowupQueueLivesOutsideSessionState(t *testing.T) {
 }
 
 func TestFollowupUsesSeparateSlotFromResearch(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	h := newHookHarness(t)
 	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "2")
 	research := hookWriteLock(t, h.a.state, "session", os.Getpid(), 0)
@@ -60,6 +64,8 @@ func TestFollowupUsesSeparateSlotFromResearch(t *testing.T) {
 }
 
 func TestFollowupSlotAllowsNextNormalWake(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	for _, cap := range []int{1, 2} {
 		t.Run(fmt.Sprint(cap), func(t *testing.T) {
 			h := newHookHarness(t)
@@ -89,6 +95,8 @@ func TestFollowupSlotCannotCollideWithResearchSession(t *testing.T) {
 }
 
 func TestFollowupJudgeFailureRetriesOnce(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	for _, timeout := range []bool{false, true} {
 		t.Run(fmt.Sprint("timeout=", timeout), func(t *testing.T) {
 			h := newHookHarness(t)
@@ -132,6 +140,8 @@ func TestFollowupJudgeFailureRetriesOnce(t *testing.T) {
 }
 
 func TestFollowupSchedulesAfterLaterToolCalls(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	h := newHookHarness(t)
 	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "2")
 	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "1")
@@ -173,6 +183,8 @@ func TestFollowupSchedulesAfterLaterToolCalls(t *testing.T) {
 }
 
 func TestFollowupWaitsForDeliverySessionToolCalls(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	h := newHookHarness(t)
 	var started []string
 	h.a.spawnFollowup = func(path string) (int, error) {
@@ -217,6 +229,8 @@ func TestWriteFollowupsRemovesEmptyQueue(t *testing.T) {
 }
 
 func TestFollowupWorkerRemovesQueueLeftByInterruptedHook(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	h := newHookHarness(t)
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "exit 7"))
@@ -321,6 +335,8 @@ func TestUnchangedFollowupQueueIsNotWrittenByHook(t *testing.T) {
 }
 
 func TestFollowupRetriesAtMostOnceAndWritesVerdict(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	for _, tc := range []struct {
 		name     string
 		messages int
@@ -398,6 +414,8 @@ func TestVerdictGuards(t *testing.T) {
 }
 
 func TestFollowupAndReviewPublishOneVerdict(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	h := newHookHarness(t)
 	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")

@@ -151,9 +151,11 @@ func (r *fakeRunner) run(dir string, timeout time.Duration, name string, args ..
 	case strings.Contains(call, "remote.origin.url"):
 		return []byte("git@github.com:o/r.git\n"), 0, nil
 	case strings.Contains(call, "--head feat/a "):
-		return fmt.Appendf(nil, `[{"mergedAt":%q,"number":7}]`, time.Unix(int64(settleT+3*day), 0).UTC().Format(time.RFC3339)), 0, nil
+		return fmt.Appendf(nil, `[{"createdAt":%q,"mergedAt":%q,"headRefOid":"h0","commits":[{"oid":"h0"}]}]`,
+			time.Unix(int64(settleT), 0).UTC().Format(time.RFC3339), time.Unix(int64(settleT+3*day), 0).UTC().Format(time.RFC3339)), 0, nil
 	case strings.HasPrefix(call, "gh "):
-		return []byte("[]"), 0, nil
+		return fmt.Appendf(nil, `[{"createdAt":%q,"mergedAt":null,"headRefOid":"h0","commits":[{"oid":"h0"}]}]`,
+			time.Unix(int64(settleT), 0).UTC().Format(time.RFC3339)), 0, nil
 	}
 	return nil, -1, fmt.Errorf("unexpected %s", call)
 }
@@ -188,7 +190,7 @@ func ruleFixtureWith(t *testing.T, judged bool) (*settleFixture, string) {
 	f.rows(attempt("binding", "j2", "b2", settleT+170, .06)...)
 	f.rows(taskStarted(taskB, "feat/b", settleT+2*day, "s1"), taskSeen(taskB, "s1", 1, settleT+2*day),
 		map[string]any{"event": "task_admitted", "cluster": c, "task": taskB, "group": "late", "at": settleT + 2*day})
-	f.step("s1", "", "m0", settleT+5, "feat/a", .50, "m") // before the cluster starts
+	f.step("s1", "", "m0", settleT+5, "main", .50, "m") // before the cluster starts
 	f.step("s1", "", "m1", settleT+20, "feat/a", 1, "m")
 	f.step("s1", "", "m2", settleT+200, "feat/a", 2, "m")
 	f.step("s1", "", "m3", settleT+2*day+60, "feat/b", .25, "m")

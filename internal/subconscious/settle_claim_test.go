@@ -11,6 +11,8 @@ import (
 
 func TestSettleRecoverableClaimWaitsForLaterJudging(t *testing.T) {
 	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "3")
 	f, _ := ruleFixtureWith(t, false)
 	claim := filepath.Join(f.a.state, "notes", "s1", "j1.claimed-999999")

@@ -24,10 +24,9 @@ statistical modules listed there.
   the contrast under per-arm shifts (deltaA, deltaB) applied to missing and censored rows,
   search the smallest shift norm that flips a decision; return it and the direction. Reference:
   the `mice` delta-adjustment workflow.
-- `power.go`: minimum detectable effect for a cluster-randomised two-arm design, closed form
-  with design effect 1 + (m − 1)·rho as a bound, and by simulation through a supplied simulator;
-  the smallest difference an equivalence guard can rule out. Validate the closed form against
-  three textbook values (state the source).
+- `power.go`: minimum detectable effect by simulation through a supplied simulator, and the
+  smallest difference an equivalence guard can rule out. The adapter computes detectable
+  relative change in log-normal arm means with uncertainty in each arm's location and scale.
 - `calibrate.go`: (a) A/A: repeatedly split one arm's units at random (seeded) and collect the
   contrast posteriors; pass when their centres are centred on zero and intervals cover zero at
   the stated rate; (b) operating characteristics: replay a supplied sequential decision rule

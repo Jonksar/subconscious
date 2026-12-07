@@ -117,24 +117,26 @@ type settleJob struct {
 }
 
 type stepTask struct {
-	task string // empty when unattributed
+	task         string // empty when unattributed
+	unknownStart bool
 }
 
 type settleIndex struct {
-	in        settleInput
-	clusters  []*settleCluster
-	byID      map[string]*settleCluster
-	owner     map[segKey]string
-	segStarts map[string][]settleRow // segment_started per session, in ledger order
-	started   map[string]settleRow   // first task_started per task
-	jobs      map[string]*settleJob
-	jobOrder  []string
-	stepTask  []stepTask // parallel to in.steps
-	written   map[string]bool
-	accepts   map[string][]settleRow // acceptance_checked per task
-	switches  []settleRow
-	bindings  []settleBinding
-	attempts  []settleAttempt
+	in            settleInput
+	clusters      []*settleCluster
+	byID          map[string]*settleCluster
+	owner         map[segKey]string
+	segStarts     map[string][]settleRow // segment_started per session, in ledger order
+	started       map[string]settleRow   // first task_started per task
+	unknownStarts map[string]string
+	jobs          map[string]*settleJob
+	jobOrder      []string
+	stepTask      []stepTask // parallel to in.steps
+	written       map[string]bool
+	accepts       map[string][]settleRow // acceptance_checked per task
+	switches      []settleRow
+	bindings      []settleBinding
+	attempts      []settleAttempt
 }
 
 type settleBinding struct {
@@ -147,7 +149,7 @@ type settleBinding struct {
 func newSettleIndex(in settleInput) *settleIndex {
 	x := &settleIndex{in: in, byID: map[string]*settleCluster{}, segStarts: map[string][]settleRow{},
 		started: map[string]settleRow{}, jobs: map[string]*settleJob{}, written: map[string]bool{},
-		accepts: map[string][]settleRow{}}
+		accepts: map[string][]settleRow{}, unknownStarts: map[string]string{}}
 	ledger := make([]ledgerRow, len(in.rows))
 	for i, row := range in.rows {
 		ledger[i] = row.ledgerRow
@@ -452,59 +454,36 @@ func (x *settleIndex) attributeSteps() {
 		}
 		x.stepTask[i] = x.attributed(taskOfBranch(st.session, repo, branch, base))
 	}
-	x.dropBeforeFirstStep()
+	x.dropBeforeTaskStart()
 }
 
-// attributed names t as the step's candidate task; dropBeforeFirstStep decides.
 func (x *settleIndex) attributed(t task) stepTask { return stepTask{task: t.id()} }
 
-// dropBeforeFirstStep unattributes every step that precedes its task's first
-// step in its session. The first step is the one holding the tool_use the
-// session's first task_started or task_seen row names as step; without one
-// (a prompt hook precedes the steps), the first step on the task at or after
-// that row. A task never started, or never sighted in the session, has none.
-func (x *settleIndex) dropBeforeFirstStep() {
-	type pair struct{ session, task string }
-	sighting := map[pair]settleRow{}
-	for _, row := range x.in.rows {
-		if row.Event == "task_started" || row.Event == "task_seen" {
-			if _, ok := sighting[pair{row.Session, row.Task}]; !ok {
-				sighting[pair{row.Session, row.Task}] = row
-			}
-		}
-	}
-	byTool := map[pair]int{} // (session, tool_use id) → step index
+func (x *settleIndex) dropBeforeTaskStart() {
+	type pair struct{ session, tool string }
+	byTool := map[pair]int{}
 	for i, st := range x.in.steps {
 		for _, id := range st.toolUses {
 			byTool[pair{st.session, id}] = i
 		}
 	}
-	first := map[pair]float64{}
+	first := map[string]float64{}
+	for id, row := range x.started {
+		first[id] = row.At
+		if i, ok := byTool[pair{row.Session, row.extra.Step}]; row.extra.Step != "" && ok && x.stepTask[i].task == id {
+			first[id] = seconds(x.in.steps[i].at)
+		}
+	}
 	for i, st := range x.in.steps {
-		key := pair{st.session, x.stepTask[i].task}
-		if key.task == "" {
+		id := x.stepTask[i].task
+		if id == "" || st.boundary {
 			continue
 		}
-		start, seen := first[key]
-		if !seen {
-			row, ok := sighting[key]
-			if _, started := x.started[key.task]; !ok || !started {
-				start = math.Inf(1)
-			} else if j, found := byTool[pair{st.session, row.extra.Step}]; row.extra.Step != "" && found && x.in.steps[j].session == st.session {
-				start = seconds(x.in.steps[j].at)
-			} else {
-				start = row.At
-				for k, other := range x.in.steps { // steps are in time order
-					if other.session == st.session && x.stepTask[k].task == key.task && seconds(other.at) >= row.At {
-						start = seconds(other.at)
-						break
-					}
-				}
+		if start, known := first[id]; !known || seconds(st.at) < start {
+			if x.unknownStarts[id] == "" {
+				x.unknownStarts[id] = fmt.Sprintf("%s\x00%s\x00%s\x00%.9f", st.session, st.agentID, st.id, seconds(st.at))
 			}
-			first[key] = start
-		}
-		if seconds(st.at) < start {
-			x.stepTask[i] = stepTask{}
+			x.stepTask[i] = stepTask{unknownStart: true}
 		}
 	}
 }
@@ -523,6 +502,14 @@ type windowCost struct {
 
 func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []string) windowCost {
 	w := windowCost{total: sumCosts(), cohort: sumCosts(), byTask: map[string]bool{}}
+	for _, task := range cohort {
+		if witness := x.unknownStarts[task]; witness != "" {
+			w.steps = append(w.steps, witness)
+		}
+	}
+	if len(w.steps) > 0 {
+		w.reason = "unknown task start"
+	}
 	if coverage := x.in.coverage; coverage != nil {
 		for _, gap := range coverage.gaps {
 			if slices.Contains(c.Sessions, gap.session) && (gap.at.IsZero() || seconds(gap.at) >= from && seconds(gap.at) < to && x.clusterAt(gap.session, seconds(gap.at)) == c.ID) {
@@ -549,6 +536,13 @@ func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []st
 		}
 		w.steps = append(w.steps, fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%v", st.session, st.agentID, st.id, st.cost.known, st.cost.usd))
 		task := x.stepTask[i].task
+		if x.stepTask[i].unknownStart {
+			w.reason = "unknown task start"
+			w.steps = append(w.steps, fmt.Sprintf("%s\x00%s\x00%s\x00%.9f", st.session, st.agentID, st.id, at))
+		} else if witness := x.unknownStarts[task]; witness != "" {
+			w.reason = "unknown task start"
+			w.steps = append(w.steps, witness)
+		}
 		switch {
 		case !st.cost.known && w.reason == "":
 			w.reason = "unpriced step " + st.id
@@ -625,7 +619,7 @@ func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spe
 func (x *settleIndex) acceptance(cohort []string, from, to float64, censored bool) (accepted, missing int, lines []int) {
 	for _, id := range cohort {
 		row, ok := x.started[id]
-		if !ok || row.Kind != "branch" {
+		if !ok || row.Kind != "branch" || x.unknownStarts[id] != "" {
 			missing++
 			continue
 		}
@@ -750,7 +744,7 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 				row["arm"] = armWithheld
 			}
 			row["usd"], row["cohort_usd"] = w.total.pointer(), w.cohort.pointer()
-			pre := x.windowCost(c, c.Started, te, nil)
+			pre := x.windowCost(c, c.Started, te, cohort)
 			row["pre_usd"] = pre.total.pointer()
 			row["later_tasks"] = x.laterTasks(c, cohort, te, to)
 			s := x.spend(c, key, te, to)
@@ -807,9 +801,18 @@ func (x *settleIndex) acceptanceRow(kind string, c *settleCluster, agent, stimul
 	if missing == len(cohort) {
 		reason = "acceptance unreported"
 	}
+	var steps []string
+	for _, task := range cohort {
+		if witness := x.unknownStarts[task]; witness != "" {
+			steps = append(steps, witness)
+		}
+	}
+	if len(steps) > 0 {
+		reason, accepted, missing = "unknown task start", 0, len(cohort)
+	}
 	row := x.outcomeRow(kind, c, agent, stimulus, from, to, status, reason)
 	row["accepted"], row["tasks"], row["missing_tasks"] = accepted, len(cohort), missing
-	return x.finish(row, append(slices.Clone(c.lines), lines...), nil)
+	return x.finish(row, append(slices.Clone(c.lines), lines...), steps)
 }
 
 // finish drops unknown amounts, so unknown is never written as zero, and

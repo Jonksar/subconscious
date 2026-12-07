@@ -186,7 +186,7 @@ func defaultReportOptions() reportOptions {
 // an HTTP request.
 func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	now := a.clock()
-	rep := estimateReport{Generated: time.Unix(int64(now), 0).UTC(), Rules: []reportRule{}, Checks: []checkResult{}}
+	rep := estimateReport{Generated: dashboardTime(now).UTC(), Rules: []reportRule{}, Checks: []checkResult{}}
 	from := now - float64(opts.Days)*24*3600
 	rep.Window = [2]time.Time{time.Unix(int64(from), 0).UTC(), rep.Generated}
 	exp, err := a.readExperiment()
@@ -570,6 +570,9 @@ func acceptanceItems(acc reportAcceptance, reconErr error, contract bool) []repo
 			fmt.Sprintf("%d rows, $%.2f priced, %d unknown-cost rows", c.SpendTotal.Count, c.SpendTotal.USD, c.SpendTotal.UnknownCount)),
 		reportCheck("A4 closed clusters settled", float64(c.ClosedUnsettled), c.ClosedSettled+c.ClosedUnsettled > 0,
 			fmt.Sprintf("%d settled, %d not settled, %d open", c.ClosedSettled, c.ClosedUnsettled, c.OpenClusters)),
+		reportCheck("B1 provider price rows verified", 0, false, "No recorded comparison of every model/effective-date price row with provider-published rates."),
+		reportCheck("B2 billed usage hand-checked", 0, false, "No recorded hand count of at least 20 sessions compared with raw usage and host totalCostUSD."),
+		reportCheck("B3 settled outcomes hand-recomputed", 0, false, "No recorded hand recomputation of three settled outcomes per kind from transcripts."),
 		reportCheck("B steps priced", float64(unpriced), len(acc.Accuracy.Models) > 0,
 			fmt.Sprintf("%d models, %d unpriced model-steps", len(acc.Accuracy.Models), unpriced)),
 		reportCheck("B models with a price row", float64(len(acc.Accuracy.NoRow)), len(acc.Accuracy.Models) > 0,
@@ -607,8 +610,23 @@ func (a app) cachedEstimate() cachedEstimate {
 		return cachedEstimate{Cache: "unreadable", Reason: err.Error()}
 	}
 	c := cachedEstimate{Report: &rep, Cache: "current"}
-	if info, err := os.Stat(filepath.Join(a.state, "ledger.jsonl")); err == nil && info.ModTime().After(rep.Generated.Add(time.Second)) {
+	if info, err := os.Stat(filepath.Join(a.state, "ledger.jsonl")); err == nil && info.ModTime().After(rep.Generated) {
 		c.Cache, c.Reason = "stale", "the ledger changed after this estimate was generated"
+		untrust := func(n *reportNumber) {
+			n.Status = statusUnknown
+			n.BlockedBy = append(n.BlockedBy, "estimate cache is stale: "+c.Reason)
+		}
+		for _, n := range []*reportNumber{&rep.System.N, &rep.System.Gross, &rep.System.HoldoutMean, &rep.System.NonHoldoutMean, &rep.System.Spend} {
+			untrust(n)
+		}
+		rep.System.Status, rep.System.BlockedBy = rep.System.N.Status, rep.System.N.BlockedBy
+		for i := range rep.Rules {
+			rule := &rep.Rules[i]
+			for _, n := range []*reportNumber{&rule.G, &rule.C, &rule.U, &rule.Learning, &rule.UtilityPerWake} {
+				untrust(n)
+			}
+			rule.Status, rule.BlockedBy = rule.U.Status, rule.U.BlockedBy
+		}
 	}
 	return c
 }

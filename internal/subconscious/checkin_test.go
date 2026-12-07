@@ -221,6 +221,8 @@ func checkinDelivered(t *testing.T, a app, name string, at time.Time, transcript
 
 func checkinJudge(t *testing.T, answer string) string {
 	t.Helper()
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	workerEnv(t)
 	dir := t.TempDir()
 	t.Setenv("FAKE_RUN_DIR", dir)
@@ -439,6 +441,8 @@ func TestReviewRejectsInvalidJudgeAnswersAndCanRetry(t *testing.T) {
 }
 
 func TestReviewBatchCountsFailedJudges(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "exit 9"))
 	a := app{state: t.TempDir()}
@@ -455,6 +459,8 @@ func TestReviewBatchCountsFailedJudges(t *testing.T) {
 }
 
 func TestConcurrentReviewsJudgeEachNoteOnce(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
 sleep 0.05

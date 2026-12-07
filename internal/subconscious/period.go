@@ -57,6 +57,14 @@ func learningOff() bool {
 	return os.Getenv("SUBCONSCIOUS_LEARNING") == "0" || os.Getenv("SUBCONSCIOUS_WITHHOLD") == "0"
 }
 
+func (a app) learningEnabled() bool {
+	if learningOff() {
+		return false
+	}
+	e, err := a.readExperiment()
+	return err == nil && (e.Period == 0 || e.Learning)
+}
+
 // readExperiment reads experiment.json with the override applied. A missing
 // file is the zero experiment (period 0).
 func (a app) readExperiment() (experiment, error) {

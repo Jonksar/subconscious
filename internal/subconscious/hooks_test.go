@@ -261,8 +261,8 @@ func TestHookHoldoutDefersNotesFromEarlierCluster(t *testing.T) {
 				if output := hookRun(t, h.a, []string{"hook", via}, contractEvent("s1", cwd)); !strings.Contains(output, hookNote) {
 					t.Fatalf("ordinary delivery did not resume: %q", output)
 				}
-				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Job != "old" {
-					t.Fatalf("ordinary delivery follow-up: %v, %v", pending, err)
+				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+					t.Fatalf("learning-off delivery queued judging: %v, %v", pending, err)
 				}
 			})
 		}

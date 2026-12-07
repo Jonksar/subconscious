@@ -619,7 +619,7 @@ func (a app) deliver(session, via string, pending *[]followup, exp experiment) s
 			texts = append(texts, message)
 		}
 		for _, note := range shown { // a withheld note is not judged
-			if turns := followupTurns(); turns > 0 && pending != nil {
+			if turns := followupTurns(); turns > 0 && pending != nil && a.learningEnabled() {
 				*pending = append(*pending, followup{Job: note.Job, Agent: agentName(note.Agent), Delivered: delivered, TurnsLeft: turns})
 			}
 		}
