@@ -172,6 +172,22 @@ type mainStep struct {
 	read, write apiCost // main-model USD per token, as priceStep returns them
 	parts       []stepPart
 	boundary    bool
+	toolUses    []string // ids of the message's tool_use blocks, across its lines
+}
+
+func toolUseIDs(content json.RawMessage) []string {
+	var blocks []struct {
+		Type string `json:"type"`
+		ID   string `json:"id"`
+	}
+	_ = json.Unmarshal(content, &blocks)
+	var ids []string
+	for _, block := range blocks {
+		if block.Type == "tool_use" && block.ID != "" {
+			ids = append(ids, block.ID)
+		}
+	}
+	return ids
 }
 
 func transcriptRoot() string {
@@ -264,10 +280,10 @@ func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep,
 	coverage.MainFiles = len(mains)
 	// A message ID is counted once per session, across its main and subagent
 	// files. Main files go first, so a repeat in a subagent file is dropped.
-	seen := map[string]map[string]bool{}
-	seenIn := func(transcript string) map[string]bool {
+	seen := map[string]map[string]int{} // message id → 1 + its index in steps; -1 when not returned
+	seenIn := func(transcript string) map[string]int {
 		if seen[transcript] == nil {
-			seen[transcript] = map[string]bool{}
+			seen[transcript] = map[string]int{}
 		}
 		return seen[transcript]
 	}
@@ -290,7 +306,7 @@ func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep,
 
 // readStepFile appends one transcript's steps. A main transcript's sidechain
 // lines are skipped: subagent steps are read from their own files.
-func readStepFile(path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]bool, coverage *stepCoverage, steps []mainStep) []mainStep {
+func readStepFile(path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]int, coverage *stepCoverage, steps []mainStep) []mainStep {
 	file, err := os.Open(path)
 	if err != nil {
 		coverage.Unreadable = append(coverage.Unreadable, path)
@@ -328,17 +344,21 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 					skip.Synthetic++
 				case l.Message.ID == "":
 					skip.NoID++
-				case seen[l.Message.ID]: // the host writes one line per content block
+				case seen[l.Message.ID] != 0: // the host writes one line per content block
 					skip.RepeatedID++
+					if i := seen[l.Message.ID] - 1; i >= 0 {
+						steps[i].toolUses = append(steps[i].toolUses, toolUseIDs(l.Message.Content)...)
+					}
 				case bounded && st.at.IsZero():
-					seen[l.Message.ID] = true
+					seen[l.Message.ID] = -1
 					coverage.untimed[transcript] = true
 					skip.NoTimestamp++
 				case !inWindow:
-					seen[l.Message.ID] = true
+					seen[l.Message.ID] = -1
 					skip.OutsideWindow++
 				default:
-					seen[l.Message.ID] = true
+					seen[l.Message.ID] = len(steps) + 1
+					st.toolUses = toolUseIDs(l.Message.Content)
 					if usage := bytes.TrimSpace(l.Message.Usage); len(usage) == 0 || string(usage) == "null" {
 						coverage.NoUsage++
 					}
