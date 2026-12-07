@@ -108,6 +108,7 @@ func (a app) runHook(name string, in io.Reader, out, stderr io.Writer) {
 	if event.Session == "" || os.Getenv(childEnv) != "" {
 		return
 	}
+	defer a.scheduleSettle() // starts settlement detached when a window has ended; never waits
 	if name == "session" {
 		if err := a.recordSegment(*event); err != nil {
 			fmt.Fprintln(stderr, err)

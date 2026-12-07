@@ -135,6 +135,8 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			return reportError(stderr, a.valueCLI(args[1:], out, stderr))
 		case "experiment":
 			return reportError(stderr, a.experimentCLI(args[1:], out))
+		case "settle":
+			return reportError(stderr, a.settleCLI(args[1:], out))
 		case "inventor":
 			return reportError(stderr, a.inventorCLI(args[1:], out))
 		case "inventor-background":
@@ -187,6 +189,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  revive NAME")
 			fmt.Fprintln(out, "  utility {show [BASIS],replay [BASIS],record FILE}")
 			fmt.Fprintln(out, "  experiment show [SESSION|--audit]")
+			fmt.Fprintln(out, "  settle [--dry-run | --reconcile DAYS]")
 
 			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
 			fmt.Fprintln(out, "  inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")

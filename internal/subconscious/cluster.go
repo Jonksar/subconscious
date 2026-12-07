@@ -38,7 +38,8 @@ type cluster struct {
 	WindowEnds    float64       `json:"window_ends"`
 	Sessions      []string      `json:"sessions"`
 	Tasks         []clusterTask `json:"tasks"`
-	Closed        string        `json:"closed,omitempty"` // complete or collision
+	Closed        string        `json:"closed,omitempty"`  // complete or collision
+	Settled       bool          `json:"settled,omitempty"` // every outcome written by settlement
 }
 
 // due reports an open cluster whose admission and window have both ended.
@@ -362,6 +363,7 @@ type memClusters struct {
 	order    []string
 	started  int
 	segments map[[2]string]string // (session, segment) → coverage bucket
+	owners   map[segKey]string    // (session, segment) → the cluster it ran in, for settlement
 }
 
 func (m *memClusters) context(session string) contextState { return m.contexts[session] }
@@ -388,6 +390,9 @@ func (m *memClusters) cover(session string, ctx contextState) {
 	}
 	if current := m.segments[key]; current == "" || rank[bucket] > rank[current] {
 		m.segments[key] = bucket
+	}
+	if own := (segKey{session, ctx.Segment}); ctx.Cluster != "" && m.owners[own] == "" {
+		m.owners[own] = ctx.Cluster
 	}
 }
 
@@ -420,7 +425,7 @@ type replayed struct {
 
 func replayClusters(rows []ledgerRow, set clusterSettings) replayed {
 	m := &memClusters{contexts: map[string]contextState{}, tasks: map[string]taskState{},
-		clusters: map[string]cluster{}, segments: map[[2]string]string{}}
+		clusters: map[string]cluster{}, segments: map[[2]string]string{}, owners: map[segKey]string{}}
 	out := replayed{store: m}
 	type info struct{ kind, workspace string }
 	tasks := map[string]info{}
