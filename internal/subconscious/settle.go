@@ -636,8 +636,11 @@ func (a app) settleCLI(args []string, out io.Writer) error {
 		return err
 	case len(args) == 1 && args[0] == a.state: // the detached run a hook started
 		defer os.Remove(filepath.Join(a.state, "running", settleLock))
-		_, err := a.settle(settleOptions{runner: execRunner{}}, io.Discard)
-		return err
+		run, err := a.settle(settleOptions{runner: execRunner{}}, io.Discard)
+		if err != nil {
+			return err
+		}
+		return a.refreshAfterSettle(run, defaultReportOptions())
 	case len(args) == 2 && args[0] == "--reconcile":
 		days, err := strconv.Atoi(args[1])
 		if err != nil || days < 1 {
@@ -650,6 +653,18 @@ func (a app) settleCLI(args []string, out io.Writer) error {
 		return err
 	}
 	return fmt.Errorf("usage: subconscious settle [--dry-run | --reconcile DAYS]")
+}
+
+// refreshAfterSettle rewrites the estimate cache when settlement wrote an
+// outcome. It runs in the detached settle process, never in a hook.
+func (a app) refreshAfterSettle(run settleRun, opts reportOptions) error {
+	for _, row := range run.rows {
+		if row["event"] == "outcome_settled" {
+			_, err := a.refreshEstimate(opts)
+			return err
+		}
+	}
+	return nil
 }
 
 func (a app) reconcileDays(days int) (reconcileReport, error) {

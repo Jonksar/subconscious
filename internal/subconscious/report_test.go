@@ -1,0 +1,264 @@
+package subconscious
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// reportState writes rows as the ledger of a fresh state directory with no
+// transcripts and no price card, and returns the app at a fixed clock.
+func reportState(t *testing.T, rows []settleRow, at float64) app {
+	t.Helper()
+	state := t.TempDir()
+	t.Setenv("SUBCONSCIOUS_STATE", state)
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	var ledger bytes.Buffer
+	for _, r := range rows {
+		ledger.Write(r.raw)
+		ledger.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(state, "ledger.jsonl"), ledger.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return app{state: state, now: func() float64 { return at }}
+}
+
+func quickReportOptions() reportOptions {
+	o := defaultReportOptions()
+	o.Model = testModelOptions(3)
+	o.Model.SkipAcceptance = true
+	o.Checks = quickCheckSettings()
+	o.Checks.UnmeasuredShare = nil
+	return o
+}
+
+// zeroForUnknown finds a number rendered as 0 next to a reason: an unknown
+// written as zero.
+var zeroMean = regexp.MustCompile(`"mean":\s*0[,}]`)
+
+// TestEstimatePayloadFromSettledOutcomes: the payload's numbers are the
+// estimator's, a rule blocked by a failing check is unknown with that check in
+// blocked_by, and nothing is trusted while a system check is not shown.
+func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
+	outs, rows := newDeployment(60).rows(t)
+	a := reportState(t, rows, 1e9)
+	opts := quickReportOptions()
+	rep, err := a.buildEstimate(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mo := opts.Model
+	mo.Holdout = defaultExperimentSettings.HoldoutP
+	fit, err := fitModel(outs, mo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _, _, _ := fit.summary("N")
+	if rep.System.N.Mean == nil || *rep.System.N.Mean != want {
+		t.Errorf("N %v, want the estimator's %v", rep.System.N.Mean, want)
+	}
+	rule := rep.Rules[0]
+	g, _, _, _ := fit.summary("G/" + rule.Rule)
+	if rule.G.Mean == nil || *rule.G.Mean != g {
+		t.Errorf("G %v, want %v", rule.G.Mean, g)
+	}
+	if rule.Clusters[armDelivered]+rule.Clusters[armWithheld] == 0 {
+		t.Errorf("no clusters per arm: %v", rule.Clusters)
+	}
+	if rep.Waiting != nil {
+		t.Errorf("waiting with settled outcomes: %+v", rep.Waiting)
+	}
+	// Sixty clusters show no model-based system check, so nothing is trusted.
+	for _, n := range []reportNumber{rep.System.N, rule.G, rule.C, rule.U} {
+		if n.Status == statusTrusted || len(n.BlockedBy) == 0 {
+			t.Errorf("trusted or unblocked with system checks not shown: %+v", n)
+		}
+	}
+	if rep.System.Status != statusUnknown || !slices.ContainsFunc(rep.System.BlockedBy, func(s string) bool { return strings.HasPrefix(s, "balance") }) {
+		t.Errorf("system %s blocked by %v", rep.System.Status, rep.System.BlockedBy)
+	}
+	if len(rep.Checks) == 0 {
+		t.Error("no checks")
+	}
+
+	// A rule blocked by a failing check names it; with every check passing it is trusted.
+	x := newSettleIndex(settleInput{rows: rows, set: a.clusterSettings()})
+	passing := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
+	failing := append(slices.Clone(passing), checkResult{Name: "placebo", Scope: rule.Rule, Status: checkFail,
+		Blocks: []string{"G/" + rule.Rule, "U/" + rule.Rule}})
+	blocked := reportRulesOf(outs, rows, x, fit, failing, "")[0]
+	if blocked.Status != statusUnknown || len(blocked.BlockedBy) != 1 || !strings.HasPrefix(blocked.BlockedBy[0], "placebo") {
+		t.Errorf("failing placebo: %s %v", blocked.Status, blocked.BlockedBy)
+	}
+	if ok := reportRulesOf(outs, rows, x, fit, passing, "")[0]; ok.G.Status != statusTrusted || ok.U.Status != statusTrusted {
+		t.Errorf("every check passing: G %s, U %s", ok.G.Status, ok.U.Status)
+	}
+}
+
+// TestEstimatePayloadEmptyStates: an empty ledger, and one with clusters but
+// none settled, give the empty state and no zero standing in for an unknown.
+func TestEstimatePayloadEmptyStates(t *testing.T) {
+	start := 1.7e9
+	started := func(id string, at float64) settleRow {
+		raw, _ := json.Marshal(map[string]any{"event": "cluster_started", "cluster": id, "session": "s", "segment": 1,
+			"period": 1, "holdout": false, "holdout_p": 0.1, "tasks": []string{"t"}, "workspace": "w", "at": at})
+		row, _ := parseSettleRow(0, raw)
+		return row
+	}
+	for _, c := range []struct {
+		name   string
+		rows   []settleRow
+		reason string
+	}{
+		{"empty ledger", nil, reasonNoRowsSeen},
+		{"clusters, none settled", []settleRow{started("c1", start), started("c2", start+60)}, reasonNoSettled},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := reportState(t, c.rows, start+3600)
+			rep, err := a.buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Waiting == nil || rep.Waiting.Reason != c.reason {
+				t.Fatalf("waiting %+v, want %q", rep.Waiting, c.reason)
+			}
+			if c.rows != nil {
+				set := a.clusterSettings()
+				want := time.Unix(int64(start+set.Admission+set.Horizon), 0).UTC()
+				if rep.Waiting.ClustersStarted != 2 || rep.Waiting.FirstCanClose == nil || !rep.Waiting.FirstCanClose.Equal(want) {
+					t.Errorf("waiting %+v, first close want %v", rep.Waiting, want)
+				}
+			}
+			if rep.System.N.Mean != nil || rep.System.N.Reason == "" || rep.System.Status != statusUnknown {
+				t.Errorf("N %+v", rep.System.N)
+			}
+			body, _ := json.Marshal(rep)
+			if zeroMean.Match(body) {
+				t.Errorf("an unknown rendered as 0: %s", body)
+			}
+			if rep.Rules == nil || rep.Checks == nil {
+				t.Error("rules or checks null instead of empty")
+			}
+			for _, i := range rep.Acceptance.Items {
+				if i.Status == itemOK && strings.HasPrefix(i.Name, "A4") {
+					t.Errorf("%s ok with nothing closed", i.Name)
+				}
+			}
+		})
+	}
+}
+
+// TestEstimateCoverageSumsAndUnpricedModels: step buckets sum to the total,
+// and a model without a price row shows 100% unknown and is listed.
+func TestEstimateCoverageSumsAndUnpricedModels(t *testing.T) {
+	a := reportState(t, nil, float64(valueT0.Add(time.Hour).Unix()))
+	root := os.Getenv("SUBCONSCIOUS_TRANSCRIPTS")
+	if err := os.Mkdir(filepath.Join(root, "p"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var tr transcript
+	tr.step("m").step("m").step("unlisted")
+	if err := os.WriteFile(filepath.Join(root, "p", "s.jsonl"), []byte(tr.text()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	card := filepath.Join(t.TempDir(), "rates.json")
+	if err := writeJSON(card, valueBook); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"event": "segment_started", "session": "s", "segment": 1, "cause": "start", "at": valueT0.Unix() + 90})
+	rep, err := a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := rep.Acceptance.Coverage
+	count, usd, unknown := 0, 0.0, 0
+	for _, b := range c.StepBuckets {
+		count, usd, unknown = count+b.Count, usd+b.USD, unknown+b.UnknownCount
+	}
+	if count != c.StepTotal.Count || unknown != c.StepTotal.UnknownCount || !closeTo(usd, c.StepTotal.USD) || c.StepTotal.Count != 3 {
+		t.Errorf("buckets %d/%d/%v, total %+v", count, unknown, usd, c.StepTotal)
+	}
+	if c.AssistantLines != c.Steps+c.Skipped.total() {
+		t.Errorf("lines %d, steps %d + skipped %d", c.AssistantLines, c.Steps, c.Skipped.total())
+	}
+	var unlisted *modelSpend
+	for i, m := range rep.Acceptance.Accuracy.Models {
+		if m.Model == "unlisted" {
+			unlisted = &rep.Acceptance.Accuracy.Models[i]
+		}
+	}
+	if unlisted == nil || unlisted.UnknownShare != 1 || unlisted.Priced != 0 {
+		t.Errorf("unlisted model %+v", unlisted)
+	}
+	if !slices.Equal(rep.Acceptance.Accuracy.NoRow, []string{"unlisted"}) ||
+		len(rep.Acceptance.Accuracy.Rows) != 1 || rep.Acceptance.Accuracy.Rows[0].Version != "v1" {
+		t.Errorf("rows %v, no row %v", rep.Acceptance.Accuracy.Rows, rep.Acceptance.Accuracy.NoRow)
+	}
+	byName := map[string]reportItem{}
+	for _, i := range rep.Acceptance.Items {
+		byName[i.Name] = i
+	}
+	if i := byName["B models with a price row"]; i.Status != itemGap || i.Number == nil || *i.Number != 1 {
+		t.Errorf("price row item %+v", i)
+	}
+	if i := byName["A1 assistant lines accounted"]; i.Status != itemOK {
+		t.Errorf("lines item %+v", i)
+	}
+}
+
+// TestEstimateCLIRefreshWritesTheCache: --refresh writes estimate.json and
+// --json prints the same payload.
+func TestEstimateCLIRefreshWritesTheCache(t *testing.T) {
+	a := reportState(t, nil, 1.7e9)
+	var out, errOut bytes.Buffer
+	if code := a.run([]string{"estimate", "--refresh", "--json"}, nil, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	var printed, cached estimateReport
+	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
+		t.Fatal(err)
+	}
+	if err := readJSON(a.estimatePath(), &cached); err != nil {
+		t.Fatal(err)
+	}
+	if !printed.Generated.Equal(cached.Generated) || cached.Waiting == nil {
+		t.Errorf("printed %v, cached %+v", printed.Generated, cached.Waiting)
+	}
+	out.Reset()
+	if code := a.run([]string{"estimate"}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "unknown") {
+		t.Errorf("table exit %d:\n%s", code, out.String())
+	}
+	if code := a.run([]string{"estimate", "--bogus"}, nil, &out, &errOut); code == 0 {
+		t.Error("bad arguments accepted")
+	}
+}
+
+// TestSettleRefreshesTheCacheAfterOutcomes: the detached settle run rewrites
+// estimate.json only when it wrote an outcome.
+func TestSettleRefreshesTheCacheAfterOutcomes(t *testing.T) {
+	a := reportState(t, nil, 1.7e9)
+	acceptance := settleRun{rows: []map[string]any{{"event": "acceptance_checked"}}}
+	if err := a.refreshAfterSettle(acceptance, quickReportOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(a.estimatePath()); !os.IsNotExist(err) {
+		t.Fatalf("cache written without an outcome: %v", err)
+	}
+	outcome := settleRun{rows: []map[string]any{{"event": "outcome_settled"}}}
+	if err := a.refreshAfterSettle(outcome, quickReportOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(a.estimatePath()); err != nil {
+		t.Fatalf("cache not written after an outcome: %v", err)
+	}
+}

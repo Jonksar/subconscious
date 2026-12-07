@@ -1065,9 +1065,9 @@ func printCheckTable(w io.Writer, rep checkReport) error {
 
 // ---- command line ----
 
-// estimateCLI is `subconscious estimate --checks [--replicates N] [--seed S]`:
+// checksCLI is `subconscious estimate --checks [--replicates N] [--seed S]`:
 // the checks over the settled outcomes in the ledger, as a table and JSON.
-func (a app) estimateCLI(args []string, out io.Writer) error {
+func (a app) checksCLI(args []string, out io.Writer) error {
 	const use = "usage: subconscious estimate --checks [--replicates N] [--seed S]"
 	if len(args) == 0 || args[0] != "--checks" || len(args)%2 != 1 {
 		return errors.New(use)
