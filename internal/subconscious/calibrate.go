@@ -122,9 +122,9 @@ type aaResult struct {
 // aaBalance splits rows' units in two halves at random, splits times, and
 // fits each split. Pass: |mean centre| ≤ 2.58 standard errors and coverage
 // not below nominal at the 1% level. Units fewer than 2·minUnits: not shown.
-func aaBalance(rows []obsRow, fit contrastFitter, splits, minUnits int, nominal float64, seed uint64) (aaResult, error) {
+func aaBalance(rows []obsRow, fit contrastFitter, splits, minUnits int, nominal float64, seed uint64, child string) (aaResult, error) {
 	res := aaResult{Nominal: nominal, Verdict: verdictNotShown}
-	ids := units(rows)
+	ids := units(comparisonRows(rows, child))
 	if len(ids) < 2*minUnits || splits < 2 {
 		res.Reason = fmt.Sprintf("%d units, need %d for two halves of %d", len(ids), 2*minUnits, minUnits)
 		return res, nil
@@ -135,8 +135,13 @@ func aaBalance(rows []obsRow, fit contrastFitter, splits, minUnits int, nominal 
 		order := slices.Clone(ids)
 		rng.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
 		half := map[string]bool{}
-		for _, u := range order[:len(order)/2] {
-			half[u] = true
+		for i, u := range order {
+			half[u] = i < len(order)/2
+		}
+		for _, row := range rows {
+			if _, ok := half[row.Unit]; !ok {
+				half[row.Unit] = rng.Float64() < 0.5
+			}
 		}
 		split := slices.Clone(rows)
 		for i := range split {
@@ -203,6 +208,8 @@ type ocSettings struct {
 	// Treated gives the probability that a unit of a block is treated; nil
 	// means one half.
 	Treated func(block int) float64
+	Child   string
+	Assign  func(rows []obsRow, rng *rand.Rand)
 	Truth   func(rows []obsRow, observedBlock int, effect func(float64) float64) (contrast, utility float64, known bool)
 }
 
@@ -268,19 +275,29 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 				pool = append(pool, r)
 			}
 		}
-		arm := map[string]bool{}
-		for _, r := range pool {
-			if _, ok := arm[r.Unit]; !ok {
-				arm[r.Unit] = rng.Float64() < treated(r.Block)
+		if s.Assign != nil {
+			s.Assign(pool, rng)
+		} else {
+			arm := map[string]bool{}
+			for _, row := range pool {
+				if _, ok := arm[row.Unit]; !ok {
+					arm[row.Unit] = rng.Float64() < treated(row.Block)
+				}
+			}
+			for i := range pool {
+				pool[i].Treated = arm[pool[i].Unit]
 			}
 		}
 		cut := math.Inf(-1)
 		if inj.TailQuantile > 0 {
 			var observed []float64
-			for _, r := range pool {
+			for _, r := range comparisonRows(pool, s.Child) {
 				if !r.Missing {
 					observed = append(observed, r.Value)
 				}
+			}
+			if len(observed) == 0 {
+				return res, errors.New("calibrate: no observed values for injection")
 			}
 			slices.Sort(observed)
 			cut = stat.Quantile(inj.TailQuantile, stat.Empirical, observed, nil)
@@ -293,9 +310,7 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 		}
 		potential := slices.Clone(pool)
 		for i := range pool {
-			pool[i].Treated = arm[pool[i].Unit]
-			potential[i].Treated = pool[i].Treated
-			if pool[i].Treated && !pool[i].Missing {
+			if pool[i].Child == s.Child && pool[i].Treated && !pool[i].Missing {
 				pool[i].Value = effect(pool[i].Value)
 			}
 		}
@@ -310,7 +325,7 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 				return s.Truth(potential, block, effect)
 			}
 			truth, n := 0.0, 0
-			for _, row := range sub {
+			for _, row := range comparisonRows(sub, s.Child) {
 				if !row.Missing {
 					truth += row.Value - effect(row.Value)
 					n++
@@ -351,7 +366,7 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 					sub = append(sub, r)
 				}
 			}
-			if !enoughUnits(sub, s.MinUnits) {
+			if !enoughUnits(comparisonRows(sub, s.Child), s.MinUnits) {
 				continue
 			}
 			fitted, err := fit(sub, s.Seed^uint64(rep)<<20^uint64(bi))
@@ -390,7 +405,7 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 					finalRows = append(finalRows, row)
 				}
 			}
-			if enoughUnits(finalRows, s.MinUnits) {
+			if enoughUnits(comparisonRows(finalRows, s.Child), s.MinUnits) {
 				fitted, err := fit(finalRows, s.Seed^uint64(rep)<<20^0xfffff)
 				if err != nil {
 					return res, err
@@ -423,14 +438,14 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 	return res, nil
 }
 
-// ocVerdict judges a replay: not shown below minReplicates or without
-// intervals; failed when a wrong-call rate is above target at the one-sided 1%
+// ocVerdict judges a replay: not shown below minReplicates attempted
+// replicates or evaluated intervals; failed when a wrong-call rate is above target at the one-sided 1%
 // level, or interval coverage differs from nominal at the two-sided 1% level;
 // passed when both rates are at most target and coverage is consistent with
 // nominal; not shown otherwise (a rate above target that the replicates
 // cannot yet tell from it).
 func ocVerdict(r ocResult, target, nominal float64, minReplicates int) standing {
-	if r.Replicates < minReplicates || r.Intervals == 0 || r.FailedFits > 0 {
+	if r.Replicates < minReplicates || r.Intervals < minReplicates || r.FailedFits > 0 {
 		return verdictNotShown
 	}
 	above := func(k int) bool {
@@ -443,6 +458,16 @@ func ocVerdict(r ocResult, target, nominal float64, minReplicates int) standing 
 		return verdictPassed
 	}
 	return verdictNotShown
+}
+
+func comparisonRows(rows []obsRow, child string) []obsRow {
+	var selected []obsRow
+	for _, row := range rows {
+		if row.Child == child {
+			selected = append(selected, row)
+		}
+	}
+	return selected
 }
 
 // enoughUnits reports whether both arms have at least min observed units.

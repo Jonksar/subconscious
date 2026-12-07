@@ -168,9 +168,9 @@ func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
 		return in, nil // no contract rows: no cluster to settle
 	}
 	var coverage stepCoverage
-	in.steps, coverage, err = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Time{}, book)
+	in.steps, coverage = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Time{}, book)
 	in.coverage = &coverage
-	return in, err
+	return in, nil
 }
 
 // settle checks acceptance for open tasks of unsettled clusters and writes the
@@ -634,11 +634,19 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 			items = append(items, spendItem{x.jobBucket(j, "research"), apiCost{}})
 		}
 	}
-	attempts := map[string]bool{}
-	for _, row := range x.in.rows {
-		if row.Event == "utility_attempt_finished" {
-			attempts[row.Attempt] = true
+	for _, at := range x.attempts {
+		row := x.in.rows[at.line]
+		if row.At < from || row.At >= to {
+			continue
 		}
+		bucket := "no cluster: " + strings.TrimPrefix(row.Event, "utility_attempt_")
+		if at.phase != "" {
+			bucket = "no cluster: " + at.phase
+		}
+		if j := x.jobs[at.job]; j != nil && (at.phase == "binding" || at.phase == "judge") {
+			bucket = x.jobBucket(j, at.phase)
+		}
+		items = append(items, spendItem{bucket, at.cost})
 	}
 	for _, row := range x.in.rows {
 		if row.At < from || row.At >= to {
@@ -654,12 +662,7 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 			}
 			items = append(items, spendItem{x.jobBucket(j, "research"), x.researchCost(row, j)})
 			continue
-		case "utility_attempt_started":
-			if row.Attempt == "" || attempts[row.Attempt] {
-				continue
-			}
-			cost = apiCost{} // never finished: its cost is unknown
-		case "utility_attempt_finished", "inventor_call_finished":
+		case "inventor_call_finished":
 			cost = known(row.Calls, x.in.book, dashboardTime(row.At), "")
 		default:
 			continue
@@ -667,9 +670,6 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 		bucket := "no cluster: " + strings.TrimPrefix(row.Event, "utility_attempt_")
 		if row.Phase != "" {
 			bucket = "no cluster: " + row.Phase
-		}
-		if j := x.jobs[row.Job]; j != nil && (row.Phase == "binding" || row.Phase == "judge") {
-			bucket = x.jobBucket(j, row.Phase)
 		}
 		items = append(items, spendItem{bucket, cost})
 	}
@@ -754,9 +754,7 @@ func (a app) reconcileDaysCoverage(days int) (reconcileReport, stepCoverage, err
 		return reconcileReport{}, stepCoverage{}, err
 	}
 	var coverage stepCoverage
-	if in.steps, coverage, err = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Unix(int64(now)+1, 0), in.book); err != nil {
-		return reconcileReport{}, coverage, err
-	}
+	in.steps, coverage = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Unix(int64(now)+1, 0), in.book)
 	in.coverage = &coverage
 	report, err := reconcile(newSettleIndex(in), from, now)
 	return report, coverage, err

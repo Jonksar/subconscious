@@ -50,10 +50,10 @@ func TestUnmeasuredSpendRequiresCompleteCoverage(t *testing.T) {
 	}{
 		{name: "complete"},
 		{name: "unknown outside-window cost", unknown: 1},
-		{name: "unreadable transcript", coverage: stepCoverage{Unreadable: []string{"unreadable.jsonl"}}},
-		{name: "bad transcript line", coverage: stepCoverage{BadLines: 1}},
-		{name: "missing timestamp", coverage: stepCoverage{Skipped: skipCounts{NoTimestamp: 1}}},
-		{name: "missing message ID", coverage: stepCoverage{Skipped: skipCounts{NoID: 1}}},
+		{name: "unreadable transcript", coverage: stepCoverage{Unreadable: []string{"unreadable.jsonl"}, gaps: []stepGap{{session: "s", reason: "unreadable transcript"}}}},
+		{name: "bad transcript line", coverage: stepCoverage{BadLines: 1, gaps: []stepGap{{session: "s", reason: "unparsed transcript call"}}}},
+		{name: "missing timestamp", coverage: stepCoverage{Skipped: skipCounts{NoTimestamp: 1}, gaps: []stepGap{{session: "s", reason: "untimed transcript call"}}}},
+		{name: "missing message ID", coverage: stepCoverage{Skipped: skipCounts{NoID: 1}, gaps: []stepGap{{session: "s", reason: "unparsed transcript call"}}}},
 		{name: "reconciliation failed", err: errors.New("unreconciled")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,6 +66,30 @@ func TestUnmeasuredSpendRequiresCompleteCoverage(t *testing.T) {
 				}
 			} else if share != nil {
 				t.Fatalf("incomplete coverage claimed unmeasured spend share %v", *share)
+			}
+		})
+	}
+}
+
+func TestUnmeasuredSpendIgnoresDatedGapsOutsideWindow(t *testing.T) {
+	for _, offset := range []time.Duration{-time.Hour, 0, time.Minute, time.Hour} {
+		t.Run(offset.String(), func(t *testing.T) {
+			root := stepsRoot(t, []string{stepLine("priced", "m", valueT0.Add(time.Minute), nil), stepLine("", "m", valueT0.Add(offset), nil)}, nil)
+			_, coverage, err := readSteps(root, valueT0, valueT0.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if coverage.Skipped.NoID != 1 {
+				t.Fatal("raw missing-ID coverage was discarded")
+			}
+			r := reconcileReport{StepTotal: reconcileBucket{Steps: 1, USD: 1}, Steps: map[string]*reconcileBucket{bucketMeasured: {Steps: 1, USD: 1}}}
+			share := unmeasuredShare(coverage, r, nil)
+			if offset < 0 || offset >= time.Hour {
+				if share == nil || *share != 0 {
+					t.Fatalf("old/outside gap blocked current spend share: %v", share)
+				}
+			} else if share != nil {
+				t.Fatalf("current-window gap produced spend share: %v", *share)
 			}
 		})
 	}

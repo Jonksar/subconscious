@@ -28,7 +28,7 @@ func logNormalRows(n, strata, blocks int, sigma float64, seed uint64) []obsRow {
 func TestAABalancePassesAndBiasFails(t *testing.T) {
 	rows := logNormalRows(400, 8, 2, 0.8, 31)
 	fit := bootstrapContrast(400)
-	res, err := aaBalance(rows, fit, 200, 30, 0.9, 7)
+	res, err := aaBalance(rows, fit, 200, 30, 0.9, 7, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,13 +43,13 @@ func TestAABalancePassesAndBiasFails(t *testing.T) {
 		}
 		return d, err
 	}
-	if res, _ := aaBalance(rows, biased, 200, 30, 0.9, 7); res.Verdict != verdictFailed {
+	if res, _ := aaBalance(rows, biased, 200, 30, 0.9, 7, ""); res.Verdict != verdictFailed {
 		t.Errorf("biased fitter: %s", res.Verdict)
 	}
-	if res, _ := aaBalance(rows[:40], fit, 200, 30, 0.9, 7); res.Verdict != verdictNotShown {
+	if res, _ := aaBalance(rows[:40], fit, 200, 30, 0.9, 7, ""); res.Verdict != verdictNotShown {
 		t.Errorf("40 units: %s", res.Verdict)
 	}
-	again, _ := aaBalance(rows, fit, 200, 30, 0.9, 7)
+	again, _ := aaBalance(rows, fit, 200, 30, 0.9, 7, "")
 	if again != res {
 		t.Error("same seed, different A/A result")
 	}
@@ -226,5 +226,16 @@ func TestOperatingCharacteristicsNeedsPairedUtility(t *testing.T) {
 	}
 	if res.FailedFits == 0 || res.Keeps != 0 || res.Retires != 0 || ocVerdict(res, 0.05, 0.9, 1) != verdictNotShown {
 		t.Errorf("missing utility manufactured decisions or a pass: %+v", res)
+	}
+}
+
+func TestCalibrationNeedsEnoughEvaluatedIntervals(t *testing.T) {
+	partial := ocResult{Replicates: 100, Intervals: 1, Covered: 1}
+	if got := ocVerdict(partial, 0.05, 0.9, 100); got != verdictNotShown {
+		t.Errorf("one evaluated interval out of 100 attempts: %s", got)
+	}
+	complete := ocResult{Replicates: 100, Intervals: 100, Covered: 90}
+	if got := ocVerdict(complete, 0.05, 0.9, 100); got != verdictPassed {
+		t.Errorf("100 evaluated calibrated intervals: %s", got)
 	}
 }

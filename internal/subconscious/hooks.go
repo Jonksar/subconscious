@@ -254,6 +254,9 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		exp.Learning = exp.Learning && !learningOff()
 	}
 	assignment := a.contextAssignment(exp, session, event.Cwd, now)
+	if assignment.store.err != nil {
+		return assignment.store.err
+	}
 	if recoveryErr != nil {
 		if assignment.live {
 			return recoveryErr
@@ -564,11 +567,6 @@ func (a app) deliver(session, via string, pending *[]followup, exp experiment) s
 	assignment := a.contextAssignment(exp, session, nil, a.clock())
 	if assignment.store.err != nil || assignment.holdout() {
 		return ""
-	}
-	if exp.Learning && assignment.cluster != "" {
-		if _, ok := assignment.store.cluster(assignment.cluster); !ok {
-			return ""
-		}
 	}
 	a.pruneBindings()
 	notes := filepath.Join(a.state, "notes", session)

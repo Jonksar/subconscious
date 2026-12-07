@@ -246,6 +246,30 @@ func TestPriceStepPricesEachIterationAtItsOwnModel(t *testing.T) {
 	}
 }
 
+func TestReadStepsUnidentifiedAdvisorRemainsUnknown(t *testing.T) {
+	usage := advisorUsage(661)
+	iterations := usage["iterations"].([]map[string]any)
+	delete(iterations[1], "model")
+	line := stepLine("advisor-without-model", "m", valueT0, map[string]any{"message": map[string]any{
+		"id": "advisor-without-model", "model": "m", "usage": usage}})
+	root := stepsRoot(t, []string{line}, nil)
+	steps, _, err := readSteps(root, time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 || steps[0].cost.known {
+		t.Fatalf("unidentified advisor was priced: %+v", steps)
+	}
+	byModel := map[string]modelSpend{}
+	for _, row := range modelTable(steps) {
+		byModel[row.Model] = row
+	}
+	parent, unknown := byModel["m"], byModel[""]
+	if len(byModel) != 2 || parent.Priced != 1 || !near(parent.USD, .0463482) || unknown.Steps != 1 || unknown.Priced != 0 || unknown.UnknownShare != 1 {
+		t.Fatalf("model spend attributed unidentified advisor to parent: %+v", byModel)
+	}
+}
+
 func TestPriceStepPricesMixedCacheWritesExactly(t *testing.T) {
 	raw, _ := json.Marshal(map[string]any{"input_tokens": 4, "output_tokens": 969, "cache_read_input_tokens": 328972, "cache_creation_input_tokens": 4628,
 		"cache_creation": map[string]any{"ephemeral_5m_input_tokens": 872, "ephemeral_1h_input_tokens": 3756}})

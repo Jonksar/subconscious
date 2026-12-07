@@ -6,7 +6,9 @@ acceptance" (C1 to C3); design sections "Outcome" (guards), "Missing Data" (guar
 "Trusting the Estimate", "Inference". New files only, plus additive calls into `estimate.go`.
 
 Build generic modules first, then one adapter. Executable reference and group-label invariance
-tests verify domain-neutral behavior; source review keeps product words out of the generic files.
+tests verify domain-neutral behavior. `make lint`, also run by `make test`, executes
+`scripts/lint-statistical-domain.sh` and rejects product vocabulary in all eleven generic
+statistical modules listed there.
 
 ## Generic modules
 

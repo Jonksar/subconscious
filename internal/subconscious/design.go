@@ -19,6 +19,7 @@ import (
 // Child belongs to that group, nested in Parent. Rows of one Unit share a unit
 // term; rows of one Stratum and Block share a cell term.
 type obsRow struct {
+	Source        string
 	Unit, Stratum string
 	Block         int
 	Parent, Child string

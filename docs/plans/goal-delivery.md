@@ -350,7 +350,8 @@ module, so the reuse is of methods and reference numbers:
 S6's code was regrouped along these lines on 2026-12-07: `sampler.go`, `design.go`,
 `density.go`, `multilevel.go`, `logistic.go` and `bootstrap.go` are generic, and `estimate.go` is
 the only adapter. Executable reference and group-label invariance tests verify domain-neutral
-behavior; source review keeps product words out of the generic files.
+behavior. `make lint`, also run by `make test`, executes `scripts/lint-statistical-domain.sh`
+and rejects product vocabulary in all eleven generic statistical modules listed there.
 
 ## Orchestrator acceptance
 

@@ -133,6 +133,7 @@ type settleIndex struct {
 	accepts   map[string][]settleRow // acceptance_checked per task
 	switches  []settleRow
 	bindings  []settleBinding
+	attempts  []settleAttempt
 }
 
 type settleBinding struct {
@@ -256,15 +257,15 @@ func (x *settleIndex) clusterAt(session string, at float64) string {
 
 // attempt is one metered sub-mind call; the first finished row settles it.
 type settleAttempt struct {
-	calls    []pricedCall
-	finished bool
-	at       float64
-	line     int
+	phase, job string
+	calls      []pricedCall
+	cost       apiCost
+	finished   bool
+	at         float64
+	line       int
 }
 
 func (x *settleIndex) readJobs() {
-	attempts := map[string]map[string]*settleAttempt{} // phase\x00job → attempt id → attempt
-	var attemptKeys []string
 	for _, row := range x.in.rows {
 		j := x.jobs[row.Job]
 		switch {
@@ -287,27 +288,6 @@ func (x *settleIndex) readJobs() {
 			j.lines = append(j.lines, row.line)
 		case row.Event == "withheld":
 			j.withheld = true
-		case (row.Event == "utility_attempt_started" || row.Event == "utility_attempt_finished") && (row.Phase == "binding" || row.Phase == "judge"):
-			key := row.Phase + "\x00" + row.Job
-			if attempts[key] == nil {
-				attempts[key] = map[string]*settleAttempt{}
-				attemptKeys = append(attemptKeys, key)
-			}
-			id := row.Attempt
-			if id == "" {
-				id = fmt.Sprintf("legacy:%d", row.line)
-			}
-			at := attempts[key][id]
-			if at == nil {
-				at = &settleAttempt{at: j.at, line: row.line}
-				attempts[key][id] = at
-			}
-			if !at.finished {
-				if row.Event == "utility_attempt_started" && row.At > 0 {
-					at.at = row.At
-				}
-				at.calls, at.finished, at.line = row.Calls, row.Event == "utility_attempt_finished", row.line
-			}
 		}
 	}
 	for _, j := range x.jobs {
@@ -315,26 +295,18 @@ func (x *settleIndex) readJobs() {
 			j.research = append(j.research, apiCost{})
 		}
 	}
-	for _, key := range attemptKeys {
-		phase, job, _ := strings.Cut(key, "\x00")
-		j := x.jobs[job]
-		for _, id := range slices.Sorted(maps.Keys(attempts[key])) {
-			at := attempts[key][id]
-			cost := apiCost{}
-			if at.finished {
-				log := ""
-				if phase == "binding" && job == safeSession(job) {
-					log = filepath.Join(x.in.state, "runs", job, "binding", "codex.log")
-				}
-				cost = known(at.calls, x.in.book, dashboardTime(at.at), log)
-			}
-			j.lines = append(j.lines, at.line)
-			if phase == "judge" {
-				j.judging = append(j.judging, cost)
-				continue
-			}
-			j.binding = append(j.binding, cost)
-			x.bindings = append(x.bindings, settleBinding{waker: job, cost: cost, line: at.line})
+	x.readAttempts()
+	for _, at := range x.attempts {
+		j := x.jobs[at.job]
+		if j == nil || at.phase != "binding" && at.phase != "judge" {
+			continue
+		}
+		j.lines = append(j.lines, at.line)
+		if at.phase == "judge" {
+			j.judging = append(j.judging, at.cost)
+		} else {
+			j.binding = append(j.binding, at.cost)
+			x.bindings = append(x.bindings, settleBinding{waker: at.job, cost: at.cost, line: at.line})
 		}
 	}
 	// The binder handled the notes of the waker's group that were not withheld.
@@ -350,6 +322,49 @@ func (x *settleIndex) readJobs() {
 			rules[waker.rule] = true
 		}
 		x.bindings[i].rules = slices.Sorted(maps.Keys(rules))
+	}
+}
+
+func (x *settleIndex) readAttempts() {
+	attempts := map[string]*settleAttempt{}
+	for _, row := range x.in.rows {
+		if row.Event != "utility_attempt_started" && row.Event != "utility_attempt_finished" {
+			continue
+		}
+		id := row.Attempt
+		if id == "" {
+			id = fmt.Sprintf("legacy:%d", row.line)
+		}
+		key := row.Phase + "\x00" + row.Job + "\x00" + id
+		at := attempts[key]
+		if at == nil {
+			at = &settleAttempt{phase: row.Phase, job: row.Job, line: row.line}
+			if j := x.jobs[row.Job]; j != nil {
+				at.at = j.at
+			}
+			attempts[key] = at
+		}
+		if !at.finished {
+			if row.Event == "utility_attempt_started" && row.At > 0 {
+				at.at = row.At
+			}
+			at.calls, at.finished, at.line = row.Calls, row.Event == "utility_attempt_finished", row.line
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(attempts)) {
+		at := attempts[key]
+		if at.finished {
+			log := ""
+			if at.phase == "binding" && at.job != "" && at.job == safeSession(at.job) {
+				log = filepath.Join(x.in.state, "runs", at.job, "binding", "codex.log")
+			}
+			stamp := time.Time{}
+			if at.at > 0 {
+				stamp = dashboardTime(at.at)
+			}
+			at.cost = known(at.calls, x.in.book, stamp, log)
+		}
+		x.attempts = append(x.attempts, *at)
 	}
 }
 
@@ -508,20 +523,17 @@ type windowCost struct {
 func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []string) windowCost {
 	w := windowCost{total: sumCosts(), cohort: sumCosts(), byTask: map[string]bool{}}
 	if coverage := x.in.coverage; coverage != nil {
-		switch {
-		case len(coverage.Unreadable) > 0:
-			w.reason = "unreadable transcript"
-		case coverage.BadLines > 0 || coverage.Skipped.NoID > 0:
-			w.reason = "unparsed transcript call"
+		for _, gap := range coverage.gaps {
+			if slices.Contains(c.Sessions, gap.session) && (gap.at.IsZero() || seconds(gap.at) >= from && seconds(gap.at) < to && x.clusterAt(gap.session, seconds(gap.at)) == c.ID) {
+				w.reason = gap.reason
+				break
+			}
 		}
 		for _, session := range c.Sessions {
 			found := false
 			for _, path := range coverage.mainPaths {
 				if strings.TrimSuffix(filepath.Base(path), ".jsonl") == session {
 					found = true
-					if coverage.untimed[path] {
-						w.reason = "untimed transcript call"
-					}
 				}
 			}
 			if !found {

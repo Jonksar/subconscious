@@ -209,10 +209,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	if bookErr != nil {
 		rep.Acceptance.Accuracy.CardErr = bookErr.Error()
 	}
-	steps, coverage, err := readStepsWith(transcriptRoot(), rep.Window[0], time.Unix(int64(now)+1, 0), book)
-	if err != nil {
-		return rep, err
-	}
+	steps, coverage := readStepsWith(transcriptRoot(), rep.Window[0], time.Unix(int64(now)+1, 0), book)
 	in.steps = steps
 	in.coverage = &coverage
 	x := newSettleIndex(in)
@@ -456,7 +453,7 @@ func waitingFor(rows []settleRow, set clusterSettings) *reportWaiting {
 }
 
 func unmeasuredShare(c stepCoverage, r reconcileReport, err error) *float64 {
-	if err != nil || len(c.Unreadable) > 0 || c.BadLines > 0 || c.Skipped.NoTimestamp > 0 || c.Skipped.NoID > 0 || r.StepTotal.UnknownSteps > 0 || r.StepTotal.USD <= 0 {
+	if err != nil || c.incomplete() || r.StepTotal.UnknownSteps > 0 || r.StepTotal.USD <= 0 {
 		return nil
 	}
 	measured := r.Steps[bucketMeasured]
@@ -468,7 +465,7 @@ func unmeasuredShare(c stepCoverage, r reconcileReport, err error) *float64 {
 }
 
 func reportCoverageOf(c stepCoverage, r reconcileReport, err error) reportCoverage {
-	out := reportCoverage{FilesRead: c.MainFiles + c.SubagentFiles - len(c.Unreadable), MainFiles: c.MainFiles,
+	out := reportCoverage{FilesRead: c.readFiles, MainFiles: c.MainFiles,
 		SubagentFiles: c.SubagentFiles, Unreadable: c.Unreadable, UnparsedLines: c.BadLines,
 		AssistantLines: c.AssistantLines, Steps: c.Steps, Skipped: c.Skipped,
 		StepBuckets: []reportBucket{}, SpendBuckets: []reportBucket{},

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -426,18 +427,22 @@ func TestCalibrationWithTheModel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	outs, rows := newDeployment(400).rows(t)
+	outs, rows := newDeployment(1200).rows(t)
 	cs := quickCheckSettings()
 	d := newCheckData(outs, rows, cs)
-	pool, source, _ := d.replayPool()
+	pool, source, _ := d.replayPool(d.scopes[0])
 	o := defaultModelOptions()
 	o.Chains, o.Warmup, o.Draws = 4, 300, 400
 	treated := func(int) float64 { return 0.9 }
+	probability, _, known := d.replayProbabilities(pool, source)
+	if !known {
+		t.Fatal("fixture lacks assignment probabilities")
+	}
 	s := ocSettings{Replicates: reps, Seed: 2026, Keep: 0.90, Retire: 0.95, MinUnits: 30, Interval: 0.9,
-		Treated: treated, Truth: replayTruth(source, treated)}
+		Treated: treated, Truth: replayTruth(source, treated, ""), Assign: replayAssignment(probability)}
 	for _, inj := range []injection{{"no effect", 1, 0}, {"shift", 0.8, 0}, {"tail", 0.5, 0.9}} {
 		start := time.Now()
-		res, err := operatingCharacteristics(pool, modelReplay(o, source, treated), inj, s)
+		res, err := operatingCharacteristics(pool, modelReplay(o, source, treated, ""), inj, s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -735,12 +740,34 @@ func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 	var prefix []obsRow
 	var outcomes []clusterOutcome
 	for i, row := range rows {
-		row.Treated = i%8 < 4
+		row.Treated, row.Source = i%8 < 4, row.Unit+"/system"
 		o := clusterOutcome{Cluster: row.Unit, Workspace: row.Stratum, Period: row.Block, USD: row.Value, Status: statusComplete,
-			Holdout: !row.Treated, Spend: apiCost{known: true, usd: 0.01 * float64(1+i%7)}}
-		source[row.Unit] = o
+			Holdout: false, Spend: apiCost{known: true, usd: 0.01 * float64(1+i%7)}}
+		source[row.Source] = o
 		if row.Block == 0 {
-			prefix, outcomes = append(prefix, row), append(outcomes, o)
+			observed := o
+			observed.Holdout = !row.Treated
+			prefix, outcomes = append(prefix, row), append(outcomes, observed)
+		}
+		for child, name := range []string{"a", "b"} {
+			candidate := row
+			candidate.Parent, candidate.Child, candidate.Source = "m", "m/"+name, row.Unit+"/"+name
+			candidate.Value, candidate.Treated = row.Value*float64(child+1)*math.Exp(0.1*math.Sin(float64(i*3+child))), (i+child)%3 != 0
+			candidate.Missing = !row.Treated
+			watching := apiCost{known: true, usd: 0.005}
+			original := clusterOutcome{Cluster: row.Unit, Workspace: row.Stratum, Period: row.Block, Agent: "m", Stimulus: name, Arm: armDelivered,
+				USD: candidate.Value, Status: statusComplete, Operating: apiCost{known: true, usd: 0.02 * float64(child+1)}, Watching: &watching}
+			source[candidate.Source] = original
+			if row.Block == 0 {
+				prefix = append(prefix, candidate)
+				if row.Treated {
+					observed := original
+					if !candidate.Treated {
+						observed.Arm, observed.Operating = armWithheld, watching
+					}
+					outcomes = append(outcomes, observed)
+				}
+			}
 		}
 	}
 	o := defaultModelOptions()
@@ -749,9 +776,12 @@ func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := modelReplay(o, source, func(int) float64 { return 0.5 })(prefix, o.Seed)
+	got, err := modelReplay(o, source, func(int) float64 { return 0.5 }, "")(prefix, o.Seed)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(fit.Draws["G/m/a"]) == 0 || len(fit.Draws["U/m/b"]) == 0 {
+		t.Fatal("reference fit did not contain both rule hierarchies")
 	}
 	if !reflect.DeepEqual(got.Contrast, fit.Draws["N/gross"]) || !reflect.DeepEqual(got.Utility, fit.Draws["N"]) {
 		t.Fatal("replay differs from reporting gross or completed-spend utility draws")
@@ -767,7 +797,7 @@ func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 	}
 	d.s.BalanceSplits, d.s.MinPerArm = 2, 10
 	d.s.Model.Warmup, d.s.Model.Draws = 0, 8
-	if result := d.balance(); result.Status != checkNotShown || !strings.Contains(result.Reason, "fit gate") {
+	if result := d.balance(d.scopes[0]); result.Status != checkNotShown || !strings.Contains(result.Reason, "fit gate") {
 		t.Fatalf("sampler refusal passed A/A: %+v", result)
 	}
 }
@@ -816,19 +846,193 @@ func TestChecksSensitivityIncludesCensoredSpendShift(t *testing.T) {
 func TestChecksReplayTruthUsesNextPeriodAndActualSpend(t *testing.T) {
 	source := map[string]clusterOutcome{"a": {Spend: apiCost{known: true, usd: 1}}, "b": {Spend: apiCost{known: true, usd: 3}},
 		"c": {Spend: apiCost{known: true, usd: 9}}}
-	rows := []obsRow{{Unit: "a#0", Block: 0, Value: 10, Treated: true}, {Unit: "b#0", Block: 0, Value: 100},
-		{Unit: "c#0", Block: 1, Value: 40, Treated: true}}
+	rows := []obsRow{{Source: "a", Unit: "a#0", Block: 0, Value: 10, Treated: true}, {Source: "b", Unit: "b#0", Block: 0, Value: 100},
+		{Source: "c", Unit: "c#0", Block: 1, Value: 40, Treated: true}}
 	truth := replayTruth(source, func(period int) float64 {
 		if period == 1 {
 			return 0.75
 		}
 		return 0.5
-	})
+	}, "")
 	gross, utility, known := truth(rows, 0, func(value float64) float64 { return value / 2 })
 	if !known || gross != 15 || utility != 14.5 {
 		t.Errorf("next-period truth gross %.3f utility %.3f known %v, want 15 and 14.5", gross, utility, known)
 	}
 	if _, _, known := truth(rows, 1, func(value float64) float64 { return value / 2 }); known {
 		t.Error("invented truth beyond the known complete replay population")
+	}
+}
+
+func TestCalibrationPoolPreservesCompleteClusterBundles(t *testing.T) {
+	dep := newDeployment(240)
+	dep.sim = fixedSim(240, 2, testRules(2, 1), 0)
+	outcomes, ledger := dep.rows(t)
+	d := newCheckData(outcomes, ledger, quickCheckSettings())
+	pool, source, excluded := d.replayPool(d.scopes[0])
+	if excluded != 0 {
+		t.Fatalf("complete fixture excluded %d clusters", excluded)
+	}
+	bundles := map[string][]obsRow{}
+	for _, row := range pool {
+		bundles[row.Unit] = append(bundles[row.Unit], row)
+		original := source[row.Source]
+		if original.Cluster != row.Unit || original.Workspace != row.Stratum || original.Period != row.Block {
+			t.Fatalf("source identity or shared grouping lost: %+v", row)
+		}
+		if row.Child != "" && (row.Parent != original.Agent || row.Child != original.rule()) {
+			t.Fatalf("parent/child identity lost: %+v", row)
+		}
+	}
+	for unit, rows := range bundles {
+		if len(rows) != 3 {
+			t.Fatalf("cluster %s has %d rows, want system and both coeligible rules", unit, len(rows))
+		}
+	}
+	if len(bundles) == 0 {
+		t.Fatal("no complete bundles")
+	}
+	targetPool, targetSource, _ := d.replayPool(d.scopes[1])
+	sibling := false
+	for _, row := range targetPool {
+		if row.Child == d.scopes[1].name && targetSource[row.Source].Arm != armDelivered {
+			t.Fatal("target active cost came from a withheld source")
+		}
+		sibling = sibling || row.Child == d.scopes[2].name
+	}
+	if !sibling {
+		t.Fatal("target calibration discarded the sibling hierarchy")
+	}
+	unit := pool[0].Unit
+	for _, i := range d.clusterOf[unit] {
+		if !d.outcomes[i].system() {
+			d.outcomes[i].Status = statusCensored
+			break
+		}
+	}
+	pool, _, excluded = d.replayPool(d.scopes[0])
+	if excluded != 1 {
+		t.Fatalf("incomplete bundle count %d, want 1", excluded)
+	}
+	for _, row := range pool {
+		if row.Unit == unit {
+			t.Fatal("retained part of an incomplete cluster bundle")
+		}
+	}
+}
+
+func TestCalibrationAssignmentsKeepRulesInsideNonHoldoutClusters(t *testing.T) {
+	var rows []obsRow
+	probability := map[string]float64{}
+	for period := range 2 {
+		for cluster := range 100 {
+			unit := fmt.Sprintf("%d/%d", period, cluster)
+			for _, child := range []string{"", "m/a", "m/b"} {
+				rows = append(rows, obsRow{Source: unit + child, Unit: unit, Block: period, Child: child})
+				probability[unit+child] = 0.5
+				if child == "" {
+					probability[unit] = float64(1 - period)
+				}
+			}
+		}
+	}
+	assign := replayAssignment(probability)
+	assign(rows, rand.New(rand.NewPCG(4, 4)))
+	patterns := map[[2]bool]bool{}
+	for i := 0; i < len(rows); i += 3 {
+		system, first, second := rows[i], rows[i+1], rows[i+2]
+		if system.Block == 0 {
+			if system.Treated || !first.Missing || !second.Missing || first.Treated || second.Treated {
+				t.Fatal("rule outcome survived a synthetic system holdout")
+			}
+		} else {
+			if !system.Treated || first.Missing || second.Missing {
+				t.Fatal("eligible bundle disappeared in a nonholdout cluster")
+			}
+			patterns[[2]bool{first.Treated, second.Treated}] = true
+		}
+	}
+	if len(patterns) != 4 {
+		t.Fatalf("coeligible rules shared a single arm draw: %v", patterns)
+	}
+}
+
+func TestCalibrationRuleTruthUsesDeliveredActiveCost(t *testing.T) {
+	watching := apiCost{known: true, usd: 1}
+	source := map[string]clusterOutcome{"a": {Operating: apiCost{known: true, usd: 5}, Watching: &watching},
+		"b": {Operating: apiCost{known: true, usd: 9}, Watching: &watching}, "next": {}}
+	rows := []obsRow{{Source: "a", Unit: "a#bootstrap", Child: "m/a", Block: 0, Value: 10, Treated: true},
+		{Source: "b", Unit: "b#bootstrap", Child: "m/a", Block: 0, Value: 30},
+		{Source: "next", Unit: "next#bootstrap", Child: "m/a", Block: 1, Value: 40}}
+	truth := replayTruth(source, func(int) float64 { return 0.1 }, "m/a")
+	gross, utility, known := truth(rows, 0, func(value float64) float64 { return value / 2 })
+	if !known || gross != 20 || utility != 15 {
+		t.Fatalf("rule truth gross %.3f utility %.3f known %v, want 20 and 15", gross, utility, known)
+	}
+}
+
+func TestCalibrationUsesSourceEligibilityProbabilityAcrossRollover(t *testing.T) {
+	dep := newDeployment(120)
+	dep.sim = fixedSim(120, 1, testRules(2, 1), 0)
+	outcomes, ledger := dep.rows(t)
+	var cluster, child string
+	for i, row := range ledger {
+		if row.Event == "rule_eligible" {
+			var raw map[string]any
+			if err := json.Unmarshal(row.raw, &raw); err != nil {
+				t.Fatal(err)
+			}
+			raw["period"], raw["withhold_p"] = 1, 0.8
+			data, _ := json.Marshal(raw)
+			ledger[i], _ = parseSettleRow(row.line, data)
+			cluster, child = row.Cluster, row.Agent+"/"+row.Stimulus
+			break
+		}
+	}
+	d := newCheckData(outcomes, ledger, quickCheckSettings())
+	pool, source, _ := d.replayPool(d.scopes[0])
+	probability, _, known := d.replayProbabilities(pool, source)
+	if !known {
+		t.Fatal("complete source assignment records were rejected")
+	}
+	found := false
+	for _, row := range pool {
+		if row.Unit == cluster && row.Child == child {
+			found = true
+			if row.Block != 0 || probability[row.Source] != 0.8 {
+				t.Fatalf("source probability replaced by outcome-period probability: %+v, p %.2f", row, probability[row.Source])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("rollover fixture was not replayed")
+	}
+	for i, row := range d.eligible {
+		if row.cluster == cluster && row.child == child {
+			d.eligible[i].p = nil
+		}
+	}
+	if _, _, known := d.replayProbabilities(pool, source); known {
+		t.Fatal("another cluster's probability filled a missing source assignment")
+	}
+}
+
+func TestCalibrationReportsEveryScopeBeforeCertification(t *testing.T) {
+	dep := newDeployment(120)
+	dep.sim = fixedSim(120, 2, testRules(2, 1), 0)
+	outcomes, ledger := dep.rows(t)
+	results := runChecks(outcomes, ledger, quickCheckSettings())
+	for _, name := range []string{"balance", "calibration"} {
+		scopes := map[string]bool{}
+		for _, result := range results {
+			if result.Name == name {
+				scopes[result.Scope] = true
+				if !slices.Contains(result.Blocks, allDecisions) || result.Status != checkNotShown {
+					t.Fatalf("unvalidated scope certified decisions: %+v", result)
+				}
+			}
+		}
+		if len(scopes) != 3 || !scopes["system"] || !scopes["ma/saa"] || !scopes["ma/sba"] {
+			t.Fatalf("%s omitted a hierarchy: %v", name, scopes)
+		}
 	}
 }

@@ -113,6 +113,8 @@ type outcomeExtra struct {
 }
 
 type assignRecord struct {
+	cluster string
+	child   string
 	period  int
 	treated bool     // non-holdout, or delivered
 	p       *float64 // recorded probability of the untreated arm (holdout_p, withhold_p)
@@ -170,10 +172,10 @@ func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) 
 				continue
 			}
 			holdout := r.Holdout != nil && *r.Holdout
-			d.clusters = append(d.clusters, assignRecord{period: r.Period, treated: !holdout, p: raw.HoldoutP})
+			d.clusters = append(d.clusters, assignRecord{cluster: r.Cluster, period: r.Period, treated: !holdout, p: raw.HoldoutP})
 		case "rule_eligible":
 			_ = json.Unmarshal(r.raw, &raw)
-			d.eligible = append(d.eligible, assignRecord{period: r.Period, treated: !r.withheld(), p: raw.WithholdP})
+			d.eligible = append(d.eligible, assignRecord{cluster: r.Cluster, child: r.Agent + "/" + r.Stimulus, period: r.Period, treated: !r.withheld(), p: raw.WithholdP})
 		}
 	}
 	byRule := map[string][]int{}
@@ -202,12 +204,12 @@ func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) 
 // recorded their assignment.
 func runChecks(outcomes []clusterOutcome, rows []settleRow, s checkSettings) []checkResult {
 	d := newCheckData(outcomes, rows, s)
-	out := []checkResult{d.assignmentAudit(), d.clusterSize(), d.workspaceDependence(), d.balance(), d.calibration()}
+	out := []checkResult{d.assignmentAudit(), d.clusterSize(), d.workspaceDependence()}
 	for _, sc := range d.scopes {
 		if !sc.system {
 			out = append(out, d.placebo(sc))
 		}
-		out = append(out, d.shares(sc), d.armBalance(sc), d.laterWork(sc), d.cohortAgreement(sc),
+		out = append(out, d.balance(sc), d.calibration(sc), d.shares(sc), d.armBalance(sc), d.laterWork(sc), d.cohortAgreement(sc),
 			d.sensitivity(sc), d.acceptance(sc), d.power(sc))
 	}
 	return out
@@ -1006,20 +1008,6 @@ func (d *checkData) power(sc checkScope) checkResult {
 
 // ---- balance (A/A) and calibration ----
 
-// treatedPool is the non-holdout system outcomes as rows of one arm.
-func (d *checkData) treatedPool() []obsRow {
-	var pool []obsRow
-	for _, i := range d.scopes[0].rows {
-		o := d.outcomes[i]
-		if o.Holdout {
-			continue
-		}
-		pool = append(pool, obsRow{Unit: o.Cluster, Stratum: o.Workspace, Block: o.Period, Value: o.USD,
-			Censored: o.Status == statusCensored, Missing: o.Status == statusMissing, Covariates: o.Features})
-	}
-	return pool
-}
-
 func (d *checkData) rerunSettings(extra map[string]any) map[string]any {
 	m := map[string]any{"fitter": "reporting hierarchical log-normal model", "model": d.s.Model}
 	for k, v := range extra {
@@ -1028,18 +1016,21 @@ func (d *checkData) rerunSettings(extra map[string]any) map[string]any {
 	return m
 }
 
-func (d *checkData) balance() checkResult {
-	seed := d.seed("balance", "system")
-	r := checkResult{Name: "balance", Scope: "system", Status: checkNotShown, Blocks: []string{allDecisions},
+func (d *checkData) balance(sc checkScope) checkResult {
+	seed := d.seed("balance", sc.name)
+	r := checkResult{Name: "balance", Scope: sc.name, Status: checkNotShown, Blocks: []string{allDecisions},
 		Evidence: map[string]float64{}, Seed: seed, InputsHash: d.hash,
 		Settings: d.rerunSettings(map[string]any{"splits": d.s.BalanceSplits, "interval": d.s.Interval, "min units": d.s.MinPerArm})}
-	if d.s.Fit == nil || len(d.s.Fit.Draws["N/gross"]) == 0 {
+	child, gross, _ := scopeQuantities(sc)
+	if d.s.Fit == nil || len(d.s.Fit.Draws[gross]) == 0 {
 		r.Reason = "no reporting cost fit"
 		return r
 	}
-	res, err := aaBalance(d.treatedPool(), modelContrast(d.s.Model), d.s.BalanceSplits, d.s.MinPerArm, d.s.Interval, seed)
+	pool, _, excluded := d.replayPool(sc)
+	r.Settings["assignment"] = "artificial unit halves within the source arm"
+	res, err := aaBalance(pool, modelContrast(d.s.Model, child), d.s.BalanceSplits, d.s.MinPerArm, d.s.Interval, seed, child)
 	r.Evidence = map[string]float64{"splits": float64(res.Splits), "mean centre": res.MeanCentre, "centre se": res.SECentre,
-		"coverage": res.Coverage, "coverage p": res.CoverageP}
+		"coverage": res.Coverage, "coverage p": res.CoverageP, "complete bundle clusters": float64(len(units(pool))), "excluded incomplete clusters": float64(excluded)}
 	r.Status, r.Reason = checkStatus(res.Verdict), res.Reason
 	if res.Verdict == verdictPassed {
 		r.Status = checkPass
@@ -1052,38 +1043,74 @@ func (d *checkData) balance() checkResult {
 	return r
 }
 
-func (d *checkData) replayPool() ([]obsRow, map[string]clusterOutcome, int) {
+func scopeQuantities(sc checkScope) (child, gross, utility string) {
+	if sc.system {
+		return "", "N/gross", "N"
+	}
+	return sc.name, "G/" + sc.name, "U/" + sc.name
+}
+
+func (d *checkData) replayPool(sc checkScope) ([]obsRow, map[string]clusterOutcome, int) {
 	var pool []obsRow
 	source := map[string]clusterOutcome{}
 	excluded := 0
-	for _, i := range d.scopes[0].rows {
-		o := d.outcomes[i]
-		if o.Holdout {
+	for _, cluster := range sortedKeys(d.clusterOf) {
+		idx := d.clusterOf[cluster]
+		valid, system, target := true, false, true
+		for _, i := range idx {
+			o := d.outcomes[i]
+			valid = valid && o.Status == statusComplete
+			if o.system() {
+				system = !o.Holdout
+			} else if !sc.system && o.rule() == sc.name {
+				target = o.Arm == armDelivered
+			}
+		}
+		if !system || !target {
 			continue
 		}
-		if o.Status != statusComplete {
+		if !valid {
 			excluded++
 			continue
 		}
-		pool = append(pool, obsRow{Unit: o.Cluster, Stratum: o.Workspace, Block: o.Period, Value: o.USD, Covariates: o.Features})
-		source[o.Cluster] = o
+		for _, i := range idx {
+			o := d.outcomes[i]
+			row := obsRow{Source: strconv.Itoa(i), Unit: o.Cluster, Stratum: o.Workspace, Block: o.Period, Value: o.USD, Covariates: o.Features}
+			if !o.system() {
+				row.Parent, row.Child = o.Agent, o.rule()
+			}
+			pool = append(pool, row)
+			source[row.Source] = o
+		}
 	}
 	return pool, source, excluded
 }
 
-func modelReplay(o modelOptions, source map[string]clusterOutcome, treated func(int) float64) contrastFitter {
+func modelReplay(o modelOptions, source map[string]clusterOutcome, treated func(int) float64, child string) contrastFitter {
 	return func(rows []obsRow, seed uint64) (comparisonDraws, error) {
-		outcomes := make([]clusterOutcome, len(rows))
+		var outcomes []clusterOutcome
 		period := rows[0].Block
-		for i, row := range rows {
-			id, _, _ := strings.Cut(row.Unit, "#")
-			outcome, ok := source[id]
+		for _, row := range rows {
+			if row.Child != "" && row.Missing {
+				continue
+			}
+			outcome, ok := source[row.Source]
 			if !ok {
 				return comparisonDraws{}, errors.New("calibration: no source outcome")
 			}
 			outcome.Cluster, outcome.Workspace, outcome.Period = row.Unit, row.Stratum, row.Block
-			outcome.USD, outcome.Holdout = row.Value, !row.Treated
-			outcomes[i] = outcome
+			outcome.USD = row.Value
+			if row.Child == "" {
+				outcome.Holdout = !row.Treated
+			} else {
+				outcome.Holdout, outcome.Arm = false, armWithheld
+				if row.Treated {
+					outcome.Arm = armDelivered
+				} else {
+					outcome.Operating = outcome.watching()
+				}
+			}
+			outcomes = append(outcomes, outcome)
 			period = max(period, row.Block)
 		}
 		o.Seed, o.TargetPeriod, o.Holdout, o.SkipAcceptance = seed, period+1, 1-treated(period+1), true
@@ -1091,85 +1118,144 @@ func modelReplay(o modelOptions, source map[string]clusterOutcome, treated func(
 		if err != nil {
 			return comparisonDraws{}, nil
 		}
-		return comparisonDraws{Contrast: fit.Draws["N/gross"], Utility: fit.Draws["N"]}, nil
+		if child == "" {
+			return comparisonDraws{Contrast: fit.Draws["N/gross"], Utility: fit.Draws["N"]}, nil
+		}
+		return comparisonDraws{Contrast: fit.Draws["G/"+child], Utility: fit.Draws["U/"+child]}, nil
 	}
 }
 
-func replayTruth(source map[string]clusterOutcome, treated func(int) float64) func([]obsRow, int, func(float64) float64) (float64, float64, bool) {
+func replayTruth(source map[string]clusterOutcome, treated func(int) float64, child string) func([]obsRow, int, func(float64) float64) (float64, float64, bool) {
 	return func(rows []obsRow, observedPeriod int, effect func(float64) float64) (float64, float64, bool) {
-		contrast, spend, n, prefix := 0.0, 0.0, 0, 0
-		for _, row := range rows {
+		contrast, spend, active, delivered, n, prefix := 0.0, 0.0, 0.0, 0, 0, 0
+		for _, row := range comparisonRows(rows, child) {
 			if row.Block == observedPeriod+1 {
 				contrast += row.Value - effect(row.Value)
 				n++
 			}
-			if row.Block <= observedPeriod {
+			if row.Block <= observedPeriod && !row.Missing {
 				prefix++
-				if row.Treated {
-					id, _, _ := strings.Cut(row.Unit, "#")
-					spend += source[id].Spend.usd
+				o := source[row.Source]
+				if child == "" {
+					if row.Treated {
+						spend += o.Spend.usd
+					}
+				} else {
+					spend += o.watching().usd
+					if row.Treated {
+						active += o.Operating.usd - o.watching().usd
+						delivered++
+					}
 				}
 			}
 		}
-		if n == 0 || prefix == 0 {
+		if n == 0 || prefix == 0 || (child != "" && delivered == 0) {
 			return 0, 0, false
 		}
-		contrast *= treated(observedPeriod+1) / float64(n)
-		return contrast, contrast - spend/float64(prefix), true
+		contrast /= float64(n)
+		spend /= float64(prefix)
+		if child == "" {
+			contrast *= treated(observedPeriod + 1)
+		} else {
+			spend += active / float64(delivered)
+		}
+		return contrast, contrast - spend, true
 	}
 }
 
-func (d *checkData) calibration() checkResult {
-	seed := d.seed("calibration", "system")
-	r := checkResult{Name: "calibration", Scope: "system", Status: checkNotShown, Blocks: []string{allDecisions},
+func replayAssignment(probability map[string]float64) func([]obsRow, *rand.Rand) {
+	return func(rows []obsRow, rng *rand.Rand) {
+		eligible := map[string]bool{}
+		for _, row := range rows {
+			if row.Child == "" {
+				eligible[row.Unit] = rng.Float64() >= probability[row.Source]
+			}
+		}
+		delivered := map[string]bool{}
+		for i := range rows {
+			row := &rows[i]
+			if row.Child == "" {
+				row.Treated = eligible[row.Unit]
+			} else if !eligible[row.Unit] {
+				row.Treated, row.Missing = false, true
+			} else {
+				key := row.Unit + "\x00" + row.Child
+				if _, ok := delivered[key]; !ok {
+					delivered[key] = rng.Float64() >= probability[row.Source]
+				}
+				row.Treated = delivered[key]
+			}
+		}
+	}
+}
+
+func (d *checkData) replayProbabilities(pool []obsRow, source map[string]clusterOutcome) (map[string]float64, map[int]float64, bool) {
+	recorded := map[string]*float64{}
+	holdout := map[int][2]float64{}
+	for _, row := range d.clusters {
+		recorded[row.cluster+"\x00"] = row.p
+		if row.p != nil && !math.IsNaN(*row.p) && *row.p >= 0 && *row.p <= 1 {
+			v := holdout[row.period]
+			holdout[row.period] = [2]float64{v[0] + *row.p, v[1] + 1}
+		}
+	}
+	for _, row := range d.eligible {
+		recorded[row.cluster+"\x00"+row.child] = row.p
+	}
+	probability, shares := map[string]float64{}, map[int]float64{}
+	for period, p := range holdout {
+		shares[period] = p[0] / p[1]
+	}
+	for _, row := range pool {
+		o := source[row.Source]
+		p := recorded[o.Cluster+"\x00"+row.Child]
+		if p == nil || math.IsNaN(*p) || *p < 0 || *p > 1 {
+			return nil, nil, false
+		}
+		probability[row.Source] = *p
+	}
+	return probability, shares, true
+}
+
+func (d *checkData) calibration(sc checkScope) checkResult {
+	seed := d.seed("calibration", sc.name)
+	r := checkResult{Name: "calibration", Scope: sc.name, Status: checkNotShown, Blocks: []string{allDecisions},
 		Evidence: map[string]float64{}, Seed: seed, InputsHash: d.hash,
 		Settings: d.rerunSettings(map[string]any{"replicates": d.s.Replicates, "keep": d.s.Keep, "retire": d.s.Retire,
-			"min units": d.s.MinPerArm, "interval": d.s.Interval, "target": d.s.WrongCallTarget, "assignment": "recorded system holdout probabilities"})}
-	pool, source, excluded := d.replayPool()
-	r.Evidence["complete replay outcomes"], r.Evidence["excluded incomplete outcomes"] = float64(len(pool)), float64(excluded)
-	if d.s.Fit == nil || len(d.s.Fit.Draws["N"]) == 0 {
+			"min units": d.s.MinPerArm, "interval": d.s.Interval, "target": d.s.WrongCallTarget, "assignment": "recorded system holdout and per-rule withholding probabilities"})}
+	pool, source, excluded := d.replayPool(sc)
+	r.Evidence["complete replay outcomes"], r.Evidence["excluded incomplete clusters"] = float64(len(pool)), float64(excluded)
+	r.Evidence["complete replay clusters"] = float64(len(units(pool)))
+	child, _, utility := scopeQuantities(sc)
+	if d.s.Fit == nil || len(d.s.Fit.Draws[utility]) == 0 {
 		r.Reason = "no reporting utility fit"
 		return r
 	}
-	if len(pool) < 2*d.s.MinPerArm {
-		r.Reason = fmt.Sprintf("%d complete clusters, need %d", len(pool), 2*d.s.MinPerArm)
+	if len(units(comparisonRows(pool, child))) < 2*d.s.MinPerArm {
+		r.Reason = fmt.Sprintf("%d complete target clusters, need %d", len(units(comparisonRows(pool, child))), 2*d.s.MinPerArm)
 		return r
 	}
-	probabilities := map[int][2]float64{}
-	for _, row := range d.clusters {
-		if row.p != nil {
-			v := probabilities[row.period]
-			probabilities[row.period] = [2]float64{v[0] + *row.p, v[1] + 1}
-		}
-	}
-	periods := map[int]bool{}
-	for _, row := range pool {
-		periods[row.Block] = true
+	probability, shares, known := d.replayProbabilities(pool, source)
+	if !known {
+		r.Reason = "a replay source has no recorded holdout or rule withholding probability"
+		return r
 	}
 	for _, row := range pool {
-		if probabilities[row.Block][1] == 0 || (periods[row.Block+1] && probabilities[row.Block+1][1] == 0) {
-			r.Reason = "a replay period has no recorded holdout probability"
-			return r
-		}
-		if !source[row.Unit].Spend.known {
-			r.Reason = "a replay outcome's system spend is unknown"
+		o := source[row.Source]
+		if (child == "" && row.Child == "" && !o.Spend.known) || (row.Child == child && child != "" && (!o.Operating.known || !o.watching().known)) {
+			r.Reason = "a target replay outcome's spend is unknown"
 			return r
 		}
 	}
-	shares := map[int]float64{}
-	for period, p := range probabilities {
-		shares[period] = p[0] / p[1]
-	}
-	r.Settings["holdout probability by period"] = shares
+	r.Settings["assignment"] = "recorded system holdout and per-rule withholding probabilities"
+	r.Settings["holdout probability by decision period"], r.Settings["untreated probability by source"] = shares, probability
 	r.Settings["prediction period"] = "next period after each settled prefix"
-	treated := func(period int) float64 {
-		return 1 - shares[period]
-	}
+	treated := func(period int) float64 { return 1 - shares[period] }
 	s := ocSettings{Replicates: d.s.Replicates, Seed: seed, Keep: d.s.Keep, Retire: d.s.Retire, MinUnits: d.s.MinPerArm,
-		Interval: d.s.Interval, Treated: treated, Truth: replayTruth(source, treated)}
+		Interval: d.s.Interval, Treated: treated, Child: child, Assign: replayAssignment(probability), Truth: replayTruth(source, treated, child)}
 	var parts []part
 	for _, inj := range []injection{{"no effect", 1, 0}, {"shift", 0.8, 0}, {"tail", 0.5, 0.9}} {
-		oc, err := operatingCharacteristics(pool, modelReplay(d.s.Model, source, treated), inj, s)
+		oc, err := operatingCharacteristics(pool, modelReplay(d.s.Model, source, treated, child), inj, s)
 		if err != nil {
 			r.Reason = err.Error()
 			return r
@@ -1177,11 +1263,12 @@ func (d *checkData) calibration() checkResult {
 		r.Evidence[inj.Name+" wrong keep"], r.Evidence[inj.Name+" wrong retire"] = oc.WrongKeep, oc.WrongRetire
 		r.Evidence[inj.Name+" coverage"], r.Evidence[inj.Name+" fits"], r.Evidence[inj.Name+" failed fits"] = oc.Coverage, float64(oc.Fits), float64(oc.FailedFits)
 		r.Evidence[inj.Name+" skipped looks without next-period truth"] = float64(oc.SkippedLooks)
+		r.Evidence[inj.Name+" evaluated intervals"], r.Evidence[inj.Name+" attempted replicates"] = float64(oc.Intervals), float64(oc.Replicates)
 		v := ocVerdict(oc, d.s.WrongCallTarget, d.s.Interval, d.s.MinReplicates)
 		parts = append(parts, part{v, fmt.Sprintf("%s: wrong keep %.3f, wrong retire %.3f, coverage %.3f over %d complete-outcome replicates",
 			inj.Name, oc.WrongKeep, oc.WrongRetire, oc.Coverage, oc.Replicates)})
 	}
-	out := result("calibration", "system", r.Blocks, r.Evidence, parts)
+	out := result("calibration", sc.name, r.Blocks, r.Evidence, parts)
 	out.Seed, out.InputsHash, out.Settings = r.Seed, r.InputsHash, r.Settings
 	return out
 }
@@ -1309,7 +1396,7 @@ func enoughToFit(outcomes []clusterOutcome, min int) bool {
 // modelContrast is a contrastFitter by the cost model (multilevel.go) on rows
 // of the overall comparison: the posterior of the arm-mean contrast, as G and
 // N are estimated. A fit that fails the sampler's gate gives no draws.
-func modelContrast(o modelOptions) contrastFitter {
+func modelContrast(o modelOptions, child string) contrastFitter {
 	return func(rows []obsRow, seed uint64) (comparisonDraws, error) {
 		d, err := newDesign(rows)
 		if err != nil {
@@ -1321,7 +1408,12 @@ func modelContrast(o modelOptions) contrastFitter {
 		so := o.sampler(0)
 		so.seed = seed
 		ds := drawSet{Draws: map[string][]float64{}}
-		if _, err := fitMultilevel(d, o.Priors.cost(), o.IgnoreCensoring, so, func(string) string { return "contrast" }, &ds); err != nil {
+		if _, err := fitMultilevel(d, o.Priors.cost(), o.IgnoreCensoring, so, func(name string) string {
+			if name == child {
+				return "contrast"
+			}
+			return "sibling/" + name
+		}, &ds); err != nil {
 			return comparisonDraws{}, nil
 		}
 		return comparisonDraws{Contrast: ds.Draws["contrast"]}, nil

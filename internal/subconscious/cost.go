@@ -106,8 +106,9 @@ func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) 
 	parts := make([]stepPart, len(u.Iterations))
 	var input, output, cacheRead, created int64
 	for i, it := range u.Iterations {
-		parts[i].model = cmp.Or(it.Model, model)
+		parts[i].model = it.Model
 		if it.Type == "message" {
+			parts[i].model = cmp.Or(it.Model, model)
 			if it.Input == nil || it.Output == nil || it.Created == nil {
 				cost = apiCost{}
 				continue

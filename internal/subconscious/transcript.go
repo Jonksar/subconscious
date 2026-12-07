@@ -206,7 +206,8 @@ func readSteps(root string, from, to time.Time) ([]mainStep, stepCoverage, error
 	if err != nil {
 		return nil, stepCoverage{}, err
 	}
-	return readStepsWith(root, from, to, book)
+	steps, coverage := readStepsWith(root, from, to, book)
+	return steps, coverage, nil
 }
 
 // skipCounts are the assistant lines not returned as steps, by reason.
@@ -236,45 +237,78 @@ type stepCoverage struct {
 	NoUsage        int        `json:"steps_without_usage"` // returned, with unknown cost
 	Skipped        skipCounts `json:"skipped_assistant_lines"`
 	mainPaths      []string
-	untimed        map[string]bool // transcripts with a step that has no time
+	readFiles      int
+	gaps           []stepGap
+	from, to       time.Time
 }
 
-// subagentFiles lists every agent-*.jsonl at any depth under each
-// <root>/<project>/<session>/ directory, keyed by the session's main transcript.
-func subagentFiles(root string, coverage *stepCoverage) (map[string][]string, error) {
-	dirs, err := filepath.Glob(filepath.Join(root, "*", "*"))
-	if err != nil {
-		return nil, err
-	}
+type stepGap struct {
+	session string
+	at      time.Time
+	reason  string
+}
+
+func (c stepCoverage) incomplete() bool {
+	return slices.ContainsFunc(c.gaps, func(gap stepGap) bool {
+		return gap.at.IsZero() || (c.from.IsZero() || !gap.at.Before(c.from)) && (c.to.IsZero() || gap.at.Before(c.to))
+	})
+}
+
+func discoverTranscripts(root string, coverage *stepCoverage) ([]string, map[string][]string) {
+	var mains []string
 	files := map[string][]string{}
-	for _, dir := range dirs {
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+	projects, err := os.ReadDir(root)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			coverage.Unreadable = append(coverage.Unreadable, root)
+			coverage.gaps = append(coverage.gaps, stepGap{reason: "unreadable transcript directory"})
+		}
+		return mains, files
+	}
+	for _, project := range projects {
+		path := filepath.Join(root, project.Name())
+		if !project.IsDir() && project.Type()&os.ModeSymlink == 0 {
 			continue
 		}
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				coverage.Unreadable = append(coverage.Unreadable, path)
+		if !project.IsDir() {
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				continue
+			}
+		}
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			coverage.Unreadable = append(coverage.Unreadable, path)
+			coverage.gaps = append(coverage.gaps, stepGap{reason: "unreadable transcript directory"})
+			continue
+		}
+		for _, entry := range entries {
+			dir := filepath.Join(path, entry.Name())
+			if strings.HasSuffix(entry.Name(), ".jsonl") {
+				mains = append(mains, dir)
+				continue
+			}
+			if !entry.IsDir() {
+				continue
+			}
+			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+				if err != nil {
+					coverage.Unreadable = append(coverage.Unreadable, path)
+					coverage.gaps = append(coverage.gaps, stepGap{session: entry.Name(), reason: "unreadable transcript"})
+					return nil
+				}
+				if strings.HasPrefix(d.Name(), "agent-") && strings.HasSuffix(d.Name(), ".jsonl") {
+					files[dir+".jsonl"] = append(files[dir+".jsonl"], path)
+				}
 				return nil
-			}
-			if !d.IsDir() && strings.HasPrefix(d.Name(), "agent-") && strings.HasSuffix(d.Name(), ".jsonl") {
-				files[dir+".jsonl"] = append(files[dir+".jsonl"], path)
-			}
-			return nil
-		})
+			})
+		}
 	}
-	return files, nil
+	return mains, files
 }
 
-func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep, stepCoverage, error) {
-	coverage := stepCoverage{Unreadable: []string{}, untimed: map[string]bool{}}
-	mains, err := filepath.Glob(filepath.Join(root, "*", "*.jsonl"))
-	if err != nil {
-		return nil, coverage, err
-	}
-	subagents, err := subagentFiles(root, &coverage)
-	if err != nil {
-		return nil, coverage, err
-	}
+func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep, stepCoverage) {
+	coverage := stepCoverage{Unreadable: []string{}, from: from, to: to}
+	mains, subagents := discoverTranscripts(root, &coverage)
 	coverage.mainPaths = mains
 	coverage.MainFiles = len(mains)
 	// A message ID is counted once per session, across its main and subagent
@@ -300,7 +334,7 @@ func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep,
 		}
 	}
 	slices.SortStableFunc(steps, func(x, y mainStep) int { return x.at.Compare(y.at) })
-	return steps, coverage, nil
+	return steps, coverage
 }
 
 // readStepFile appends one transcript's steps. A main transcript's sidechain
@@ -309,6 +343,7 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 	file, err := os.Open(path)
 	if err != nil {
 		coverage.Unreadable = append(coverage.Unreadable, path)
+		coverage.gaps = append(coverage.gaps, stepGap{session: session, reason: "unreadable transcript"})
 		return steps
 	}
 	defer file.Close()
@@ -319,6 +354,11 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 		var l transcriptLine
 		if len(bytes.TrimSpace(line)) > 0 && json.Unmarshal(line, &l) != nil {
 			coverage.BadLines++
+			var stamp struct {
+				Timestamp time.Time `json:"timestamp"`
+			}
+			_ = json.Unmarshal(line, &stamp)
+			coverage.gaps = append(coverage.gaps, stepGap{session: session, at: stamp.Timestamp, reason: "unparsed transcript call"})
 		} else if len(bytes.TrimSpace(line)) > 0 {
 			st := mainStep{session: session, transcript: transcript, cwd: l.Cwd, branch: l.GitBranch, at: l.Timestamp}
 			if subagent {
@@ -343,6 +383,7 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 					skip.Synthetic++
 				case l.Message.ID == "":
 					skip.NoID++
+					coverage.gaps = append(coverage.gaps, stepGap{session: session, at: l.Timestamp, reason: "unparsed transcript call"})
 				case seen[l.Message.ID] != 0: // the host writes one line per content block
 					skip.RepeatedID++
 					if i := seen[l.Message.ID] - 1; i >= 0 {
@@ -350,7 +391,7 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 					}
 				case bounded && st.at.IsZero():
 					seen[l.Message.ID] = -1
-					coverage.untimed[transcript] = true
+					coverage.gaps = append(coverage.gaps, stepGap{session: session, reason: "untimed transcript call"})
 					skip.NoTimestamp++
 				case !inWindow:
 					seen[l.Message.ID] = -1
@@ -371,6 +412,9 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				coverage.Unreadable = append(coverage.Unreadable, path)
+				coverage.gaps = append(coverage.gaps, stepGap{session: session, reason: "unreadable transcript"})
+			} else {
+				coverage.readFiles++
 			}
 			return steps
 		}

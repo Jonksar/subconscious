@@ -1,5 +1,7 @@
 package subconscious
 
+import "fmt"
+
 // What the hook knows of the experiment in one context: whether its cluster is
 // assigning, whether it is a holdout, and which rules have drawn arms there. It
 // reads only state files and publishes rule_eligible rows with the cluster file.
@@ -23,7 +25,13 @@ func (a app) contextAssignment(exp experiment, session string, cwd *string, now 
 		return r
 	}
 	c, ok := r.store.cluster(ctx.Cluster)
-	if !ok || !exp.assigning(c, ctx) {
+	if !ok {
+		if r.store.err == nil {
+			r.store.err = fmt.Errorf("assignment cluster %q is missing", ctx.Cluster)
+		}
+		return r
+	}
+	if !exp.assigning(c, ctx) {
 		return r
 	}
 	r.c, r.live = c, true

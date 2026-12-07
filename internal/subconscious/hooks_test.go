@@ -367,6 +367,103 @@ func TestHookDefersDeliveryUntilReceivingAssignmentReadable(t *testing.T) {
 	}
 }
 
+func TestHookUnresolvedAssignmentStartsNothing(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, holdout := range []bool{false, true} {
+			for _, broken := range []string{"context", "cluster", "missing cluster"} {
+				t.Run(fmt.Sprintf("%s/holdout=%t/%s", via, holdout, broken), func(t *testing.T) {
+					h, _, cwd := assignmentHarness(t, assignSettings(boolF64(holdout), 1))
+					clusterStep(t, h, "s1", cwd)
+					var ctx contextState
+					if err := readJSON(h.a.contextPath("s1"), &ctx); err != nil {
+						t.Fatal(err)
+					}
+					var c cluster
+					if err := readJSON(h.a.clusterPath(ctx.Cluster), &c); err != nil {
+						t.Fatal(err)
+					}
+					c.Arms = map[string]ruleArm{"research/prompt": {Withheld: true}, "research/turns": {Withheld: true}}
+					if err := writeJSON(h.a.clusterPath(c.ID), c); err != nil {
+						t.Fatal(err)
+					}
+					writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+					state := sessionState{Turns: map[string]int{"research": defaultInterval() - 1}, Words: map[string]bool{}}
+					if err := h.a.writeSession("s1", state); err != nil {
+						t.Fatal(err)
+					}
+					path := h.a.contextPath("s1")
+					if broken != "context" {
+						path = h.a.clusterPath(c.ID)
+					}
+					original, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if broken == "missing cluster" {
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						contractFile(t, path, "{")
+					}
+					event := hookTestEvent("s1")
+					hookRun(t, h.a, []string{"hook", via}, event)
+					if len(h.calls) != 0 || len(hookEvents(t, h.a.state, "started")) != 0 || len(hookEvents(t, h.a.state, "rule_eligible")) != 0 {
+						t.Fatalf("unresolved assignment started research: %v", h.calls)
+					}
+					if got, err := h.a.readSession("s1"); err != nil || got.Turns["research"] != defaultInterval()-1 || len(got.Words) != 0 {
+						t.Fatalf("unresolved assignment changed stimuli: %+v, %v", got, err)
+					}
+					if err := os.WriteFile(path, original, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					hookRun(t, h.a, []string{"hook", via}, event)
+					if holdout {
+						if len(h.calls) != 0 {
+							t.Fatal("repaired holdout started research")
+						}
+					} else {
+						rows := hookEvents(t, h.a.state, "started")
+						if len(rows) != 1 || rows[0]["cluster"] != c.ID || rows[0]["arm"] != true {
+							t.Fatalf("repaired assignment was not retained: %v", rows)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestHookKnownUnassignedContextStillStartsResearch(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, unmeasured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/unmeasured=%t", via, unmeasured), func(t *testing.T) {
+				h, _, cwd := assignmentHarness(t, assignSettings(1, 1))
+				if unmeasured {
+					clusterStep(t, h, "s1", cwd)
+					var ctx contextState
+					if err := readJSON(h.a.contextPath("s1"), &ctx); err != nil {
+						t.Fatal(err)
+					}
+					ctx.Unmeasured = "collision"
+					if err := writeJSON(h.a.contextPath("s1"), ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+				if err := h.a.writeSession("s1", sessionState{Turns: map[string]int{"research": defaultInterval() - 1}}); err != nil {
+					t.Fatal(err)
+				}
+				hookRun(t, h.a, []string{"hook", via}, hookTestEvent("s1"))
+				rows := hookEvents(t, h.a.state, "started")
+				if len(h.calls) != 1 || len(rows) != 1 || rows[0]["arm"] != nil {
+					t.Fatalf("known unassigned context blocked research: %v, %v", h.calls, rows)
+				}
+			})
+		}
+	}
+}
+
 func TestHookPromptEligibility(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
