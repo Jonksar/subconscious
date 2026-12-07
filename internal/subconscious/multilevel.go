@@ -132,7 +132,7 @@ func (t *multilevelTarget) pack() int {
 	byUnit := make([][]int, len(d.units))
 	for i := range d.rows {
 		row := &d.rows[i]
-		if row.missing || t.ignoreCensoring && row.censored {
+		if row.missing || row.unsupported || t.ignoreCensoring && row.censored {
 			continue
 		}
 		byUnit[row.unit] = append(byUnit[row.unit], i)
@@ -495,7 +495,7 @@ func armMeanContrasts(d *design, t multilevelTruth) map[string]float64 {
 	out := map[string]float64{}
 	for c, name := range d.children {
 		tc := slices.Index(t.Children, name)
-		if tc < 0 || len(d.byChild[c]) == 0 {
+		if tc < 0 || len(d.byChild[c]) == 0 || d.unsupported[name] != "" {
 			continue
 		}
 		s, sd := t.Sigma, t.Sigma*math.Exp(t.Lambda[tc])
@@ -504,7 +504,7 @@ func armMeanContrasts(d *design, t multilevelTruth) map[string]float64 {
 		dl := math.Exp(level - t.Effect[tc*B+cur] + sd*sd/2)
 		out[name] = (w - dl) * meanExpCovariates(d, d.byChild[c], t.Beta)
 	}
-	if len(d.overall) > 0 {
+	if len(d.overall) > 0 && d.unsupported[""] == "" {
 		s, sd := t.SigmaOverall, t.SigmaOverall*math.Exp(t.LambdaOverall)
 		level := t.AlphaOverall + t.Block[cur] + v
 		w := math.Exp(level + s*s/2)
@@ -617,7 +617,20 @@ type multilevelOutput struct {
 // named key(child), key("") for the overall comparison.
 func fitMultilevel(d *design, pr multilevelPriors, ignoreCensoring bool, so samplerOptions,
 	key func(child string) string, ds *drawSet) (multilevelOutput, error) {
-	out := multilevelOutput{Completion: map[int][]float64{}, Variance: varianceTerms{Cells: d.cells}}
+	out := multilevelOutput{Completion: map[int][]float64{}}
+	supported, original, err := d.supportedCosts()
+	if err != nil || supported == nil {
+		return out, err
+	}
+	d = supported
+	observed := false
+	for _, row := range d.rows {
+		observed = observed || !row.missing && !(ignoreCensoring && row.censored)
+	}
+	if !observed {
+		return out, nil
+	}
+	out.Variance.Cells = d.cells
 	quantities := func(t logDensity, q []float64) map[string]float64 {
 		target := t.(*multilevelTarget)
 		named := map[string]float64{}
@@ -628,10 +641,13 @@ func fitMultilevel(d *design, pr multilevelPriors, ignoreCensoring bool, so samp
 		out.Variance.add(truth, target.w)
 		rows, factors := target.completion(q)
 		for j, r := range rows {
+			if original != nil {
+				r = original[r]
+			}
 			out.Completion[r] = append(out.Completion[r], factors[j])
 		}
 		return named
 	}
-	err := runTarget(func() logDensity { return newMultilevelTarget(d, pr, ignoreCensoring) }, quantities, so, ds)
+	err = runTarget(func() logDensity { return newMultilevelTarget(d, pr, ignoreCensoring) }, quantities, so, ds)
 	return out, err
 }

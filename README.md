@@ -105,7 +105,7 @@ Notes that changed the work in real use:
 
 ## Sub-minds
 
-A researcher is called a *sub-mind*. Four come built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Each rule (a sub-mind under one stimulus or trigger word) is valued in dollars from the logs alone. That value alone decides its share of wakes, whether it retires and whether a writer model tries a variant. See [Persistence](docs/how-it-works.md#persistence) for the refresh schedule and selection rules. `subconscious revive NAME` brings a retired sub-mind back with a seven-day grace period.
+A researcher is called a *sub-mind*. Four come built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Each rule (a sub-mind under one stimulus or trigger word) is estimated in dollars from logged cluster outcomes. Stage 1 reports these estimates and their checks; every eligible stimulus runs at full wake share, subject to experiment assignments and available slots. Learned wake shares and policy-driven retirement are planned for stage 2, and automatic variants for later stages. Existing ledger retirements remain in force until `subconscious revive NAME`. See [Persistence](docs/how-it-works.md#persistence) for the current behavior and retained manual commands.
 
 Woken sub-minds get [shared context](docs/how-it-works.md#notes-awareness-and-binding) to avoid repeating notes
 and research, and notes woken together can arrive as one message.
@@ -128,7 +128,7 @@ After delivering a note, the sub-mind watches the agent's next ten tool calls by
 
 - Sub-minds read your project in a read-only sandbox and send web queries off the machine.
 - A note can carry something false from a web page; it is framed as context, not instruction.
-- Research and judging use your Codex plan. Tuning, automatic variation and the opt-in inventor use Claude. Cost grows
+- Research and judging use your Codex plan. Manual tuning and the opt-in inventor use Claude. Cost grows
   with the number of sub-minds and model calls.
 
 [Commands and settings](docs/how-it-works.md) · [The model behind sub-minds](docs/model.md) · [Prior art](docs/prior-art.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

@@ -46,6 +46,7 @@ type settleExtra struct {
 	WatchingUSD  *float64        `json:"watching_usd"`
 	MissingTasks int             `json:"missing_tasks"`
 	Step         string          `json:"step"` // task_started, task_seen: the tool_use id of the sighting's step
+	Features     json.RawMessage `json:"features"`
 }
 
 func parseSettleRow(line int, raw []byte) (settleRow, bool) {
@@ -846,6 +847,7 @@ func (x *settleIndex) finish(row map[string]any, lines []int, steps []string) ma
 func settledOutcomes(rows []settleRow) []clusterOutcome {
 	index := map[string]int{}
 	var out []clusterOutcome
+	features := clusterCovariates(rows)
 	get := func(r settleRow) *clusterOutcome {
 		key := r.Cluster + "\x00" + r.Agent + "\x00" + r.Stimulus
 		if i, ok := index[key]; ok {
@@ -853,7 +855,7 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 		}
 		index[key] = len(out)
 		out = append(out, clusterOutcome{Cluster: r.Cluster, Workspace: r.Workspace, Period: r.Period,
-			Holdout: r.Holdout != nil && *r.Holdout, Agent: r.Agent, Stimulus: r.Stimulus, Status: statusMissing})
+			Holdout: r.Holdout != nil && *r.Holdout, Agent: r.Agent, Stimulus: r.Stimulus, Status: statusMissing, Features: features[r.Cluster]})
 		return &out[len(out)-1]
 	}
 	cost := func(p *float64) apiCost {
@@ -893,4 +895,98 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 		}
 	}
 	return out
+}
+
+func clusterCovariates(rows []settleRow) map[string][]float64 {
+	type baseline struct {
+		model, kind string
+		tasks       *float64
+	}
+	starts := map[string]bool{}
+	population := map[string]baseline{}
+	for _, row := range rows {
+		if row.Event == "outcome_settled" {
+			if _, ok := population[row.Cluster]; !ok {
+				population[row.Cluster] = baseline{}
+			}
+		}
+		if row.Event != "cluster_started" || starts[row.Cluster] {
+			continue
+		}
+		starts[row.Cluster] = true
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(row.extra.Features, &fields)
+		var b baseline
+		_ = json.Unmarshal(fields["model"], &b.model)
+		_ = json.Unmarshal(fields["kind"], &b.kind)
+		if b.kind != "branch" && b.kind != "context" {
+			b.kind = ""
+		}
+		if json.Unmarshal(fields["open_tasks"], &b.tasks) != nil || b.tasks != nil && (!(*b.tasks >= 0) || math.IsInf(*b.tasks, 0)) {
+			b.tasks = nil
+		}
+		population[row.Cluster] = b
+	}
+	models, kinds := map[string]bool{}, map[string]bool{}
+	for _, b := range population {
+		models[b.model], kinds[b.kind] = true, true
+	}
+	unknownModel := models[""]
+	delete(models, "")
+	modelColumns := slices.Sorted(maps.Keys(models))
+	if len(modelColumns) > 0 {
+		modelColumns = modelColumns[1:]
+		if unknownModel {
+			modelColumns = append(modelColumns, "")
+		}
+	}
+	var kindColumns []string
+	for _, kind := range []string{"branch", "context", ""} {
+		if kinds[kind] {
+			kindColumns = append(kindColumns, kind)
+		}
+	}
+	if len(kindColumns) > 0 {
+		kindColumns = kindColumns[1:]
+	}
+	encoded := map[string][]float64{}
+	clusters := slices.Sorted(maps.Keys(population))
+	numeric := len(modelColumns) + len(kindColumns)
+	var varied [2]bool
+	for _, cluster := range clusters {
+		b := population[cluster]
+		vector := make([]float64, numeric+2)
+		for i, model := range modelColumns {
+			if b.model == model {
+				vector[i] = 1
+			}
+		}
+		for i, kind := range kindColumns {
+			if b.kind == kind {
+				vector[len(modelColumns)+i] = 1
+			}
+		}
+		if b.tasks != nil {
+			vector[numeric] = math.Log1p(*b.tasks)
+		} else {
+			vector[numeric+1] = 1
+		}
+		encoded[cluster] = vector
+		first := encoded[clusters[0]]
+		for i := range varied {
+			varied[i] = varied[i] || vector[numeric+i] != first[numeric+i]
+		}
+	}
+	for _, cluster := range clusters {
+		full := encoded[cluster]
+		var vector []float64
+		vector = append(vector, full[:numeric]...)
+		for i, keep := range varied {
+			if keep {
+				vector = append(vector, full[numeric+i])
+			}
+		}
+		encoded[cluster] = vector
+	}
+	return encoded
 }

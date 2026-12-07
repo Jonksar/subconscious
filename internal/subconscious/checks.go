@@ -286,6 +286,15 @@ func (d *checkData) arms(rows []int, keep func(int) bool) [2][]int {
 	return a
 }
 
+func (d *checkData) unsupportedCost(sc checkScope) bool {
+	for _, i := range sc.rows {
+		if d.outcomes[i].Status != statusMissing && d.outcomes[i].USD == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *checkData) observed(i int) bool { return d.outcomes[i].Status != statusMissing }
 
 func (d *checkData) ratioDraws(rows []int, value, total func(int) float64, rate bool, seed uint64) ([]float64, float64) {
@@ -429,14 +438,19 @@ func (d *checkData) assignmentAudit() checkResult {
 			rs := periods[period]
 			tag := fmt.Sprintf("period %d %s", period, label)
 			untreated, expected, same := 0.0, 0.0, true
+			missing := false
 			for _, r := range rs {
 				if r.p == nil {
 					parts = append(parts, part{verdictNotShown, tag + ": probability not recorded"})
-					return
+					missing = true
+					break
 				}
 				expected += *r.p
 				untreated += boolF64(!r.treated)
 				same = same && *r.p == *rs[0].p
+			}
+			if missing {
+				continue
 			}
 			n := float64(len(rs))
 			ev[tag+" share"], ev[tag+" expected share"] = untreated/n, expected/n
@@ -459,7 +473,13 @@ func (d *checkData) assignmentAudit() checkResult {
 		}
 	}
 	audit("holdout", d.clusters)
-	audit("withheld", d.eligible)
+	byChild := map[string][]assignRecord{}
+	for _, row := range d.eligible {
+		byChild[row.child] = append(byChild[row.child], row)
+	}
+	for _, child := range sortedKeys(byChild) {
+		audit("withheld "+child, byChild[child])
+	}
 	return result("assignment audit", "system", []string{allDecisions}, ev, parts)
 }
 
@@ -487,12 +507,18 @@ func (d *checkData) clusterSize() checkResult {
 	if len(costs) < d.s.MinClusters {
 		parts = append(parts, part{verdictNotShown, fmt.Sprintf("%d clusters with a cost, need %d", len(costs), d.s.MinClusters)})
 	} else {
-		top, ess := topShare(costs, 1), kishESS(weights)
-		ev["top cluster share"], ev["effective clusters"] = top, ess
-		if top > d.s.TopClusterCap {
-			parts = append(parts, part{verdictFailed, fmt.Sprintf("one cluster holds %.1f%% of cost, cap %.0f%%", 100*top, 100*d.s.TopClusterCap)})
+		ess := kishESS(weights)
+		ev["effective clusters"] = ess
+		if d.unsupportedCost(d.scopes[0]) {
+			parts = append(parts, part{verdictNotShown, zeroCostReason})
 		} else {
-			parts = append(parts, part{s: verdictPassed})
+			top := topShare(costs, 1)
+			ev["top cluster share"] = top
+			if top > d.s.TopClusterCap {
+				parts = append(parts, part{verdictFailed, fmt.Sprintf("one cluster holds %.1f%% of cost, cap %.0f%%", 100*top, 100*d.s.TopClusterCap)})
+			} else {
+				parts = append(parts, part{s: verdictPassed})
+			}
 		}
 		if ess < d.s.EffectiveShare*float64(len(weights)) {
 			parts = append(parts, part{verdictFailed, fmt.Sprintf("effective sample %.1f of %d clusters", ess, len(weights))})
@@ -559,6 +585,9 @@ func (d *checkData) residualCorrelation(ev map[string]float64) part {
 	if d.s.Fit == nil || d.s.Fit.Variance.Draws == 0 {
 		return part{verdictNotShown, "residual correlation needs the model fit"}
 	}
+	if len(d.s.Fit.Draws["N/gross"]) == 0 {
+		return part{verdictNotShown, "residual correlation needs a supported system cost fit"}
+	}
 	v := d.s.Fit.Variance
 	groups, periods := map[string][]float64{}, map[int]bool{}
 	for i, w := range v.Cell {
@@ -597,6 +626,9 @@ func (d *checkData) residualCorrelation(ev map[string]float64) part {
 // ---- placebo ----
 
 func (d *checkData) placebo(sc checkScope) checkResult {
+	if d.unsupportedCost(sc) {
+		return result("placebo", sc.name, sc.quantities, nil, []part{{verdictNotShown, zeroCostReason}})
+	}
 	a := d.arms(sc.rows, func(i int) bool { return d.extra[i].PreUSD != nil })
 	ev := map[string]float64{"withheld": float64(len(a[0])), "delivered": float64(len(a[1]))}
 	if !enough(a, d.s.MinPerArm) {
@@ -690,8 +722,12 @@ func (d *checkData) armBalance(sc checkScope) checkResult {
 		}
 		test(label, rows, value, one, d.s.SensitivityMargin*scale, false)
 	}
-	sub("cost at truncation", func(i int) bool { return d.outcomes[i].Status == statusCensored },
-		func(i int) float64 { return d.outcomes[i].USD }, false)
+	if d.unsupportedCost(sc) {
+		parts = append(parts, part{verdictNotShown, zeroCostReason})
+	} else {
+		sub("cost at truncation", func(i int) bool { return d.outcomes[i].Status == statusCensored },
+			func(i int) float64 { return d.outcomes[i].USD }, false)
+	}
 	for k := range len(d.outcomes[sc.rows[0]].Features) {
 		sub(fmt.Sprintf("feature %d among missing", k), func(i int) bool { return d.outcomes[i].Status == statusMissing },
 			func(i int) float64 { return d.outcomes[i].Features[k] }, true)
@@ -760,6 +796,9 @@ func shareBelow(draws []float64, x float64) float64 {
 // ---- cohort agreement ----
 
 func (d *checkData) cohortAgreement(sc checkScope) checkResult {
+	if d.unsupportedCost(sc) {
+		return result("cohort agreement", sc.name, sc.quantities, nil, []part{{verdictNotShown, zeroCostReason}})
+	}
 	a := d.arms(sc.rows, func(i int) bool {
 		return d.outcomes[i].Status == statusComplete && d.extra[i].CohortUSD != nil
 	})
@@ -804,6 +843,9 @@ func (d *checkData) cohortAgreement(sc checkScope) checkResult {
 // ---- sensitivity ----
 
 func (d *checkData) sensitivity(sc checkScope) checkResult {
+	if d.unsupportedCost(sc) {
+		return result("sensitivity", sc.name, sc.quantities, nil, []part{{verdictNotShown, zeroCostReason}})
+	}
 	a := d.arms(sc.rows, nil)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {
@@ -844,7 +886,10 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 		for name, draws := range d.s.Fit.Draws {
 			shiftedFit.Draws[name] = draws
 		}
-		shiftedFit.Unknown = map[string]string{}
+		shiftedFit.Unknown = make(map[string]string, len(d.s.Fit.Unknown))
+		for name, reason := range d.s.Fit.Unknown {
+			shiftedFit.Unknown[name] = reason
+		}
 		shiftedFit.completion = make(map[int][]float64, len(d.s.Fit.completion))
 		for i, draws := range d.s.Fit.completion {
 			shiftedFit.completion[i] = draws
@@ -985,6 +1030,9 @@ func acceptanceSensitivity(sceptical, neutral []float64, missing [2]float64, mar
 // both arms (strata), and their term cancels in the contrast. Below the
 // minimum cohorts per arm it is not shown: no call is made there anyway.
 func (d *checkData) power(sc checkScope) checkResult {
+	if d.unsupportedCost(sc) {
+		return result("power", sc.name, sc.keep, nil, []part{{verdictNotShown, zeroCostReason}})
+	}
 	a := d.arms(sc.rows, d.observed)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {
@@ -1021,6 +1069,10 @@ func (d *checkData) balance(sc checkScope) checkResult {
 	r := checkResult{Name: "balance", Scope: sc.name, Status: checkNotShown, Blocks: []string{allDecisions},
 		Evidence: map[string]float64{}, Seed: seed, InputsHash: d.hash,
 		Settings: d.rerunSettings(map[string]any{"splits": d.s.BalanceSplits, "interval": d.s.Interval, "min units": d.s.MinPerArm})}
+	if d.unsupportedCost(sc) {
+		r.Reason = zeroCostReason
+		return r
+	}
 	child, gross, _ := scopeQuantities(sc)
 	if d.s.Fit == nil || len(d.s.Fit.Draws[gross]) == 0 {
 		r.Reason = "no reporting cost fit"
@@ -1226,6 +1278,10 @@ func (d *checkData) calibration(sc checkScope) checkResult {
 	pool, source, excluded := d.replayPool(sc)
 	r.Evidence["complete replay outcomes"], r.Evidence["excluded incomplete clusters"] = float64(len(pool)), float64(excluded)
 	r.Evidence["complete replay clusters"] = float64(len(units(pool)))
+	if d.unsupportedCost(sc) {
+		r.Reason = zeroCostReason
+		return r
+	}
 	child, _, utility := scopeQuantities(sc)
 	if d.s.Fit == nil || len(d.s.Fit.Draws[utility]) == 0 {
 		r.Reason = "no reporting utility fit"

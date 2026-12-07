@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -142,7 +143,7 @@ func TestHookRecoversPendingAssignmentBeforeResearch(t *testing.T) {
 	}
 }
 
-func TestHookPendingFailureLeavesFallbackUnassigned(t *testing.T) {
+func TestHookPendingRecoveryFailureDefersResearch(t *testing.T) {
 	h := newHookHarness(t)
 	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 	if err := h.a.writeState(h.a.contextPath("s1"), contextState{Segment: 1, Cluster: "stale", Unmeasured: "collision"}); err != nil {
@@ -163,11 +164,64 @@ func TestHookPendingFailureLeavesFallbackUnassigned(t *testing.T) {
 	}
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
 	rows := hookEvents(t, h.a.state, "started")
-	if len(rows) != 1 || rows[0]["cluster"] != nil || rows[0]["arm"] != nil {
-		t.Fatalf("fallback claimed an assignment: %v", rows)
+	if len(rows) != 0 || len(h.calls) != 0 {
+		t.Fatalf("failed recovery started research: %v", rows)
 	}
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("fallback replaced pending state: %s, %v", after, err)
+	}
+}
+
+func TestHookFailedHoldoutPublicationDefersResearch(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires directory write permissions")
+	}
+	for _, directory := range []string{"tasks", "contexts"} {
+		t.Run(directory, func(t *testing.T) {
+			h, _, cwd := assignmentHarness(t, assignSettings(1, 1))
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+			state := sessionState{Turns: map[string]int{"research": defaultInterval() - 1}}
+			if err := h.a.writeSession("s1", state); err != nil {
+				t.Fatal(err)
+			}
+			blocked := filepath.Join(h.a.state, directory)
+			if err := os.MkdirAll(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+			if err := os.Chmod(blocked, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent("s1", cwd))
+			clusters := hookEvents(t, h.a.state, "cluster_started")
+			if len(clusters) != 1 || clusters[0]["holdout"] != true {
+				t.Fatalf("holdout was not recorded before state failure: %v", clusters)
+			}
+			for _, via := range []string{"prompt", "tool"} {
+				hookRun(t, h.a, []string{"hook", via}, hookTestEvent("s1"))
+			}
+			if len(h.calls) != 0 || len(hookEvents(t, h.a.state, "started")) != 0 || len(hookEvents(t, h.a.state, "rule_eligible")) != 0 {
+				t.Fatalf("failed holdout publication started research: %v", h.calls)
+			}
+			if got, err := h.a.readSession("s1"); err != nil || got.Turns["research"] != defaultInterval()-1 {
+				t.Fatalf("failed recovery changed stimuli: %+v, %v", got, err)
+			}
+			if err := os.Chmod(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+			if len(h.calls) != 0 {
+				t.Fatal("recovered holdout started research")
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, "contract-pending.json")); !os.IsNotExist(err) {
+				t.Fatalf("pending publication remains: %v", err)
+			}
+			t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+			hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+			if len(h.calls) != 1 {
+				t.Fatalf("safe unassigned research did not resume: %v", h.calls)
+			}
+		})
 	}
 }
 

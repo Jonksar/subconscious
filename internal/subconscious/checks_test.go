@@ -1036,3 +1036,82 @@ func TestCalibrationReportsEveryScopeBeforeCertification(t *testing.T) {
 		}
 	}
 }
+
+type assignmentAuditGroup struct {
+	child                   string
+	period, total, withheld int
+	recorded                bool
+}
+
+func assignmentAuditFixture(t *testing.T, groups []assignmentAuditGroup) *checkData {
+	t.Helper()
+	var rows []settleRow
+	for _, group := range groups {
+		for i := range group.total {
+			raw := map[string]any{"event": "rule_eligible", "cluster": fmt.Sprintf("%s/%d/%d", group.child, group.period, i),
+				"agent": "m", "stimulus": group.child, "period": group.period, "arm": i < group.withheld}
+			if group.recorded {
+				raw["withhold_p"] = 0.3
+			}
+			data, _ := json.Marshal(raw)
+			row, ok := parseSettleRow(len(rows), data)
+			if !ok {
+				t.Fatal("assignment fixture did not parse")
+			}
+			rows = append(rows, row)
+		}
+	}
+	return newCheckData(nil, rows, quickCheckSettings())
+}
+
+func TestAssignmentAuditDoesNotPoolOppositeRuleFailures(t *testing.T) {
+	d := assignmentAuditFixture(t, []assignmentAuditGroup{
+		{"a", 0, 900, 90, true}, {"b", 0, 900, 450, true},
+	})
+	got := d.assignmentAudit()
+	if got.Status != checkFail || !strings.Contains(got.Reason, "m/a") || !strings.Contains(got.Reason, "m/b") {
+		t.Fatalf("opposite rule assignment errors cancelled: %+v", got)
+	}
+	for _, child := range []string{"m/a", "m/b"} {
+		if got.Evidence["period 0 withheld "+child+" p"] >= d.s.AuditAlpha {
+			t.Errorf("%s failure was pooled away", child)
+		}
+	}
+}
+
+func TestAssignmentAuditRetainsThinMissingAndLaterGroups(t *testing.T) {
+	d := assignmentAuditFixture(t, []assignmentAuditGroup{
+		{"missing", 0, 20, 6, false}, {"missing", 1, 900, 90, true}, {"thin", 0, 4, 1, true}, {"ordinary", 0, 100, 30, true},
+	})
+	got := d.assignmentAudit()
+	if got.Status != checkFail || !strings.Contains(got.Reason, "period 1 withheld m/missing") {
+		t.Fatalf("missing probability hid a later-period failure: %+v", got)
+	}
+	d = assignmentAuditFixture(t, []assignmentAuditGroup{
+		{"missing", 0, 20, 6, false}, {"thin", 0, 4, 1, true}, {"ordinary", 0, 100, 30, true},
+	})
+	got = d.assignmentAudit()
+	if got.Status != checkNotShown || !strings.Contains(got.Reason, "m/missing") || !strings.Contains(got.Reason, "m/thin") {
+		t.Fatalf("unvalidated sibling groups passed: %+v", got)
+	}
+}
+
+func TestZeroCostChecksStayUnknownAndSerialize(t *testing.T) {
+	dep := newDeployment(120)
+	outcomes, ledger := dep.rows(t)
+	for i := range outcomes {
+		outcomes[i].USD = 0
+	}
+	results := runChecks(outcomes, ledger, quickCheckSettings())
+	for _, result := range results {
+		switch result.Name {
+		case "balance", "calibration", "placebo", "cohort agreement", "sensitivity", "power", "cluster size":
+			if result.Status != checkNotShown {
+				t.Errorf("unsupported cost check: %+v", result)
+			}
+		}
+	}
+	if _, err := json.Marshal(newCheckReport(outcomes, results, quickCheckSettings())); err != nil {
+		t.Fatalf("zero-cost report does not serialize: %v", err)
+	}
+}

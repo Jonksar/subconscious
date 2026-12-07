@@ -109,7 +109,7 @@ func TestSettleLiveResearchAndQueuedNotesWait(t *testing.T) {
 				}
 			} else {
 				f.rows(map[string]any{"event": "finished", "job": job, "note": "awaiting delivery", "priced_calls": bill(.03), "at": settleT + 210})
-				if err := f.a.writeState(filepath.Join(f.a.state, "notes", "s1", job+".json"), noteRecord{Job: job}); err != nil {
+				if err := f.a.writeState(filepath.Join(f.a.state, "notes", "s1", job+".json"), noteRecord{Job: job, Created: nowSeconds()}); err != nil {
 					t.Fatal(err)
 				}
 			}

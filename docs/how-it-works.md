@@ -153,9 +153,8 @@ The optional front matter starts on the first line and ends at the next `---` li
 up to 20 comma-separated literal terms of 2 to 40 characters each. Matching ignores case. `when` is
 the sub-mind's trigger, one sentence of up to 400 characters. Put the research instructions in the
 body. All sub-minds have a fixed periodic interval of 50 main-agent tool calls by default, configurable
-with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. How often a periodic wake actually runs is the
-rule's learned wake share (see [Persistence](#persistence)). Plain Markdown files have no trigger or
-words.
+with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Stage 1 runs every due stimulus at full wake share,
+subject to [assignment](#assignment) and available slots. Plain Markdown files have no trigger or words.
 
 With no valid files, four built-ins check for existing work, a mistaken premise, known failures and
 changed external facts. `subconscious agents init` writes all four as Markdown files and reports the
@@ -167,34 +166,30 @@ sub-mind.
 A rule is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`).
 A rule's value comes from the [experiment](#assignment): settlement writes each closed cluster's
 outcomes, and `subconscious estimate` fits them into the system saving N and each rule's G, C and U
-with 90% intervals. A number is labelled trusted only when every check that blocks it has passed;
-otherwise it is unknown and the report names the blocking check. The detached settle run rewrites the
+with 90% intervals. Learning cost also has a seeded Bayesian-bootstrap 90% interval over settled
+rule clusters; an unknown cluster value keeps it unknown. A number is labelled trusted only when every
+check that blocks it has passed; otherwise it is unknown and the report names the blocking check. The detached settle run rewrites the
 cache, `estimate.json`, after it writes an outcome, and `subconscious estimate --refresh` does so on
 demand. The dashboard's Estimate tab shows that cache and its age; it never fits a model itself.
 
 The old estimator, which valued rules from discarded work in the 30 minutes after a note and wrote
-`value.json` and `value-history.jsonl`, is removed with `subconscious value`. No calls are made in
-stage 1: every rule wakes on every stimulus and nothing is retired automatically. The keep, retire and
-explore calls return with the stage-2 learning policy. Retirements already in the ledger (`retired` rows,
+`value.json` and `value-history.jsonl`, is removed with `subconscious value`. Stage 1 makes no policy
+calls: every rule wakes on every eligible stimulus and nothing is retired automatically. The keep,
+retire and explore calls return with the stage-2 learning policy. Retirements already in the ledger (`retired` rows,
 for example with `selected_by: value`) stay in force until a `revived` row. Retirement stops prompt,
 word and turns wakes and keeps the sub-mind's file, notes and record. Pending follow-ups can still settle.
 
-Automatic variation is off: nothing calls it until variants return as a later stage of the
-experiment. When it ran, a report that could not keep a configured sub-mind with at least 20 wakes and
-10 judged notes had a writer model (Claude Fable 5.2, falling back to Opus 5.5) rewrite it from its
-record, as `subconscious tune` does.
-The variant is stored in `variants/NAME-vN.json` in the state directory and competes with its parent:
-while both are active, each shared stimulus goes to one of the two by a hash of the wake.
-Trigger words configured on only one remain with that sub-mind. The calls kept or retired each like
-any other sub-mind. If several stored variants are active, only
-the first by name participates, including after parent retirement; all remain available for inspection
-and revival. At most one sub-mind is varied per report,
-each at most once per week.
+Automatic variation is off until variants return in a later stage. Manual `subconscious tune`
+remains available. `agents`, `record`, `stats` and `tune` still read status and call information from
+a retained `value.json` when present; stage 1 never writes that file. Existing stored variants can
+still compete with their parent: each shared stimulus goes to one of the two by a hash of the wake,
+and trigger words configured on only one remain with that sub-mind. If several stored variants are
+active, only the first by name participates; all remain available for inspection and revival.
 
 The ledger is the source of retirement state. The state directory caches retired names in `retired.json`,
 such as `{"NAME": true}`. Every new verdict and revival marks `.retired-cache-ready` false before
-appending its ledger event. Reconciliation appends all pending retirement events before publishing the
-complete cache and marking it true under the state lock. Hooks read only the cache and its readiness
+appending its ledger event. Reconciliation republishes the ledger's existing retirement state before
+marking the cache ready under the state lock. Hooks read only the cache and its readiness
 marker. An incomplete publication, a missing marked cache or corrupt cache stops new wakes and reports
 an error on stderr. Run `subconscious review` to rebuild it from the ledger. An older state directory
 with neither the marker nor the cache keeps every sub-mind eligible until its first review or transition.
@@ -215,9 +210,8 @@ historical sub-minds, except the old default `research` unless it is configured.
   and digits mark the edges of a match. Each word wakes its sub-mind at most once per session.
 - Each main-agent tool call increments each eligible sub-mind's counter. A sub-mind wakes with a `turns`
   stimulus when its counter reaches the interval. Starting research (prompt, word or turns) resets
-  that sub-mind's counter and its paired rival's counter, if any. A learned-share skip resets a due
-  turns counter too, including its rival's for a shared stimulus. Skipped prompts, notifications and
-  failed launches leave it alone.
+  that sub-mind's counter and its paired rival's counter, if any. Skipped prompts, notifications and
+  failed launches leave it alone. Stage 1 has no learned-share skips.
   If a slot is busy, a due check stays due for the next main-agent tool call. A due turns wake takes
   precedence over a word match.
 
@@ -228,7 +222,7 @@ the request, up to 6,000 characters.
 Gate worktrees and the researcher's own thread are skipped. Each session can run one job per sub-mind
 at a time. Four jobs can run across sessions by default. Follow-ups share those slots.
 
-`subconscious off` stops new research, automatic variation and session/task observation.
+`subconscious off` stops new research and session/task observation.
 `subconscious on` enables them again. Ready notes can still be delivered and followed up while off.
 
 ## Checking that it earns its cost
@@ -242,8 +236,8 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
 - `subconscious stats` shows run and note rates, time, tokens, wakes by stimulus, declines and verdicts
   by judge. Historical runs and verdicts still count in these totals. Its sub-mind line separately
-  counts sub-minds with a recorded call, those not yet valued, and retired sub-minds; in stage 1 no calls
-  are recorded, so every active sub-mind is not yet valued. Its binding line
+  counts sub-minds with a recorded call, those not yet valued, and retired sub-minds. Stage 1 writes
+  no policy calls; without a retained `value.json`, every active sub-mind is not yet valued. Its binding line
   counts groups bound, notes merged, conflicts and failed binder attempts in the seven-day stats window.
 - `subconscious record [NAME]` shows each sub-mind's totals, including merged notes, and configured
   fixed interval. A named record also shows a breakdown by stimulus, word and ignored

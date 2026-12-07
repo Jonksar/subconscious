@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,6 +40,70 @@ func quickReportOptions() reportOptions {
 	o.Checks = quickCheckSettings()
 	o.Checks.UnmeasuredShare = nil
 	return o
+}
+
+func learningCostReport(t *testing.T, seed uint64, entries ...map[string]any) reportNumber {
+	t.Helper()
+	var rows []settleRow
+	for i, entry := range entries {
+		entry["event"], entry["agent"], entry["stimulus"] = "outcome_settled", "mind", "prompt"
+		if entry["kind"] == nil {
+			entry["kind"] = "rule_cost"
+		}
+		entry["status"], entry["usd"], entry["arm"] = statusComplete, 20, armDelivered
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, ok := parseSettleRow(i, raw)
+		if !ok {
+			t.Fatal("invalid learning fixture")
+		}
+		rows = append(rows, row)
+	}
+	outcomes := settledOutcomes(rows)
+	x := newSettleIndex(settleInput{rows: rows, set: defaultClusterSettings})
+	checks := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
+	return reportRulesOf(outcomes, rows, x, nil, checks, "", seed)[0].Learning
+}
+
+func TestRuleLearningCostHasSeededClusterInterval(t *testing.T) {
+	entries := []map[string]any{{"cluster": "c1", "learning_usd": 1}, {"cluster": "c1", "learning_usd": 0}, {"cluster": "c2", "learning_usd": 10}}
+	n := learningCostReport(t, 42, entries...)
+	again := learningCostReport(t, 42, entries...)
+	other := learningCostReport(t, 43, entries...)
+	if n.Mean == nil || *n.Mean != 5 || n.Lo == nil || n.Hi == nil || n.Status != statusTrusted {
+		t.Fatalf("learning cost = %+v, want trusted mean 5 with interval", n)
+	}
+	if math.Abs(*n.Lo-.5) > .25 || math.Abs(*n.Hi-9.5) > .25 {
+		t.Fatalf("learning interval = [%v, %v], want about [0.5, 9.5]", *n.Lo, *n.Hi)
+	}
+	if *n.Lo != *again.Lo || *n.Hi != *again.Hi || *n.Lo == *other.Lo && *n.Hi == *other.Hi {
+		t.Fatal("learning interval did not follow its seed")
+	}
+}
+
+func TestRuleLearningCostUnknownHasNoInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		entries []map[string]any
+	}{
+		{"unknown cost", []map[string]any{{"cluster": "c1", "learning_usd": 1}, {"cluster": "c2"}}},
+		{"acceptance without cost", []map[string]any{{"cluster": "c1", "learning_usd": 1}, {"cluster": "c2", "kind": "rule_acceptance", "tasks": 1, "accepted": 1}}},
+		{"negative cost", []map[string]any{{"cluster": "c1", "learning_usd": -1}}},
+		{"no cost outcomes", []map[string]any{{"cluster": "c1", "kind": "rule_acceptance", "tasks": 1, "accepted": 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := learningCostReport(t, 42, tc.entries...)
+			if n.Mean != nil || n.Lo != nil || n.Hi != nil || n.Status != statusUnknown || n.Reason == "" {
+				t.Fatalf("unknown learning cost gained a value or interval: %+v", n)
+			}
+		})
+	}
+	n := bootstrapMean(nil, nil, "G/mind/prompt", reasonNoSettled, 42)
+	if n.Mean != nil || n.Lo != nil || n.Hi != nil || n.Reason != reasonNoSettled {
+		t.Fatalf("empty learning cost = %+v", n)
+	}
 }
 
 func TestUnmeasuredSpendRequiresCompleteCoverage(t *testing.T) {
@@ -187,11 +252,11 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	passing := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
 	failing := append(slices.Clone(passing), checkResult{Name: "placebo", Scope: rule.Rule, Status: checkFail,
 		Blocks: []string{"G/" + rule.Rule, "U/" + rule.Rule}})
-	blocked := reportRulesOf(outs, rows, x, fit, failing, "")[0]
+	blocked := reportRulesOf(outs, rows, x, fit, failing, "", opts.Model.Seed)[0]
 	if blocked.Status != statusUnknown || len(blocked.BlockedBy) != 1 || !strings.HasPrefix(blocked.BlockedBy[0], "placebo") {
 		t.Errorf("failing placebo: %s %v", blocked.Status, blocked.BlockedBy)
 	}
-	if ok := reportRulesOf(outs, rows, x, fit, passing, "")[0]; ok.G.Status != statusTrusted || ok.U.Status != statusTrusted {
+	if ok := reportRulesOf(outs, rows, x, fit, passing, "", opts.Model.Seed)[0]; ok.G.Status != statusTrusted || ok.U.Status != statusTrusted {
 		t.Errorf("every check passing: G %s, U %s", ok.G.Status, ok.U.Status)
 	}
 }

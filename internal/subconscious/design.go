@@ -24,7 +24,7 @@ type obsRow struct {
 	Block         int
 	Parent, Child string
 	Treated       bool
-	Value         float64 // positive; a lower bound when Censored
+	Value         float64 // nonnegative; a lower bound when Censored
 	Censored      bool    // right-censored: the true value is at least Value
 	Missing       bool    // Value is unobserved and contributes nothing
 	Successes     int     // binomial outcome; Trials 0 is missing
@@ -32,29 +32,34 @@ type obsRow struct {
 	Covariates    []float64
 }
 
+const zeroCostReason = "zero-valued observations are unsupported by the log-normal model"
+
 type designRow struct {
 	overall, treated  bool
 	child, parent     int // -1 for overall rows
 	block             int // index into design.blocks
 	unit, cell        int
 	censored, missing bool
+	unsupported       bool
 	logY              float64
 	successes, trials int
 	x                 []float64
 }
 
 type design struct {
-	children    []string
-	childParent []int
-	parents     []string
-	blocks      []int
-	units       []string
-	cells       []string // stratum-block cells
-	k           int      // covariates per row
-	rows        []designRow
-	byChild     [][]int // row indexes per child
-	overall     []int   // overall row indexes
-	prediction  int
+	observations []obsRow
+	unsupported  map[string]string
+	children     []string
+	childParent  []int
+	parents      []string
+	blocks       []int
+	units        []string
+	cells        []string // stratum-block cells
+	k            int      // covariates per row
+	rows         []designRow
+	byChild      [][]int // row indexes per child
+	overall      []int   // overall row indexes
+	prediction   int
 }
 
 func (d *design) current() int { return d.prediction }
@@ -72,7 +77,7 @@ func newDesign(rows []obsRow) (*design, error) {
 	if len(rows) == 0 {
 		return nil, errors.New("model: no outcomes")
 	}
-	d := &design{k: len(rows[0].Covariates)}
+	d := &design{k: len(rows[0].Covariates), observations: rows, unsupported: map[string]string{}}
 	index := func(names []string) map[string]int {
 		m := map[string]int{}
 		for i, n := range names {
@@ -85,8 +90,11 @@ func newDesign(rows []obsRow) (*design, error) {
 		if len(o.Covariates) != d.k {
 			return nil, fmt.Errorf("model: row %d has %d covariates, want %d", i, len(o.Covariates), d.k)
 		}
-		if !o.Missing && (!(o.Value > 0) || math.IsInf(o.Value, 0)) {
-			return nil, fmt.Errorf("model: row %d needs a positive value, got %v", i, o.Value)
+		if !o.Missing && (o.Value < 0 || math.IsNaN(o.Value) || math.IsInf(o.Value, 0)) {
+			return nil, fmt.Errorf("model: row %d needs a finite nonnegative value, got %v", i, o.Value)
+		}
+		if !o.Missing && o.Value == 0 {
+			d.unsupported[o.Child] = zeroCostReason
 		}
 		if o.Trials < 0 || o.Successes < 0 || o.Successes > o.Trials {
 			return nil, fmt.Errorf("model: row %d has %d successes of %d trials", i, o.Successes, o.Trials)
@@ -123,8 +131,8 @@ func newDesign(rows []obsRow) (*design, error) {
 	for _, o := range rows {
 		r := designRow{overall: o.Child == "", treated: o.Treated, child: -1, parent: -1, block: bi[o.Block],
 			unit: ui[o.Unit], cell: wi[cellKey(o)], censored: o.Censored && !o.Missing, missing: o.Missing,
-			successes: o.Successes, trials: o.Trials, x: o.Covariates}
-		if !r.missing {
+			successes: o.Successes, trials: o.Trials, x: o.Covariates, unsupported: d.unsupported[o.Child] != ""}
+		if !r.missing && o.Value > 0 {
 			r.logY = math.Log(o.Value)
 		}
 		if r.overall {
@@ -137,6 +145,28 @@ func newDesign(rows []obsRow) (*design, error) {
 		d.rows = append(d.rows, r)
 	}
 	return d, nil
+}
+
+func (d *design) supportedCosts() (*design, []int, error) {
+	if len(d.unsupported) == 0 {
+		return d, nil, nil
+	}
+	var rows []obsRow
+	var original []int
+	for i, row := range d.observations {
+		if d.unsupported[row.Child] == "" {
+			rows, original = append(rows, row), append(original, i)
+		}
+	}
+	if len(rows) == 0 {
+		return nil, nil, nil
+	}
+	supported, err := newDesign(rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	supported.predict(d.blocks[d.current()])
+	return supported, original, nil
 }
 
 func cellKey(o obsRow) string { return fmt.Sprintf("%s\x00%d", o.Stratum, o.Block) }

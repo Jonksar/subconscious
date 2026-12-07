@@ -76,6 +76,23 @@ func (a app) writeBinding(session, group string, state bindingState) error {
 	return writeJSONAtomic(path, state)
 }
 
+func noteFileIdentity(name string) (job string, pid int, claimed bool) {
+	if id, ok := strings.CutSuffix(name, ".json"); ok {
+		job = id
+	} else if marker := strings.LastIndex(name, ".claimed-"); marker >= 0 {
+		job, claimed = name[:marker], true
+		var err error
+		pid, err = strconv.Atoi(name[marker+len(".claimed-"):])
+		if err != nil {
+			pid = 0
+		}
+	}
+	if job == "" || job != safeSession(job) {
+		job = ""
+	}
+	return
+}
+
 func (a app) readyNotes(session string) []noteRecord {
 	entries, _ := os.ReadDir(filepath.Join(a.state, "notes", session))
 	var notes []noteRecord
@@ -84,7 +101,8 @@ func (a app) readyNotes(session string) []noteRecord {
 			continue
 		}
 		var note noteRecord
-		if readJSON(filepath.Join(a.state, "notes", session, entry.Name()), &note) != nil || note.Job == "" || note.Job != safeSession(note.Job) || entry.Name() != note.Job+".json" {
+		job, _, _ := noteFileIdentity(entry.Name())
+		if readJSON(filepath.Join(a.state, "notes", session, entry.Name()), &note) != nil || job == "" || note.Job != job {
 			_ = os.Remove(filepath.Join(a.state, "notes", session, entry.Name()))
 			continue
 		}

@@ -181,7 +181,7 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		_ = a.writeFollowups(session, pending)
 	}
 	if stateErr == nil {
-		if tool || enabled {
+		if recoveryErr == nil && expErr == nil && (tool || enabled) {
 			err = a.start(event, tool, enabled, &state, live, exp)
 		}
 		_ = a.writeSession(session, state)
@@ -245,23 +245,9 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	limit := parallelLimit()
 	session := safeSession(event.Session)
 	now := roundSeconds(a.clock())
-	recoveryErr := a.recoverContract()
-	if recoveryErr == nil {
-		exp, err = a.readExperiment()
-		if err != nil {
-			return err
-		}
-		exp.Learning = exp.Learning && !learningOff()
-	}
 	assignment := a.contextAssignment(exp, session, event.Cwd, now)
 	if assignment.store.err != nil {
 		return assignment.store.err
-	}
-	if recoveryErr != nil {
-		if assignment.live {
-			return recoveryErr
-		}
-		assignment.cluster = ""
 	}
 	if assignment.holdout() { // a holdout evaluates no stimulus; its turn counters stand still
 		return nil
@@ -710,18 +696,17 @@ func (a app) pruneNotes(terminal map[string]bool) {
 		}
 		protected, changed := false, false
 		for _, entry := range entries {
-			marker := strings.LastIndex(entry.Name(), ".claimed-")
-			if marker < 0 || strings.HasSuffix(entry.Name(), ".json") || !entry.Type().IsRegular() {
+			job, pid, claimed := noteFileIdentity(entry.Name())
+			if !claimed || !entry.Type().IsRegular() {
 				continue
 			}
-			pid, err := strconv.Atoi(entry.Name()[marker+len(".claimed-"):])
-			if err != nil || pid <= 0 || !processGone(pid) {
+			if pid <= 0 || !processGone(pid) {
 				protected = true
 				continue
 			}
 			claimedPath := filepath.Join(path, entry.Name())
 			var note noteRecord
-			if readJSON(claimedPath, &note) != nil {
+			if readJSON(claimedPath, &note) != nil || job == "" || note.Job != job {
 				if os.Remove(claimedPath) != nil {
 					protected = true
 				} else {
@@ -733,7 +718,7 @@ func (a app) pruneNotes(terminal map[string]bool) {
 			case a.noteTerminal(note.Job) || terminal[note.Job]:
 				err = os.Remove(claimedPath)
 			case terminal != nil:
-				err = os.Rename(claimedPath, filepath.Join(path, entry.Name()[:marker]+".json"))
+				err = os.Rename(claimedPath, filepath.Join(path, job+".json"))
 			default:
 				// The receipt may be absent after upgrading or if the hook exited just after appending.
 				protected, needsRecovery = true, true

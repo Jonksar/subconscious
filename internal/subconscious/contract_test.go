@@ -397,7 +397,7 @@ func TestHookContractRecoversInterruptedPublication(t *testing.T) {
 	}
 }
 
-func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
+func TestHookObservationStateFailureDefersWorkUntilRecovery(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs directory write permissions")
 	}
@@ -459,11 +459,7 @@ func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
 					if rows := hookEvents(t, h.a.state, outcome); len(rows) != 0 {
 						t.Fatalf("%s rows = %v", outcome, rows)
 					}
-					wantStarted := 1
-					if scope == "off" {
-						wantStarted = 0
-					}
-					if rows := hookEvents(t, h.a.state, "started"); len(rows) != wantStarted {
+					if rows := hookEvents(t, h.a.state, "started"); len(rows) != 0 {
 						t.Fatalf("research started rows = %v", rows)
 					}
 					if output := hookRun(t, h.a, []string{"hook", "tool"}, contractEvent(session, cwd)); output != "" {

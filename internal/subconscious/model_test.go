@@ -873,3 +873,129 @@ func TestModelContrastsMatchWorkedReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestModelZeroCostComparisonDoesNotPoisonPositiveSiblings(t *testing.T) {
+	for _, system := range []bool{false, true} {
+		t.Run(fmt.Sprintf("system %v", system), func(t *testing.T) {
+			p := fixedSim(180, 1, testRules(2, 1), 0.1)
+			p.OperatingShare, p.SpendShare = 0.05, 0.1
+			rows := simulate(p, 31)
+			bad := p.ruleNames()[0]
+			zero, censoredZero, supportedCensored := false, false, false
+			var reference []clusterOutcome
+			for i := range rows {
+				unsupported := rows[i].system() == system && (system || rows[i].rule() == bad)
+				if unsupported {
+					if !zero {
+						rows[i].USD, zero = 0, true
+					} else if !censoredZero {
+						rows[i].USD, rows[i].Status, censoredZero = 0, statusCensored, true
+					}
+					continue
+				}
+				if !supportedCensored && !rows[i].system() {
+					rows[i].USD, rows[i].Status, supportedCensored = rows[i].USD/2, statusCensored, true
+				}
+				reference = append(reference, rows[i])
+			}
+			o := testModelOptions(7)
+			o.SkipAcceptance = true
+			fit, err := fitModel(rows, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := fitModel(reference, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unknown := []string{"G/" + bad, "C/" + bad, "U/" + bad}
+			if system {
+				unknown = []string{"N/gross", "N"}
+			}
+			for _, key := range unknown {
+				if _, _, _, known := fit.summary(key); known || fit.Unknown[key] != zeroCostReason {
+					t.Errorf("unsupported %s was published or lost its reason: %q", key, fit.Unknown[key])
+				}
+			}
+			for _, key := range []string{"G/" + p.ruleNames()[1], "C/" + p.ruleNames()[1], "U/" + p.ruleNames()[1]} {
+				if len(fit.Draws[key]) == 0 || !reflect.DeepEqual(fit.Draws[key], want.Draws[key]) {
+					t.Errorf("positive sibling %s differs from the independent supported-only fit", key)
+				}
+			}
+			if !system {
+				for _, key := range []string{"N/gross", "S", "N"} {
+					if len(fit.Draws[key]) == 0 || !reflect.DeepEqual(fit.Draws[key], want.Draws[key]) {
+						t.Errorf("positive system %s differs from the supported-only fit", key)
+					}
+				}
+			}
+			for i, row := range rows {
+				if row.USD > 0 && row.Status == statusCensored {
+					if len(fit.completion[i]) != o.Chains*o.Draws {
+						t.Fatal("supported completion lost its original row index")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestModelAllZeroCostsKeepAcceptanceUsable(t *testing.T) {
+	var rows []clusterOutcome
+	for cluster := range 120 {
+		treated := cluster%2 == 0
+		system := clusterOutcome{Cluster: fmt.Sprintf("zero%d", cluster), Workspace: fmt.Sprintf("w%d", cluster%5), Holdout: !treated,
+			Status: statusComplete, Tasks: 10, Accepted: 7, Spend: apiCost{known: true}}
+		if treated {
+			system.Accepted = 8
+		}
+		child := system
+		child.Holdout, child.Agent, child.Stimulus, child.Arm = false, "m", "s", armWithheld
+		child.Operating = apiCost{known: true}
+		if treated {
+			child.Arm = armDelivered
+		}
+		if cluster == 0 {
+			system.Status, child.Status = statusCensored, statusCensored
+		}
+		rows = append(rows, system, child)
+	}
+	o := testModelOptions(3)
+	o.Priors.AcceptCluster = 0.1
+	fit, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"N/gross", "N", "G/m/s", "C/m/s", "U/m/s"} {
+		if _, _, _, known := fit.summary(key); known || fit.Unknown[key] != zeroCostReason {
+			t.Errorf("all-zero cost quantity %s: %q", key, fit.Unknown[key])
+		}
+	}
+	for _, key := range []string{"A/system/neutral", "A/system/sceptical", "A/m/s/neutral", "A/m/s/sceptical"} {
+		mean, _, _, known := fit.summary(key)
+		if !known || mean < 0.04 || mean > 0.15 {
+			t.Errorf("acceptance %s = %.3f known %v; observed arm difference is 0.1", key, mean, known)
+		}
+	}
+	if fit.Variance.Draws != 0 || len(fit.completion) != 0 {
+		t.Fatal("all-zero cost comparisons produced cost diagnostics")
+	}
+	for _, row := range rows {
+		if row.USD != 0 || row.Tasks != 10 {
+			t.Fatal("raw zero or acceptance trials changed")
+		}
+	}
+}
+
+func TestModelAllZeroCostsWithoutAcceptanceRemainUnknown(t *testing.T) {
+	rows := []clusterOutcome{{Cluster: "z", Status: statusComplete, Spend: apiCost{known: true}}}
+	o := testModelOptions(3)
+	o.SkipAcceptance = true
+	fit, err := fitModel(rows, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fit.Unknown["N/gross"] != zeroCostReason || len(fit.Draws["N/gross"]) != 0 || fit.Variance.Draws != 0 {
+		t.Fatalf("no supported cost data produced an estimate: %+v", fit)
+	}
+}

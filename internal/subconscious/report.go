@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -240,7 +241,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 		rep.Checks = runChecks(outcomes, rows, cs)
 	}
 	rep.System = reportSystemOf(outcomes, fit, rep.Checks, rep.Model.Error, exp.Settings.HoldoutP)
-	rep.Rules = reportRulesOf(outcomes, rows, x, fit, rep.Checks, rep.Model.Error)
+	rep.Rules = reportRulesOf(outcomes, rows, x, fit, rep.Checks, rep.Model.Error, mo.Seed)
 	if len(outcomes) == 0 {
 		rep.Waiting = waitingFor(rows, in.set)
 	}
@@ -286,17 +287,24 @@ func observedMean(values []apiCost, checks []checkResult, quantity, why string) 
 		n.Reason = why
 		return withTrust(n, checks, quantity)
 	}
-	sum := 0.0
-	for _, v := range values {
-		if !v.known {
-			n.Reason = "a value is unknown"
-			return withTrust(n, checks, quantity)
-		}
-		sum += v.usd
+	cost := meanCost(values)
+	if !cost.known {
+		n.Reason = "a value is unknown"
+		return withTrust(n, checks, quantity)
 	}
-	mean := sum / float64(len(values))
-	n.Mean = &mean
+	n.Mean = &cost.usd
 	return withTrust(n, checks, quantity)
+}
+
+func bootstrapMean(values []apiCost, checks []checkResult, quantity, why string, seed uint64) reportNumber {
+	n := observedMean(values, checks, quantity, why)
+	if n.Mean == nil {
+		return n
+	}
+	boot := bayesianBootstrap{rng: rand.New(rand.NewPCG(seed, 0x1ea))}
+	lo, hi := centralInterval(boot.means(2000, len(values), func(_, i int) float64 { return values[i].usd }), 0.90)
+	n.Lo, n.Hi = &lo, &hi
+	return n
 }
 
 func reportSystemOf(outcomes []clusterOutcome, fit *modelFit, checks []checkResult, fitErr string, h float64) reportSystem {
@@ -338,19 +346,19 @@ func reportSystemOf(outcomes []clusterOutcome, fit *modelFit, checks []checkResu
 // reportRulesOf lists every rule with a settled outcome or an eligibility. G,
 // C and the learning cost carry the rule's guards (G/<rule>); U and utility
 // per wake carry the keep checks too (U/<rule>).
-func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, fit *modelFit, checks []checkResult, fitErr string) []reportRule {
+func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, fit *modelFit, checks []checkResult, fitErr string, seed uint64) []reportRule {
 	type ruleRows struct {
 		agent, stimulus string
 		clusters        map[string]int
 		settled         map[string]bool
-		learning        []apiCost
+		learning        map[string]apiCost
 	}
 	byRule := map[string]*ruleRows{}
 	get := func(agent, stimulus string) *ruleRows {
 		name := agent + "/" + stimulus
 		if byRule[name] == nil {
 			byRule[name] = &ruleRows{agent: agent, stimulus: stimulus,
-				clusters: map[string]int{armDelivered: 0, armWithheld: 0}, settled: map[string]bool{}}
+				clusters: map[string]int{armDelivered: 0, armWithheld: 0}, settled: map[string]bool{}, learning: map[string]apiCost{}}
 		}
 		return byRule[name]
 	}
@@ -373,9 +381,9 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 			_ = json.Unmarshal(row.raw, &extra)
 			r := get(row.Agent, row.Stimulus)
 			if extra.Learning == nil {
-				r.learning = append(r.learning, apiCost{})
+				r.learning[row.Cluster] = apiCost{}
 			} else {
-				r.learning = append(r.learning, apiCost{usd: *extra.Learning, known: true})
+				r.learning[row.Cluster] = apiCost{usd: *extra.Learning, known: true}
 			}
 		}
 	}
@@ -399,7 +407,11 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 		rule.G = reportQuantity(fit, "G/"+name, checks, "G/"+name, ruleWhy)
 		rule.C = reportQuantity(fit, "C/"+name, checks, "G/"+name, ruleWhy)
 		rule.U = reportQuantity(fit, "U/"+name, checks, "U/"+name, ruleWhy)
-		rule.Learning = observedMean(r.learning, checks, "G/"+name, reasonNoSettled)
+		learning := make([]apiCost, 0, len(r.settled))
+		for _, cluster := range sortedKeys(r.settled) {
+			learning = append(learning, r.learning[cluster])
+		}
+		rule.Learning = bootstrapMean(learning, checks, "G/"+name, reasonNoSettled, seed)
 		rule.UtilityPerWake = perWake(rule.U, rule.Wakes, len(r.settled))
 		rule.Status, rule.BlockedBy = rule.U.Status, rule.U.BlockedBy
 		out = append(out, rule)

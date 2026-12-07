@@ -285,6 +285,8 @@ func (a app) pendingSpend(rows []settleRow) map[string]string {
 		}
 	}
 	pending := map[string]string{}
+	notes := map[string]map[string]bool{}
+	unreadable := map[string]bool{}
 	for job, row := range started {
 		s := safeSession(row.Session)
 		if s == "" || job != safeSession(job) {
@@ -297,8 +299,13 @@ func (a app) pendingSpend(rows []settleRow) map[string]string {
 			pending[job] = "research"
 		}
 		if !terminal[job] {
-			_, err := os.Stat(filepath.Join(a.state, "notes", s, job+".json"))
-			if err == nil || !errors.Is(err, os.ErrNotExist) {
+			queue, seen := notes[s]
+			if !seen {
+				var err error
+				queue, err = a.pendingDelivery(s)
+				notes[s], unreadable[s] = queue, err != nil
+			}
+			if unreadable[s] || queue[job] {
 				pending[job] = "delivery"
 			}
 		}
@@ -335,6 +342,33 @@ func (a app) pendingSpend(rows []settleRow) map[string]string {
 		}
 	}
 	return pending
+}
+
+func (a app) pendingDelivery(session string) (map[string]bool, error) {
+	path := filepath.Join(a.state, "notes", session)
+	entries, err := os.ReadDir(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	pending := map[string]bool{}
+	for _, entry := range entries {
+		job, pid, claimed := noteFileIdentity(entry.Name())
+		if !entry.Type().IsRegular() || job == "" || a.noteTerminal(job) || claimed && pid <= 0 {
+			continue
+		}
+		if claimed && !processGone(pid) {
+			pending[job] = true
+			continue
+		}
+		var note noteRecord
+		if readJSON(filepath.Join(path, entry.Name()), &note) == nil && note.Job == job && nowSeconds()-note.Created <= noteTTL.Seconds() {
+			pending[job] = true
+		}
+	}
+	return pending, nil
 }
 
 // acceptanceCheck returns the acceptance_checked row for an open branch task, or nil.

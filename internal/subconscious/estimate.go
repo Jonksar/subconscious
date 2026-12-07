@@ -199,12 +199,12 @@ func newModelDesign(rows []clusterOutcome) (*design, error) {
 func validOutcome(o clusterOutcome) error {
 	switch o.Status {
 	case statusComplete:
-		if !(o.USD > 0) || math.IsInf(o.USD, 0) {
-			return fmt.Errorf("complete outcome needs a positive cost, got %v", o.USD)
+		if o.USD < 0 || math.IsNaN(o.USD) || math.IsInf(o.USD, 0) {
+			return fmt.Errorf("complete outcome needs a finite nonnegative cost, got %v", o.USD)
 		}
 	case statusCensored:
-		if !(o.USD > 0) || math.IsInf(o.USD, 0) {
-			return fmt.Errorf("censored outcome needs a positive lower bound, got %v", o.USD)
+		if o.USD < 0 || math.IsNaN(o.USD) || math.IsInf(o.USD, 0) {
+			return fmt.Errorf("censored outcome needs a finite nonnegative lower bound, got %v", o.USD)
 		}
 	case statusMissing:
 	default:
@@ -344,6 +344,25 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 		return nil, fmt.Errorf("cost %w", err)
 	}
 	fit.completion, fit.Variance = cost.Completion, cost.Variance
+	for _, child := range append(slices.Clone(d.children), "") {
+		if child == "" && len(d.overall) == 0 {
+			continue
+		}
+		name := gain(child)
+		if len(fit.Draws[name]) != 0 {
+			continue
+		}
+		reason := d.unsupported[child]
+		if reason == "" {
+			reason = "no supported cost observations"
+		}
+		fit.Unknown[name] = reason
+		if child == "" {
+			fit.Unknown["N"] = reason
+		} else {
+			fit.Unknown["C/"+child], fit.Unknown["U/"+child] = reason, reason
+		}
+	}
 	gross := fit.Draws["N/gross"]
 	for j := range gross {
 		gross[j] = (1 - o.Holdout) * gross[j] // the overall contrast is per non-holdout cluster
@@ -407,6 +426,10 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 		}), true
 	}
 	for c, name := range d.children {
+		if reason := fit.Unknown["G/"+name]; reason != "" {
+			fit.Unknown["C/"+name], fit.Unknown["U/"+name] = reason, reason
+			continue
+		}
 		if len(d.byChild[c]) == 0 {
 			continue
 		}
@@ -470,7 +493,12 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 	})
 	if !ok {
 		fit.Unknown["S"] = "a system spend is unknown"
-		fit.Unknown["N"] = "a system spend is unknown"
+		if d.unsupported[""] != "" {
+			fit.Unknown["S"] = d.unsupported[""]
+		}
+		if fit.Unknown["N"] == "" {
+			fit.Unknown["N"] = "a system spend is unknown"
+		}
 		return
 	}
 	fit.Draws["S"] = s
