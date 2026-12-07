@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -168,6 +170,7 @@ type mainStep struct {
 	model       string
 	cost        apiCost
 	read, write apiCost // main-model USD per token, as priceStep returns them
+	parts       []stepPart
 	boundary    bool
 }
 
@@ -179,26 +182,86 @@ func transcriptRoot() string {
 	return filepath.Join(home, ".claude", "projects")
 }
 
-// readSteps returns every priced main-agent step under root with a time in
-// [from, to), main thread and subagents alike. A zero bound is open; with any
-// bound set, a step without a time is left out.
-func readSteps(root string, from, to time.Time) ([]mainStep, error) {
+// readSteps returns every main-agent step under root with a time in [from, to),
+// main thread and subagents alike, and an account of every line it did not
+// return. A zero bound is open; with any bound set, a step without a time is
+// left out. A step whose price cannot be established is returned unknown.
+func readSteps(root string, from, to time.Time) ([]mainStep, stepCoverage, error) {
 	book, err := readPrices()
 	if err != nil {
-		return nil, err
+		return nil, stepCoverage{}, err
 	}
 	return readStepsWith(root, from, to, book)
 }
 
-func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep, error) {
+// skipCounts are the assistant lines not returned as steps, by reason.
+type skipCounts struct {
+	Synthetic     int `json:"synthetic"`
+	Meta          int `json:"meta"`
+	RepeatedID    int `json:"repeated_id"`
+	Sidechain     int `json:"sidechain_in_main_file"`
+	NoID          int `json:"no_message_id"`
+	NoTimestamp   int `json:"no_timestamp"`
+	OutsideWindow int `json:"outside_window"`
+}
+
+func (s skipCounts) total() int {
+	return s.Synthetic + s.Meta + s.RepeatedID + s.Sidechain + s.NoID + s.NoTimestamp + s.OutsideWindow
+}
+
+// stepCoverage accounts for everything readSteps read: assistant lines seen
+// equal steps returned plus the skipped lines.
+type stepCoverage struct {
+	MainFiles      int        `json:"main_files"`
+	SubagentFiles  int        `json:"subagent_files"`
+	Unreadable     []string   `json:"unreadable_files"`
+	BadLines       int        `json:"unparsed_lines"`
+	AssistantLines int        `json:"assistant_lines"`
+	Steps          int        `json:"steps"`
+	NoUsage        int        `json:"steps_without_usage"` // returned, with unknown cost
+	Skipped        skipCounts `json:"skipped_assistant_lines"`
+	mainPaths      []string
+	untimed        map[string]bool // transcripts with a step that has no time
+}
+
+// subagentFiles lists every agent-*.jsonl at any depth under each
+// <root>/<project>/<session>/ directory, keyed by the session's main transcript.
+func subagentFiles(root string, coverage *stepCoverage) (map[string][]string, error) {
+	dirs, err := filepath.Glob(filepath.Join(root, "*", "*"))
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]string{}
+	for _, dir := range dirs {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				coverage.Unreadable = append(coverage.Unreadable, path)
+				return nil
+			}
+			if !d.IsDir() && strings.HasPrefix(d.Name(), "agent-") && strings.HasSuffix(d.Name(), ".jsonl") {
+				files[dir+".jsonl"] = append(files[dir+".jsonl"], path)
+			}
+			return nil
+		})
+	}
+	return files, nil
+}
+
+func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep, stepCoverage, error) {
+	coverage := stepCoverage{Unreadable: []string{}, untimed: map[string]bool{}}
 	mains, err := filepath.Glob(filepath.Join(root, "*", "*.jsonl"))
 	if err != nil {
-		return nil, err
+		return nil, coverage, err
 	}
-	subagents, err := filepath.Glob(filepath.Join(root, "*", "*", "subagents", "agent-*.jsonl"))
+	subagents, err := subagentFiles(root, &coverage)
 	if err != nil {
-		return nil, err
+		return nil, coverage, err
 	}
+	coverage.mainPaths = mains
+	coverage.MainFiles = len(mains)
 	// A message ID is counted once per session, across its main and subagent
 	// files. Main files go first, so a repeat in a subagent file is dropped.
 	seen := map[string]map[string]bool{}
@@ -211,52 +274,79 @@ func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep,
 	var steps []mainStep
 	for _, path := range mains {
 		session := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		steps = readStepFile(path, path, session, false, from, to, book, seenIn(path), steps)
+		steps = readStepFile(path, path, session, false, from, to, book, seenIn(path), &coverage, steps)
 	}
-	for _, path := range subagents {
-		dir := filepath.Dir(filepath.Dir(path)) // <project>/<session>
-		transcript := dir + ".jsonl"
-		steps = readStepFile(path, transcript, filepath.Base(dir), true, from, to, book, seenIn(transcript), steps)
+	transcripts := slices.Sorted(maps.Keys(subagents))
+	for _, transcript := range transcripts {
+		session := strings.TrimSuffix(filepath.Base(transcript), ".jsonl")
+		for _, path := range subagents[transcript] {
+			coverage.SubagentFiles++
+			steps = readStepFile(path, transcript, session, true, from, to, book, seenIn(transcript), &coverage, steps)
+		}
 	}
 	slices.SortStableFunc(steps, func(x, y mainStep) int { return x.at.Compare(y.at) })
-	return steps, nil
+	return steps, coverage, nil
 }
 
 // readStepFile appends one transcript's steps. A main transcript's sidechain
 // lines are skipped: subagent steps are read from their own files.
-func readStepFile(path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]bool, steps []mainStep) []mainStep {
+func readStepFile(path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]bool, coverage *stepCoverage, steps []mainStep) []mainStep {
 	file, err := os.Open(path)
 	if err != nil {
+		coverage.Unreadable = append(coverage.Unreadable, path)
 		return steps
 	}
 	defer file.Close()
 	reader := bufio.NewReaderSize(file, 1<<20)
-	inWindow := func(at time.Time) bool {
-		if from.IsZero() && to.IsZero() {
-			return true
-		}
-		return !at.IsZero() && (from.IsZero() || !at.Before(from)) && (to.IsZero() || at.Before(to))
-	}
+	bounded := !from.IsZero() || !to.IsZero()
 	for {
 		line, err := reader.ReadBytes('\n')
 		var l transcriptLine
-		if len(line) > 0 && json.Unmarshal(line, &l) == nil && (subagent || !l.IsSidechain) {
+		if len(bytes.TrimSpace(line)) > 0 && json.Unmarshal(line, &l) != nil {
+			coverage.BadLines++
+		} else if len(bytes.TrimSpace(line)) > 0 {
 			st := mainStep{session: session, transcript: transcript, cwd: l.Cwd, branch: l.GitBranch, at: l.Timestamp}
 			if subagent {
 				st.agentID = l.AgentID
 			}
+			inWindow := !bounded || !st.at.IsZero() && (from.IsZero() || !st.at.Before(from)) && (to.IsZero() || st.at.Before(to))
 			switch {
 			case l.Type == "system" && l.Subtype == "compact_boundary":
-				st.boundary = true
-			case l.call() && !seen[l.Message.ID]: // the host writes one line per content block
-				seen[l.Message.ID] = true
-				st.id, st.model = l.Message.ID, l.Message.Model
-				st.cost, st.read, st.write = priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
-			default:
-				st.at = time.Time{}
-			}
-			if (st.boundary || st.id != "") && inWindow(st.at) {
-				steps = append(steps, st)
+				if inWindow {
+					st.boundary = true
+					steps = append(steps, st)
+				}
+			case l.Type == "assistant":
+				coverage.AssistantLines++
+				skip := &coverage.Skipped
+				switch {
+				case l.IsSidechain && !subagent:
+					skip.Sidechain++
+				case l.IsMeta:
+					skip.Meta++
+				case l.Message.Model == "<synthetic>":
+					skip.Synthetic++
+				case l.Message.ID == "":
+					skip.NoID++
+				case seen[l.Message.ID]: // the host writes one line per content block
+					skip.RepeatedID++
+				case bounded && st.at.IsZero():
+					seen[l.Message.ID] = true
+					coverage.untimed[transcript] = true
+					skip.NoTimestamp++
+				case !inWindow:
+					seen[l.Message.ID] = true
+					skip.OutsideWindow++
+				default:
+					seen[l.Message.ID] = true
+					if usage := bytes.TrimSpace(l.Message.Usage); len(usage) == 0 || string(usage) == "null" {
+						coverage.NoUsage++
+					}
+					st.id, st.model = l.Message.ID, l.Message.Model
+					st.cost, st.read, st.write, st.parts = priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
+					coverage.Steps++
+					steps = append(steps, st)
+				}
 			}
 		}
 		if err != nil {
@@ -265,7 +355,9 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 	}
 }
 
-// modelSpend is one row of the value report's per-model table.
+// modelSpend is one row of the value report's per-model table. A step counts
+// once under every model it billed; unknown means any of its calls on that
+// model could not be priced.
 type modelSpend struct {
 	Model        string  `json:"model"`
 	Steps        int     `json:"steps"`
@@ -280,15 +372,25 @@ func modelTable(steps []mainStep) []modelSpend {
 		if st.boundary {
 			continue
 		}
-		row := byModel[st.model]
-		if row == nil {
-			row = &modelSpend{Model: st.model}
-			byModel[st.model] = row
+		perModel, order := map[string]apiCost{}, []string{}
+		for _, part := range st.parts {
+			cost, ok := perModel[part.model]
+			if !ok {
+				order, cost = append(order, part.model), sumCosts()
+			}
+			perModel[part.model] = sumCosts(cost, part.cost)
 		}
-		row.Steps++
-		if st.cost.known {
-			row.Priced++
-			row.USD += st.cost.usd
+		for _, model := range order {
+			row := byModel[model]
+			if row == nil {
+				row = &modelSpend{Model: model}
+				byModel[model] = row
+			}
+			row.Steps++
+			if cost := perModel[model]; cost.known {
+				row.Priced++
+				row.USD += cost.usd
+			}
 		}
 	}
 	rows := make([]modelSpend, 0, len(byModel))
@@ -300,11 +402,18 @@ func modelTable(steps []mainStep) []modelSpend {
 	return rows
 }
 
-func printModelTable(w io.Writer, rows []modelSpend) {
+func printModelTable(w io.Writer, rows []modelSpend, c stepCoverage) {
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
 	fmt.Fprintln(table, "MODEL\tSTEPS\tPRICED\tUNKNOWN\tUSD\t")
 	for _, row := range rows {
 		fmt.Fprintf(table, "%s\t%d\t%d\t%.0f%%\t%.2f\t\n", row.Model, row.Steps, row.Priced, 100*row.UnknownShare, row.USD)
 	}
 	table.Flush()
+	s := c.Skipped
+	fmt.Fprintf(w, "files: %d main, %d subagent, %d unreadable; %d unparsed lines\n", c.MainFiles, c.SubagentFiles, len(c.Unreadable), c.BadLines)
+	for _, path := range c.Unreadable {
+		fmt.Fprintf(w, "  unreadable: %s\n", path)
+	}
+	fmt.Fprintf(w, "assistant lines: %d = %d steps (%d without usage) + %d skipped: %d synthetic, %d meta, %d repeated id, %d sidechain in main file, %d no message id, %d no timestamp, %d outside window\n",
+		c.AssistantLines, c.Steps, c.NoUsage, s.total(), s.Synthetic, s.Meta, s.RepeatedID, s.Sidechain, s.NoID, s.NoTimestamp, s.OutsideWindow)
 }

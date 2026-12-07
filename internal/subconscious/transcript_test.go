@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func stepIDs(steps []mainStep) []string {
 
 func TestReadStepsPricesSubagentStepsUnderParentSession(t *testing.T) {
 	root := stepsRoot(t, []string{stepLine("main-1", "m", valueT0, nil)}, []string{subagentLine("sub-1", "m", valueT0.Add(time.Minute))})
-	steps, err := readSteps(root, time.Time{}, time.Time{})
+	steps, _, err := readSteps(root, time.Time{}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestReadStepsPricesSubagentStepsUnderParentSession(t *testing.T) {
 
 func TestReadStepsKeepsUnpricedModelsUnknown(t *testing.T) {
 	root := stepsRoot(t, []string{stepLine("main-1", "m", valueT0, nil)}, []string{subagentLine("sub-1", "unpriced", valueT0.Add(time.Minute))})
-	steps, err := readSteps(root, time.Time{}, time.Time{})
+	steps, _, err := readSteps(root, time.Time{}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestReadStepsSkipsSyntheticMetaAndRepeatedMessages(t *testing.T) {
 		subagentLine("main-1", "m", valueT0.Add(5*time.Minute)),
 		subagentLine("sub-synthetic", "<synthetic>", valueT0.Add(6*time.Minute)),
 	})
-	steps, err := readSteps(root, time.Time{}, time.Time{})
+	steps, _, err := readSteps(root, time.Time{}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +148,7 @@ func TestReadStepsReturnsCompactionBoundaries(t *testing.T) {
 	boundary, _ := json.Marshal(map[string]any{"type": "system", "subtype": "compact_boundary", "timestamp": valueT0.Add(time.Minute),
 		"sessionId": "s1", "cwd": "/work", "gitBranch": "feat/x", "content": "Conversation compacted"})
 	root := stepsRoot(t, []string{stepLine("main-1", "m", valueT0, nil), string(boundary), stepLine("main-2", "m", valueT0.Add(2*time.Minute), nil)}, nil)
-	steps, err := readSteps(root, time.Time{}, time.Time{})
+	steps, _, err := readSteps(root, time.Time{}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func TestReadStepsReturnsOnlyStepsInsideWindow(t *testing.T) {
 		subagentLine("sub-inside", "m", valueT0.Add(time.Minute)),
 		subagentLine("sub-after", "m", valueT0.Add(2*time.Hour)),
 	})
-	steps, err := readSteps(root, valueT0, valueT0.Add(time.Hour))
+	steps, _, err := readSteps(root, valueT0, valueT0.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,5 +203,154 @@ func TestValueCLIPrintsModelTable(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("table lacks %q:\n%s", want, text)
 		}
+	}
+}
+
+func writeLines(t *testing.T, root, rel string, lines ...string) string {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestReadStepsReadsWorkflowSubagentsAtAnyDepth(t *testing.T) {
+	root := stepsRoot(t, []string{stepLine("main-1", "m", valueT0, nil)}, nil)
+	workflow := stepLine("wf-1", "m", valueT0.Add(time.Minute), map[string]any{"isSidechain": true, "agentId": "y"})
+	writeLines(t, root, "p/s1/subagents/workflows/wf_1/agent-y.jsonl", workflow)
+	writeLines(t, root, "p/s1/subagents/workflows/wf_1/journal.jsonl", stepLine("journal-1", "m", valueT0.Add(2*time.Minute), nil))
+	steps, coverage, err := readSteps(root, time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := strings.Join(stepIDs(steps), ","); ids != "main-1,wf-1" {
+		t.Fatalf("steps = %s, want main-1,wf-1", ids)
+	}
+	if wf := steps[1]; wf.session != "s1" || wf.transcript != filepath.Join(root, "p", "s1.jsonl") || wf.agentID != "y" || !wf.cost.known {
+		t.Fatalf("workflow step = %+v, want a priced step of session s1", wf)
+	}
+	if coverage.MainFiles != 1 || coverage.SubagentFiles != 1 {
+		t.Fatalf("coverage = %+v, want one main and one subagent file", coverage)
+	}
+}
+
+// advisorUsage is a call whose usage has two "message" iterations on the
+// step's model and one advisor iteration on another model.
+func advisorUsage(lastOutput int) map[string]any {
+	return map[string]any{
+		"input_tokens": 4, "output_tokens": 969, "cache_read_input_tokens": 328972, "cache_creation_input_tokens": 4628,
+		"cache_creation": map[string]any{"ephemeral_5m_input_tokens": 872, "ephemeral_1h_input_tokens": 3756}, "service_tier": "standard",
+		"iterations": []map[string]any{
+			{"type": "message", "input_tokens": 2, "output_tokens": 308, "cache_read_input_tokens": 162608, "cache_creation_input_tokens": 3756,
+				"cache_creation": map[string]any{"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 3756}},
+			{"type": "advisor_message", "model": "advisor", "input_tokens": 170316, "output_tokens": 2844, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+			{"type": "message", "input_tokens": 2, "output_tokens": lastOutput, "cache_read_input_tokens": 166364, "cache_creation_input_tokens": 872,
+				"cache_creation": map[string]any{"ephemeral_5m_input_tokens": 872, "ephemeral_1h_input_tokens": 0}},
+		},
+	}
+}
+
+var advisorBook = priceBook{Schema: 1, Rates: append(slices.Clone(valueBook.Rates),
+	priceRate{Model: "advisor", Version: "v1", Effective: "2026-01-01", Basis: "api", Input: 3, CacheRead: .3, CacheWrite: 3.75, CacheWrite1h: usdPtr(6), Output: 15})}
+
+func TestPriceStepPricesEachIterationAtItsOwnModel(t *testing.T) {
+	raw, _ := json.Marshal(advisorUsage(661))
+	cost, read, write, parts := priceStep("m", valueT0, raw, advisorBook)
+	first := (2 + 162608*.1 + 3756*2 + 308*5.0) / 1e6
+	last := (2 + 166364*.1 + 872*1.25 + 661*5.0) / 1e6
+	advisor := (170316*3 + 2844*15.0) / 1e6
+	if !cost.known || !near(cost.usd, first+last+advisor) {
+		t.Fatalf("cost = %+v, want %v", cost, first+last+advisor)
+	}
+	if !read.known || !near(read.usd, .1/1e6) || write.known {
+		t.Fatalf("attention rates = %+v %+v, want the main model's read rate and no single write rate", read, write)
+	}
+	want := []stepPart{{"m", apiCost{first, true}}, {"advisor", apiCost{advisor, true}}, {"m", apiCost{last, true}}}
+	if len(parts) != 3 {
+		t.Fatalf("parts = %+v", parts)
+	}
+	for i := range want {
+		if parts[i].model != want[i].model || parts[i].cost.known != want[i].cost.known || !near(parts[i].cost.usd, want[i].cost.usd) {
+			t.Fatalf("part %d = %+v, want %+v", i, parts[i], want[i])
+		}
+	}
+
+	if cost, _, _, parts := priceStep("m", valueT0, raw, valueBook); cost.known || cost.usd != 0 || len(parts) != 3 || parts[1].cost.known || !parts[0].cost.known {
+		t.Fatalf("unpriced advisor: cost = %+v parts = %+v, want unknown with only the advisor part unknown", cost, parts)
+	}
+	mismatch, _ := json.Marshal(advisorUsage(660))
+	if cost, _, _, _ := priceStep("m", valueT0, mismatch, advisorBook); cost.known {
+		t.Fatalf("iterations that do not sum to the usage were priced: %+v", cost)
+	}
+}
+
+func TestPriceStepPricesMixedCacheWritesExactly(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{"input_tokens": 4, "output_tokens": 969, "cache_read_input_tokens": 328972, "cache_creation_input_tokens": 4628,
+		"cache_creation": map[string]any{"ephemeral_5m_input_tokens": 872, "ephemeral_1h_input_tokens": 3756}})
+	cost, _, _, parts := priceStep("m", valueT0, raw, valueBook)
+	want := (4 + 328972*.1 + 872*1.25 + 3756*2 + 969*5.0) / 1e6
+	if !cost.known || !near(cost.usd, want) || len(parts) != 1 || parts[0].model != "m" {
+		t.Fatalf("cost = %+v parts = %+v, want %v", cost, parts, want)
+	}
+}
+
+func TestModelTableAttributesAdvisorSpend(t *testing.T) {
+	message := map[string]any{"id": "main-1", "model": "m", "content": "working", "usage": advisorUsage(661)}
+	stepsRoot(t, []string{stepLine("main-1", "m", valueT0, map[string]any{"message": message})}, nil)
+	if err := writeJSON(os.Getenv("SUBCONSCIOUS_PRICE_CARD"), advisorBook); err != nil {
+		t.Fatal(err)
+	}
+	report, err := app{state: t.TempDir()}.measureValue(7, valueT0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Models) != 2 || report.Models[0].Model != "advisor" || report.Models[0].Steps != 1 || report.Models[0].Priced != 1 ||
+		!near(report.Models[0].USD, (170316*3+2844*15.0)/1e6) || report.Models[1].Model != "m" || report.Models[1].Steps != 1 || report.Models[1].Priced != 1 {
+		t.Fatalf("models = %+v, want advisor spend under its own model", report.Models)
+	}
+	if report.Coverage.Steps != 1 || report.Coverage.MainFiles != 1 {
+		t.Fatalf("coverage = %+v", report.Coverage)
+	}
+}
+
+func TestReadStepsAccountsForEveryAssistantLine(t *testing.T) {
+	root := stepsRoot(t, []string{
+		stepLine("kept", "m", valueT0, nil),
+		stepLine("side", "m", valueT0, map[string]any{"isSidechain": true}),
+		stepLine("meta", "m", valueT0, map[string]any{"isMeta": true}),
+		stepLine("synthetic", "<synthetic>", valueT0, nil),
+		stepLine("", "m", valueT0, nil),
+		stepLine("kept", "m", valueT0, nil),
+		stepLine("untimed", "m", time.Time{}, nil),
+		stepLine("late", "m", valueT0.Add(2*time.Hour), nil),
+		stepLine("no-usage", "m", valueT0, map[string]any{"message": map[string]any{"id": "no-usage", "model": "m", "content": "working"}}),
+		"{not json",
+		`{"type":"user","message":{"content":"hello"}}`,
+	}, []string{subagentLine("sub", "m", valueT0.Add(time.Minute))})
+	unreadable := writeLines(t, root, "p/s1/subagents/agent-locked.jsonl", subagentLine("locked", "m", valueT0))
+	if err := os.Chmod(unreadable, 0); err != nil {
+		t.Fatal(err)
+	}
+	steps, c, err := readSteps(root, valueT0, valueT0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := strings.Join(stepIDs(steps), ","); ids != "kept,no-usage,sub" {
+		t.Fatalf("steps = %s", ids)
+	}
+	if steps[1].cost.known {
+		t.Fatalf("a step without usage was priced: %+v", steps[1])
+	}
+	want := skipCounts{Synthetic: 1, Meta: 1, RepeatedID: 1, Sidechain: 1, NoID: 1, NoTimestamp: 1, OutsideWindow: 1}
+	if c.Skipped != want || c.NoUsage != 1 || c.BadLines != 1 || c.Steps != 3 || c.MainFiles != 1 || c.SubagentFiles != 2 ||
+		len(c.Unreadable) != 1 || c.Unreadable[0] != unreadable {
+		t.Fatalf("coverage = %+v", c)
+	}
+	if c.AssistantLines != c.Steps+c.Skipped.total() {
+		t.Fatalf("assistant lines %d != steps %d + skipped %d", c.AssistantLines, c.Steps, c.Skipped.total())
 	}
 }
