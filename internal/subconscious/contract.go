@@ -387,7 +387,7 @@ func (a app) recordSighting(event hookEvent) error {
 		if err := readJSON(a.taskPath(id), &known); errors.Is(err, os.ErrNotExist) {
 			rows = append(rows, map[string]any{"event": "task_started", "task": id, "kind": t.Kind, "workspace": t.Workspace,
 				"repo": t.Repo, "branch": t.Branch, "base": t.Base, "head": t.Head, "session": session, "at": now})
-			store.addTask(id, taskState{Key: t.Key, Kind: t.Kind, FirstSeen: now})
+			store.putTask(id, taskState{Key: t.Key, Kind: t.Kind, FirstSeen: now})
 		} else if err != nil {
 			return err
 		}

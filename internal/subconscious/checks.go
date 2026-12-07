@@ -648,6 +648,7 @@ func (d *checkData) residualCorrelation(ev map[string]float64) part {
 // ---- placebo ----
 
 func (d *checkData) placebo(sc checkScope) checkResult {
+	sc.rows = d.evidenceRows(sc, 2)
 	if d.unsupportedCost(sc) {
 		return result("placebo", sc.name, sc.quantities, nil, []part{{verdictNotShown, zeroCostReason}})
 	}
@@ -669,6 +670,7 @@ func (d *checkData) placebo(sc checkScope) checkResult {
 // ---- censored and missing shares ----
 
 func (d *checkData) shares(sc checkScope) checkResult {
+	sc.rows = d.evidenceRows(sc, 2)
 	n := len(sc.rows)
 	ev := map[string]float64{"outcomes": float64(n)}
 	if n < d.s.MinPerArm {
@@ -710,6 +712,7 @@ func (d *checkData) shares(sc checkScope) checkResult {
 // ---- arm balance of truncation and missingness ----
 
 func (d *checkData) armBalance(sc checkScope) checkResult {
+	sc.rows = d.evidenceRows(sc, 2)
 	a := d.arms(sc.rows, nil)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {
@@ -762,6 +765,7 @@ func (d *checkData) armBalance(sc checkScope) checkResult {
 // laterDraws gives posterior draws of the relative change in later tasks,
 // (treated − untreated)/untreated mean, by the Bayesian bootstrap per arm.
 func (d *checkData) laterDraws(sc checkScope) ([]float64, [2][]int) {
+	sc.rows = d.evidenceRows(sc, 2)
 	a := d.arms(sc.rows, func(i int) bool { return d.extra[i].Later != nil && d.observed(i) })
 	if !enough(a, d.s.MinPerArm) {
 		return nil, a
@@ -818,6 +822,7 @@ func shareBelow(draws []float64, x float64) float64 {
 // ---- cohort agreement ----
 
 func (d *checkData) cohortAgreement(sc checkScope) checkResult {
+	sc.rows = d.evidenceRows(sc, 2)
 	if d.unsupportedCost(sc) {
 		return result("cohort agreement", sc.name, sc.quantities, nil, []part{{verdictNotShown, zeroCostReason}})
 	}

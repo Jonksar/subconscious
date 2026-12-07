@@ -744,6 +744,7 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 		out = append(out, pendingOutcome{outcomeKey("rule_cost", c.ID, agent, stimulus), ended, waiting, func() map[string]any {
 			w := x.windowCost(c, te, to, cohort)
 			row := x.outcomeRow("rule_cost", c, agent, stimulus, te, to, status, w.reason)
+			row["period"] = rule.Period
 			row["arm"] = armDelivered
 			if rule.withheld() {
 				row["arm"] = armWithheld
@@ -767,7 +768,9 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 		}})
 		out = append(out, pendingOutcome{outcomeKey("rule_acceptance", c.ID, agent, stimulus), ended, "", func() map[string]any {
 			accepted, missing, lines := x.acceptance(cohort, te, to, status == statusCensored)
-			return x.acceptanceRow("rule_acceptance", c, agent, stimulus, te, to, status, cohort, accepted, missing, append(lines, rule.line))
+			row := x.acceptanceRow("rule_acceptance", c, agent, stimulus, te, to, status, cohort, accepted, missing, append(lines, rule.line))
+			row["period"] = rule.Period
+			return row
 		}})
 	}
 	return out

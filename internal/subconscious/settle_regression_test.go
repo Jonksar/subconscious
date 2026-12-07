@@ -245,7 +245,8 @@ func TestSettlePublicationIncludesInterveningSpend(t *testing.T) {
 			finishJSON, _ := json.Marshal(map[string]any{"event": "finished", "job": "late", "note": "late note", "priced_calls": bill(.25), "at": settleT + 210})
 			script := "#!/bin/sh\nif [ ! -f \"$RACE_LEDGER.once\" ]; then\n touch \"$RACE_LEDGER.once\"\n printf '%s\\n' '" + string(startJSON) + "' '" + string(finishJSON) + "' >> \"$RACE_LEDGER\"\n"
 			if change == "queued" {
-				script += " mkdir -p \"$RACE_NOTES\"\n printf '%s\\n' '{\"job\":\"late\"}' > \"$RACE_NOTES/late.json\"\n"
+				noteJSON, _ := json.Marshal(noteRecord{Job: "late", Created: nowSeconds()})
+				script += " mkdir -p \"$RACE_NOTES\"\n printf '%s\\n' '" + string(noteJSON) + "' > \"$RACE_NOTES/late.json\"\n"
 			}
 			script += "fi\nprintf '[]\\n'\n"
 			contractFile(t, filepath.Join(bin, "gh"), script)

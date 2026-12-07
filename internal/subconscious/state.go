@@ -358,6 +358,9 @@ type ledgerRow struct {
 	Clusters  []string `json:"clusters"`
 	Tasks     []string `json:"tasks"`
 
+	Accepted json.RawMessage `json:"accepted"`
+	Features json.RawMessage `json:"features"`
+
 	// Assignment (S4): period_started, learning_switched, cluster_started, rule_eligible.
 	Period      int                 `json:"period"`
 	Seed        string              `json:"seed"`

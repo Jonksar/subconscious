@@ -594,11 +594,11 @@ func reconcile(x *settleIndex, from, to float64) (reconcileReport, error) {
 			}
 		}
 	}
-	calls, usd := 0, 0.0
+	calls, usd, unknown := 0, 0.0, 0
 	for _, b := range r.Spend {
-		calls, usd = calls+b.Calls, usd+b.USD
+		calls, usd, unknown = calls+b.Calls, usd+b.USD, unknown+b.UnknownCalls
 	}
-	if calls != r.SpendTotal.Calls || !closeTo(usd, r.SpendTotal.USD) {
+	if calls != r.SpendTotal.Calls || unknown != r.SpendTotal.UnknownCalls || !closeTo(usd, r.SpendTotal.USD) {
 		return r, fmt.Errorf("spend buckets %d rows $%.6f do not sum to the total %d rows $%.6f", calls, usd, r.SpendTotal.Calls, r.SpendTotal.USD)
 	}
 	r.Unsettled = []string{}
@@ -662,6 +662,15 @@ type spendItem struct {
 // judging is learning cost; the rest is attributed to no cluster, by cause.
 func (x *settleIndex) spendRows(from, to float64) []spendItem {
 	var items []spendItem
+	addCalls := func(bucket string, calls []pricedCall, at time.Time, log string) {
+		if len(calls) == 0 {
+			items = append(items, spendItem{bucket, apiCost{}})
+			return
+		}
+		for _, call := range calls {
+			items = append(items, spendItem{bucket, known([]pricedCall{call}, x.in.book, at, log)})
+		}
+	}
 	for _, id := range x.jobOrder {
 		j := x.jobs[id]
 		if !j.finished && j.at >= from && j.at < to {
@@ -680,24 +689,43 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 		if j := x.jobs[at.job]; j != nil && (at.phase == "binding" || at.phase == "judge") {
 			bucket = x.jobBucket(j, at.phase)
 		}
-		items = append(items, spendItem{bucket, at.cost})
+		if !at.finished {
+			items = append(items, spendItem{bucket, apiCost{}})
+			continue
+		}
+		stamp := time.Time{}
+		if at.at > 0 {
+			stamp = dashboardTime(at.at)
+		}
+		log := ""
+		if at.phase == "binding" && at.job != "" && at.job == safeSession(at.job) {
+			log = filepath.Join(x.in.state, "runs", at.job, "binding", "codex.log")
+		}
+		addCalls(bucket, at.calls, stamp, log)
 	}
 	for _, row := range x.in.rows {
 		if row.At < from || row.At >= to {
 			continue
 		}
-		var cost apiCost
 		switch row.Event {
 		case "finished":
 			j := x.jobs[row.Job]
 			if j == nil {
-				items = append(items, spendItem{"no cluster: research of an unknown job", known(row.Calls, x.in.book, dashboardTime(row.At), "")})
+				addCalls("no cluster: research of an unknown job", row.Calls, dashboardTime(row.At), "")
 				continue
 			}
-			items = append(items, spendItem{x.jobBucket(j, "research"), x.researchCost(row, j)})
+			bucket := x.jobBucket(j, "research")
+			if len(row.Calls) == 0 {
+				items = append(items, spendItem{bucket, x.researchCost(row, j)})
+				continue
+			}
+			log := ""
+			if j.id == safeSession(j.id) {
+				log = filepath.Join(x.in.state, "runs", j.id, "codex.log")
+			}
+			addCalls(bucket, row.Calls, dashboardTime(j.at), log)
 			continue
 		case "inventor_call_finished":
-			cost = known(row.Calls, x.in.book, dashboardTime(row.At), "")
 		default:
 			continue
 		}
@@ -705,7 +733,7 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 		if row.Phase != "" {
 			bucket = "no cluster: " + row.Phase
 		}
-		items = append(items, spendItem{bucket, cost})
+		addCalls(bucket, row.Calls, dashboardTime(row.At), "")
 	}
 	return items
 }

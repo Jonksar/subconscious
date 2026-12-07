@@ -272,7 +272,6 @@ type fileClusters struct {
 	tasks    map[string]taskState
 	clusters map[string]cluster
 	dirty    map[string]any
-	fresh    int
 	err      error
 }
 
@@ -321,12 +320,6 @@ func (f *fileClusters) putTask(id string, t taskState) {
 	f.dirty[f.a.taskPath(id)] = t
 }
 
-// addTask caches a task the hook sees for the first time; it counts as open.
-func (f *fileClusters) addTask(id string, t taskState) {
-	f.putTask(id, t)
-	f.fresh++
-}
-
 func (f *fileClusters) cluster(id string) (cluster, bool) {
 	if c, ok := f.clusters[id]; ok {
 		return c, true
@@ -344,15 +337,19 @@ func (f *fileClusters) putCluster(c cluster) {
 	f.dirty[f.a.clusterPath(c.ID)] = c
 }
 
-// openTasks counts task files: no task is accepted in this slice.
 func (f *fileClusters) openTasks() int {
 	entries, err := os.ReadDir(filepath.Join(f.a.state, "tasks"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) && f.err == nil {
 		f.err = err
 	}
-	count := f.fresh
 	for _, entry := range entries {
 		if name := entry.Name(); strings.HasSuffix(name, ".json") && !strings.HasPrefix(name, ".") {
+			f.task(strings.TrimSuffix(name, ".json"))
+		}
+	}
+	count := 0
+	for _, task := range f.tasks {
+		if !task.Accepted {
 			count++
 		}
 	}
@@ -398,7 +395,6 @@ type memClusters struct {
 	tasks    map[string]taskState
 	clusters map[string]cluster
 	order    []string
-	started  int
 	segments map[[2]string]string // (session, segment) → coverage bucket
 	owners   map[segKey]string    // (session, segment) → the cluster it ran in, for settlement
 }
@@ -406,7 +402,15 @@ type memClusters struct {
 func (m *memClusters) context(session string) contextState { return m.contexts[session] }
 func (m *memClusters) task(id string) taskState            { return m.tasks[id] }
 func (m *memClusters) putTask(id string, t taskState)      { m.tasks[id] = t }
-func (m *memClusters) openTasks() int                      { return m.started }
+func (m *memClusters) openTasks() int {
+	count := 0
+	for _, task := range m.tasks {
+		if !task.Accepted {
+			count++
+		}
+	}
+	return count
+}
 
 func (m *memClusters) putContext(session string, ctx contextState) {
 	m.contexts[session] = ctx
@@ -503,10 +507,17 @@ func replayClusters(rows []ledgerRow, set clusterSettings) replayed {
 			c.eligible(row.Agent, row.Stimulus, arm, set.Horizon)
 			m.putCluster(c)
 		case "task_started":
-			if _, ok := tasks[row.Task]; !ok {
-				m.started++
-			}
+			t := m.task(row.Task)
+			t.Kind, t.FirstSeen = row.Kind, row.At
+			m.putTask(row.Task, t)
 			tasks[row.Task] = info{row.Kind, row.Workspace}
+		case "acceptance_checked":
+			var accepted bool
+			if json.Unmarshal(row.Accepted, &accepted) == nil && accepted {
+				t := m.task(row.Task)
+				t.Accepted = true
+				m.putTask(row.Task, t)
+			}
 		case "segment_started":
 			keep, closed := clusterSegment(m, row.Session, row.At)
 			out.rows = append(out.rows, closed...)
@@ -550,7 +561,9 @@ func auditKey(event string, fields ...any) string {
 
 func expectedKey(row map[string]any) string {
 	switch row["event"] {
-	case "cluster_started", "cluster_joined":
+	case "cluster_started":
+		return auditKey("cluster_started", row["cluster"], "session", row["session"], "segment", row["segment"], "features", row["features"])
+	case "cluster_joined":
 		return auditKey(row["event"].(string), row["cluster"], "session", row["session"], "segment", row["segment"])
 	case "task_admitted":
 		return auditKey("task_admitted", row["cluster"], "task", row["task"], "group", row["group"])
@@ -564,7 +577,11 @@ func expectedKey(row map[string]any) string {
 
 func loggedKey(row ledgerRow) string {
 	switch row.Event {
-	case "cluster_started", "cluster_joined":
+	case "cluster_started":
+		var features any
+		_ = json.Unmarshal(row.Features, &features)
+		return auditKey("cluster_started", row.Cluster, "session", row.Session, "segment", row.Segment, "features", features)
+	case "cluster_joined":
 		return auditKey(row.Event, row.Cluster, "session", row.Session, "segment", row.Segment)
 	case "task_admitted":
 		return auditKey("task_admitted", row.Cluster, "task", row.Task, "group", row.Group)
