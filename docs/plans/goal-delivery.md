@@ -347,7 +347,9 @@ module, so the reuse is of methods and reference numbers:
   it with LiteLLM in an offline check that reports differences and never changes a price.
 - Transcripts: no specification exists. `ccusage` is a cross-check for totals only.
 
-S6's code is regrouped along the module lines above before the single gate.
+S6's code was regrouped along these lines on 2026-12-07: `sampler.go`, `design.go`,
+`density.go`, `multilevel.go`, `logistic.go` and `bootstrap.go` are generic, and `estimate.go` is
+the only adapter. A test scans the generic files for product words.
 
 ## Orchestrator acceptance
 
