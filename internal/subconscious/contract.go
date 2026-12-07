@@ -1,0 +1,377 @@
+package subconscious
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// The host contract: which task and context each hook event belongs to. It is
+// read from files only, so the hook never starts a process or reads the ledger.
+
+type task struct {
+	Key       string
+	Kind      string // "branch" or "context"
+	Workspace string
+	Repo      string // realpath of the git common directory, empty outside git
+	Branch    string
+	Base      string
+	Head      string
+}
+
+func (t task) id() string {
+	sum := sha256.Sum256([]byte(t.Key))
+	return hex.EncodeToString(sum[:])
+}
+
+func readLine(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(string(data), "\n")
+	return strings.TrimSpace(line)
+}
+
+// gitHead walks up from cwd to a .git entry and reads HEAD, following a linked
+// worktree's gitdir and commondir files.
+func gitHead(cwd string) (commonDir, branch, head string, ok bool) {
+	if cwd == "" {
+		return "", "", "", false
+	}
+	dir, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", "", "", false
+	}
+	for {
+		dotGit := filepath.Join(dir, ".git")
+		if info, err := os.Stat(dotGit); err == nil {
+			gitDir := dotGit
+			if !info.IsDir() {
+				target, found := strings.CutPrefix(readLine(dotGit), "gitdir:")
+				if !found {
+					return "", "", "", false
+				}
+				gitDir = filepath.FromSlash(strings.TrimSpace(target))
+				if !filepath.IsAbs(gitDir) {
+					gitDir = filepath.Join(dir, gitDir)
+				}
+			}
+			return readHead(gitDir)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", "", "", false
+		}
+		dir = parent
+	}
+}
+
+func readHead(gitDir string) (commonDir, branch, head string, ok bool) {
+	content := readLine(filepath.Join(gitDir, "HEAD"))
+	if content == "" {
+		return "", "", "", false
+	}
+	commonDir = gitDir
+	if common := readLine(filepath.Join(gitDir, "commondir")); common != "" {
+		commonDir = filepath.FromSlash(common)
+		if !filepath.IsAbs(commonDir) {
+			commonDir = filepath.Join(gitDir, commonDir)
+		}
+	}
+	if real, err := filepath.EvalSymlinks(commonDir); err == nil {
+		commonDir = real
+	} else if abs, err := filepath.Abs(commonDir); err == nil {
+		commonDir = abs
+	}
+	ref, symbolic := strings.CutPrefix(content, "ref:")
+	if !symbolic {
+		return commonDir, "", content, true
+	}
+	ref = strings.TrimSpace(ref)
+	branch = strings.TrimPrefix(ref, "refs/heads/")
+	return commonDir, branch, resolveRef(commonDir, ref), true
+}
+
+// resolveRef reads a ref as a loose file, else from packed-refs.
+func resolveRef(commonDir, ref string) string {
+	if value := readLine(filepath.Join(commonDir, filepath.FromSlash(ref))); value != "" {
+		return value
+	}
+	file, err := os.Open(filepath.Join(commonDir, "packed-refs"))
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		sha, name, found := strings.Cut(strings.TrimSpace(scanner.Text()), " ")
+		if found && name == ref {
+			return sha
+		}
+	}
+	return ""
+}
+
+// defaultBranch is origin's HEAD, else main or master when that branch exists.
+// packed-refs holds no symbolic refs, so origin/HEAD is read as a loose file.
+func defaultBranch(commonDir string) string {
+	if target, ok := strings.CutPrefix(readLine(filepath.Join(commonDir, "refs", "remotes", "origin", "HEAD")), "ref:"); ok {
+		if branch, ok := strings.CutPrefix(strings.TrimSpace(target), "refs/remotes/origin/"); ok && branch != "" {
+			return branch
+		}
+	}
+	for _, branch := range []string{"main", "master"} {
+		if resolveRef(commonDir, "refs/heads/"+branch) != "" {
+			return branch
+		}
+	}
+	return ""
+}
+
+func workspaceFor(commonDir, cwd string) string {
+	if group := os.Getenv("SUBCONSCIOUS_WORKSPACE_GROUP"); group != "" {
+		return group
+	}
+	if commonDir != "" {
+		return commonDir
+	}
+	if cwd == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(cwd); err == nil {
+		return abs
+	}
+	return cwd
+}
+
+func workspaceOf(cwd string) string {
+	common, _, _, _ := gitHead(cwd)
+	return workspaceFor(common, cwd)
+}
+
+// taskOf is the task a step in cwd belongs to: its branch, or on the default
+// branch, a detached HEAD or outside git, the session's context.
+func taskOf(session, cwd string) task {
+	common, branch, head, ok := gitHead(cwd)
+	t := task{Workspace: workspaceFor(common, cwd), Repo: common, Head: head}
+	if ok {
+		t.Base = defaultBranch(common)
+	}
+	if ok && branch != "" && branch != t.Base {
+		t.Kind, t.Branch, t.Key = "branch", branch, common+"\x00"+branch
+		return t
+	}
+	t.Kind, t.Key = "context", "session\x00"+session
+	return t
+}
+
+type contextState struct {
+	Segment int      `json:"segment"`
+	Tasks   []string `json:"tasks"`
+}
+
+type taskState struct {
+	Key       string  `json:"key"`
+	Kind      string  `json:"kind"`
+	FirstSeen float64 `json:"first_seen"`
+}
+
+func (a app) contextPath(session string) string {
+	return filepath.Join(a.state, "contexts", session+".json")
+}
+
+func (a app) taskPath(id string) string { return filepath.Join(a.state, "tasks", id+".json") }
+
+func (a app) writeState(path string, value any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeJSONAtomic(path, value)
+}
+
+func (a app) observing(event hookEvent) bool { return !a.disabled() && !gateWorktree(event) }
+
+// openSegment starts segment 1 for a context seen for the first time. The caller holds the state lock.
+func (a app) openSegment(session, cause, model string) (contextState, []map[string]any, error) {
+	var ctx contextState
+	err := readJSON(a.contextPath(session), &ctx)
+	if err == nil && ctx.Segment > 0 {
+		return ctx, nil, nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ctx, nil, err
+	}
+	return a.nextSegment(contextState{}, session, cause, model)
+}
+
+func (a app) nextSegment(ctx contextState, session, cause, model string) (contextState, []map[string]any, error) {
+	ctx = contextState{Segment: ctx.Segment + 1}
+	row := map[string]any{"event": "segment_started", "session": session, "segment": ctx.Segment, "cause": cause}
+	if model != "" {
+		row["model"] = model
+	}
+	return ctx, []map[string]any{row}, nil
+}
+
+// recordSegment handles SessionStart: every source opens a new segment.
+func (a app) recordSegment(event hookEvent) error {
+	if !a.observing(event) {
+		return nil
+	}
+	lock, err := a.lockState()
+	if err != nil {
+		return nil
+	}
+	defer lock.Close()
+	session := safeSession(event.Session)
+	cause := event.Source
+	if cause == "" {
+		cause = "startup"
+	}
+	var ctx contextState
+	if err := readJSON(a.contextPath(session), &ctx); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	ctx, rows, _ := a.nextSegment(ctx, session, cause, rawString(event.Model))
+	if err := a.ledgerBatch(rows); err != nil {
+		return err
+	}
+	return a.writeState(a.contextPath(session), ctx)
+}
+
+// recordSighting resolves the event's task and writes the first sightings.
+// An event without a cwd has no task to resolve and records nothing.
+// The caller holds the state lock.
+func (a app) recordSighting(event hookEvent) error {
+	if event.Cwd == nil || *event.Cwd == "" || !a.observing(event) {
+		return nil
+	}
+	session, cwd := safeSession(event.Session), *event.Cwd
+	ctx, rows, err := a.openSegment(session, "first-seen", "")
+	if err != nil {
+		return err
+	}
+	t := taskOf(session, cwd)
+	id := t.id()
+	if slices.Contains(ctx.Tasks, id) {
+		return a.ledgerBatch(rows)
+	}
+	var known taskState
+	newTask := false
+	if err := readJSON(a.taskPath(id), &known); errors.Is(err, os.ErrNotExist) {
+		newTask = true
+	} else if err != nil {
+		return err
+	}
+	now := roundSeconds(nowSeconds())
+	if newTask {
+		rows = append(rows, map[string]any{"event": "task_started", "task": id, "kind": t.Kind, "workspace": t.Workspace,
+			"repo": t.Repo, "branch": t.Branch, "base": t.Base, "head": t.Head, "session": session, "at": now})
+	}
+	rows = append(rows, map[string]any{"event": "task_seen", "task": id, "session": session, "segment": ctx.Segment, "at": now})
+	if err := a.ledgerBatch(rows); err != nil {
+		return err
+	}
+	if newTask {
+		if err := a.writeState(a.taskPath(id), taskState{Key: t.Key, Kind: t.Kind, FirstSeen: now}); err != nil {
+			return err
+		}
+	}
+	ctx.Tasks = append(ctx.Tasks, id)
+	return a.writeState(a.contextPath(session), ctx)
+}
+
+func (a app) recordSubagentSighting(event hookEvent) error {
+	if !a.observing(event) {
+		return nil
+	}
+	lock, err := a.lockState()
+	if err != nil {
+		return nil
+	}
+	defer lock.Close()
+	return a.recordSighting(event)
+}
+
+func rawString(data json.RawMessage) string {
+	var text string
+	if json.Unmarshal(data, &text) == nil {
+		return text
+	}
+	return ""
+}
+
+// experimentCLI prints segments and tasks from the ledger.
+func (a app) experimentCLI(args []string, out io.Writer) error {
+	if len(args) == 0 || args[0] != "show" || len(args) > 2 {
+		return fmt.Errorf("usage: subconscious experiment show [SESSION]")
+	}
+	rows, err := a.readLedger()
+	if err != nil {
+		return err
+	}
+	var sessions []string
+	started := map[string]ledgerRow{}
+	for _, row := range rows {
+		switch row.Event {
+		case "task_started":
+			started[row.Task] = row
+		case "segment_started", "task_seen":
+		default:
+			continue
+		}
+		sessions = slices.DeleteFunc(sessions, func(s string) bool { return s == row.Session })
+		sessions = append(sessions, row.Session)
+	}
+	if len(args) == 2 {
+		sessions = []string{safeSession(args[1])}
+	} else {
+		sessions = sessions[max(0, len(sessions)-10):]
+	}
+	when := func(at float64) string { return time.Unix(int64(at), 0).Format("2006-01-02 15:04:05") }
+	for i, session := range sessions {
+		if i > 0 {
+			fmt.Fprintln(out)
+		}
+		fmt.Fprintf(out, "session %s\n", session)
+		shown := map[string]bool{}
+		for _, row := range rows {
+			if row.Session != session {
+				continue
+			}
+			switch row.Event {
+			case "segment_started":
+				fmt.Fprintf(out, "  segment %d  %s  %s\n", row.Segment, row.Cause, when(row.At))
+			case "task_seen":
+				if shown[row.Task] {
+					continue
+				}
+				shown[row.Task] = true
+				info, ok := started[row.Task]
+				if !ok {
+					fmt.Fprintf(out, "  task %s  start unknown\n", row.Task)
+					continue
+				}
+				branch := info.Branch
+				if branch == "" {
+					branch = "-"
+				}
+				fmt.Fprintf(out, "  %-8s %s  workspace %s  first seen %s\n", info.Kind, branch, info.Workspace, when(info.At))
+			}
+		}
+	}
+	if len(sessions) == 0 {
+		fmt.Fprintln(out, "no sessions yet")
+	}
+	return nil
+}

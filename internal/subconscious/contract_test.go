@@ -1,0 +1,275 @@
+package subconscious
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+const (
+	contractCommit = "1111111111111111111111111111111111111111"
+	contractOther  = "2222222222222222222222222222222222222222"
+)
+
+func contractFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// contractRepo builds a repository's .git directory by hand: HEAD on branch,
+// a loose main branch, a packed feature branch and origin/HEAD pointing at main.
+func contractRepo(t *testing.T, branch string) string {
+	t.Helper()
+	root := t.TempDir()
+	git := filepath.Join(root, ".git")
+	head := "ref: refs/heads/" + branch + "\n"
+	if branch == "" {
+		head = contractOther + "\n"
+	}
+	contractFile(t, filepath.Join(git, "HEAD"), head)
+	contractFile(t, filepath.Join(git, "refs", "heads", "main"), contractCommit+"\n")
+	contractFile(t, filepath.Join(git, "packed-refs"), "# pack-refs with: peeled fully-peeled sorted\n"+contractOther+" refs/heads/feat/x\n")
+	contractFile(t, filepath.Join(git, "refs", "remotes", "origin", "HEAD"), "ref: refs/remotes/origin/main\n")
+	return root
+}
+
+// contractWorktree adds a linked worktree of repo on branch, the way git lays it out.
+func contractWorktree(t *testing.T, repo, branch string) string {
+	t.Helper()
+	gitDir := filepath.Join(repo, ".git", "worktrees", "wt")
+	contractFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/"+branch+"\n")
+	contractFile(t, filepath.Join(gitDir, "commondir"), "../..\n")
+	checkout := filepath.Join(t.TempDir(), "wt")
+	contractFile(t, filepath.Join(checkout, ".git"), "gitdir: "+gitDir+"\n")
+	return checkout
+}
+
+func realDir(t *testing.T, path string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}
+
+func TestGitHeadReadsRepositoryWorktreeDetachedAndOutside(t *testing.T) {
+	repo := contractRepo(t, "main")
+	sub := filepath.Join(repo, "a", "b")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	common := realDir(t, filepath.Join(repo, ".git"))
+	if dir, branch, head, ok := gitHead(sub); !ok || dir != common || branch != "main" || head != contractCommit {
+		t.Fatalf("normal = %q %q %q %v", dir, branch, head, ok)
+	}
+
+	worktree := contractWorktree(t, repo, "feat/x")
+	if dir, branch, head, ok := gitHead(worktree); !ok || dir != common || branch != "feat/x" || head != contractOther {
+		t.Fatalf("worktree = %q %q %q %v", dir, branch, head, ok)
+	}
+
+	detached := contractRepo(t, "")
+	if _, branch, head, ok := gitHead(detached); !ok || branch != "" || head != contractOther {
+		t.Fatalf("detached = %q %q %v", branch, head, ok)
+	}
+
+	if _, _, _, ok := gitHead(t.TempDir()); ok {
+		t.Fatal("outside git reported a repository")
+	}
+}
+
+func TestDefaultBranchFallsBackToMainOrMaster(t *testing.T) {
+	repo := contractRepo(t, "main")
+	if got := defaultBranch(filepath.Join(repo, ".git")); got != "main" {
+		t.Fatalf("origin HEAD = %q", got)
+	}
+	bare := t.TempDir()
+	contractFile(t, filepath.Join(bare, "packed-refs"), contractCommit+" refs/heads/master\n")
+	if got := defaultBranch(bare); got != "master" {
+		t.Fatalf("packed master = %q", got)
+	}
+	if got := defaultBranch(t.TempDir()); got != "" {
+		t.Fatalf("empty = %q", got)
+	}
+}
+
+func TestTaskOfMapsBranchesAndContexts(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_WORKSPACE_GROUP", "")
+	main := contractRepo(t, "main")
+	feature := contractRepo(t, "feat/x")
+	worktree := contractWorktree(t, main, "feat/x")
+	outside := t.TempDir()
+	for name, cwd := range map[string]string{"default": main, "detached": contractRepo(t, ""), "outside": outside} {
+		task := taskOf("s1", cwd)
+		if task.Kind != "context" || task.Key != "session\x00s1" {
+			t.Fatalf("%s task = %#v", name, task)
+		}
+	}
+	if task := taskOf("s1", outside); task.Workspace != outside {
+		t.Fatalf("outside workspace = %q", task.Workspace)
+	}
+	// The worktree's main checkout is on main; a checkout of the same repository on feat/x
+	// shares its key, built here by switching the main checkout's HEAD.
+	fromWorktree := taskOf("s1", worktree)
+	contractFile(t, filepath.Join(main, ".git", "HEAD"), "ref: refs/heads/feat/x\n")
+	fromMain := taskOf("s2", main)
+	common := realDir(t, filepath.Join(main, ".git"))
+	if fromWorktree.Kind != "branch" || fromWorktree.Key != common+"\x00feat/x" || fromMain.Key != fromWorktree.Key ||
+		fromWorktree.Base != "main" || fromWorktree.Head != contractOther || fromWorktree.Workspace != common {
+		t.Fatalf("worktree = %#v, main = %#v", fromWorktree, fromMain)
+	}
+	if other := taskOf("s1", feature); other.Key == fromWorktree.Key {
+		t.Fatal("another repository shares the task key")
+	}
+	t.Setenv("SUBCONSCIOUS_WORKSPACE_GROUP", "shared")
+	if task := taskOf("s1", worktree); task.Workspace != "shared" || task.Key != fromWorktree.Key {
+		t.Fatalf("grouped = %#v", task)
+	}
+}
+
+func contractEvent(session, cwd string) map[string]any {
+	event := hookTestEvent(session)
+	event["cwd"] = cwd
+	return event
+}
+
+func TestHookSessionCompactOpensSecondSegment(t *testing.T) {
+	h := newHookHarness(t)
+	cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", cwd))
+	hookRun(t, h.a, []string{"hook", "session"}, map[string]any{
+		"session_id": "s1", "cwd": cwd, "source": "compact", "model": "claude-opus-5-5", "hook_event_name": "SessionStart"})
+	segments := hookEvents(t, h.a.state, "segment_started")
+	if len(segments) != 2 || segments[0]["segment"] != 1.0 || segments[0]["cause"] != "first-seen" ||
+		segments[1]["segment"] != 2.0 || segments[1]["cause"] != "compact" || segments[1]["model"] != "claude-opus-5-5" {
+		t.Fatalf("segments = %v", segments)
+	}
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", cwd))
+	seen := hookEvents(t, h.a.state, "task_seen")
+	if len(seen) != 2 || seen[0]["segment"] != 1.0 || seen[1]["segment"] != 2.0 || seen[0]["task"] != seen[1]["task"] {
+		t.Fatalf("seen = %v", seen)
+	}
+	if len(h.calls) != 0 {
+		t.Fatalf("spawned %d workers", len(h.calls))
+	}
+}
+
+func TestHookTaskSeenInTwoSessionsStartsOnce(t *testing.T) {
+	h := newHookHarness(t)
+	repo := contractRepo(t, "main")
+	worktree := contractWorktree(t, repo, "feat/x")
+	contractFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/feat/x\n")
+	hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent("s1", worktree))
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", worktree))
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s2", repo))
+	started := hookEvents(t, h.a.state, "task_started")
+	seen := hookEvents(t, h.a.state, "task_seen")
+	if len(started) != 1 || started[0]["kind"] != "branch" || started[0]["branch"] != "feat/x" ||
+		started[0]["base"] != "main" || started[0]["session"] != "s1" {
+		t.Fatalf("started = %v", started)
+	}
+	if len(seen) != 2 || seen[0]["session"] != "s1" || seen[1]["session"] != "s2" ||
+		seen[0]["task"] != started[0]["task"] || seen[1]["task"] != started[0]["task"] {
+		t.Fatalf("seen = %v", seen)
+	}
+}
+
+func TestHookSubagentToolRecordsParentSighting(t *testing.T) {
+	h := newHookHarness(t)
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
+	event := contractEvent("parent", cwd)
+	event["agent_id"] = "a1"
+	event["agent_type"] = "scout"
+	if output := hookRun(t, h.a, []string{"hook", "tool"}, event); output != "" {
+		t.Fatalf("subagent output = %q", output)
+	}
+	seen := hookEvents(t, h.a.state, "task_seen")
+	if len(seen) != 1 || seen[0]["session"] != "parent" {
+		t.Fatalf("seen = %v", seen)
+	}
+	if len(h.calls) != 0 || len(hookEvents(t, h.a.state, "started")) != 0 {
+		t.Fatalf("subagent started research: %v", h.calls)
+	}
+	if _, err := os.Stat(h.a.sessionPath("parent")); !os.IsNotExist(err) {
+		t.Fatalf("subagent counted turns: %v", err)
+	}
+}
+
+func TestHookPathDoesNotReadLedger(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a write-only file")
+	}
+	h := newHookHarness(t)
+	cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
+	ledger := filepath.Join(h.a.state, "ledger.jsonl")
+	contractFile(t, ledger, "")
+	if err := os.Chmod(ledger, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", cwd))
+	hookRun(t, h.a, []string{"hook", "session"}, map[string]any{"session_id": "s1", "cwd": cwd, "source": "clear"})
+	hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent("s1", cwd))
+	if err := os.Chmod(ledger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(hookEvents(t, h.a.state, "segment_started")) + len(hookEvents(t, h.a.state, "task_seen")); got != 4 {
+		t.Fatalf("appended %d contract rows, want 4", got)
+	}
+}
+
+func TestHookOffRecordsNoContractRows(t *testing.T) {
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS", "off")
+	cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", cwd))
+	hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent("s1", cwd))
+	hookRun(t, h.a, []string{"hook", "session"}, map[string]any{"session_id": "s1", "cwd": cwd, "source": "startup"})
+	sub := contractEvent("s1", cwd)
+	sub["agent_id"] = "a1"
+	hookRun(t, h.a, []string{"hook", "tool"}, sub)
+	for _, kind := range []string{"segment_started", "task_started", "task_seen"} {
+		if rows := hookEvents(t, h.a.state, kind); len(rows) != 0 {
+			t.Fatalf("%s written while off: %v", kind, rows)
+		}
+	}
+	for _, dir := range []string{"contexts", "tasks"} {
+		if _, err := os.Stat(filepath.Join(h.a.state, dir)); !os.IsNotExist(err) {
+			t.Fatalf("%s written while off: %v", dir, err)
+		}
+	}
+}
+
+func TestExperimentShowListsSegmentsAndTasks(t *testing.T) {
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_WORKSPACE_GROUP", "")
+	cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
+	hookRun(t, h.a, []string{"hook", "session"}, map[string]any{"session_id": "s1", "cwd": cwd, "source": "startup"})
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", cwd))
+	hookRun(t, h.a, []string{"hook", "session"}, map[string]any{"session_id": "s1", "cwd": cwd, "source": "compact"})
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s2", t.TempDir()))
+	for _, args := range [][]string{{"experiment", "show", "s1"}, {"experiment", "show"}} {
+		var out, stderr bytes.Buffer
+		if code := h.a.run(args, nil, &out, &stderr); code != 0 {
+			t.Fatalf("%v exited %d: %s", args, code, &stderr)
+		}
+		text := out.String()
+		for _, want := range []string{"session s1", "segment 1  startup", "segment 2  compact", "branch   feat/x"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%v output lacks %q:\n%s", args, want, text)
+			}
+		}
+		if strings.Contains(text, "session s2") != (len(args) == 2) {
+			t.Fatalf("%v session filter:\n%s", args, text)
+		}
+	}
+}

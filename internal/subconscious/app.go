@@ -22,7 +22,7 @@ type app struct {
 	tuneCommand     func(model, prompt string) ([]byte, error)
 }
 
-const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,value,inventor,dashboard,off,on,update,version} ..."
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,value,experiment,inventor,dashboard,off,on,update,version} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
@@ -49,7 +49,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "hook":
-			if len(args) == 2 && (args[1] == "prompt" || args[1] == "tool") {
+			if len(args) == 2 && (args[1] == "prompt" || args[1] == "tool" || args[1] == "session") {
 				a.runHook(args[1], in, out, stderr)
 				a.scheduleUpdateCheck()
 			}
@@ -123,6 +123,8 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			return reportError(stderr, a.utilityCLI(args[1:], out))
 		case "value":
 			return reportError(stderr, a.valueCLI(args[1:], out))
+		case "experiment":
+			return reportError(stderr, a.experimentCLI(args[1:], out))
 		case "inventor":
 			return reportError(stderr, a.inventorCLI(args[1:], out))
 		case "inventor-background":
@@ -174,6 +176,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  tune NAME [--apply]")
 			fmt.Fprintln(out, "  revive NAME")
 			fmt.Fprintln(out, "  utility {show [BASIS],replay [BASIS],record FILE}")
+			fmt.Fprintln(out, "  experiment show [SESSION]")
 
 			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
 			fmt.Fprintln(out, "  inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")

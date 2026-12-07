@@ -51,38 +51,49 @@ func TestUnixInstallerHooksRunFromAnotherDirectory(t *testing.T) {
 			case "absolute":
 				dir = filepath.Join(root, dir)
 			}
-			cmd := exec.Command("sh", installer)
-			cmd.Dir = root
-			cmd.Env = append(os.Environ(), "HOME="+root, "SUBCONSCIOUS_INSTALL_DIR="+dir, "SUBCONSCIOUS_UPDATE_URL="+server.URL)
-			output, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("install: %v\n%s", err, output)
-			}
-			start := strings.Index(string(output), "{\n")
-			if start < 0 {
-				t.Fatalf("installer did not print hook settings: %s", output)
-			}
-			var settings struct {
-				Hooks map[string][]struct {
-					Hooks []struct {
-						Command string `json:"command"`
-					} `json:"hooks"`
-				} `json:"hooks"`
-			}
-			if err := json.NewDecoder(strings.NewReader(string(output[start:]))).Decode(&settings); err != nil {
-				t.Fatalf("invalid hook settings: %v\n%s", err, output)
-			}
-			for event, want := range map[string]string{"UserPromptSubmit": "hook prompt\n", "PostToolUse": "hook tool\n"} {
-				groups := settings.Hooks[event]
-				if len(groups) != 1 || len(groups[0].Hooks) != 1 {
-					t.Fatalf("%s hooks = %#v", event, groups)
-				}
-				hook := exec.Command("sh", "-c", groups[0].Hooks[0].Command)
-				hook.Dir = t.TempDir()
-				if got, err := hook.CombinedOutput(); err != nil || string(got) != want {
-					t.Fatalf("%s hook = %q, %v; want %q", event, got, err, want)
-				}
+			// The second run is an upgrade over the first install.
+			for run := 0; run < 2; run++ {
+				installerHooks(t, installer, root, dir, server.URL)
 			}
 		})
+	}
+}
+
+func installerHooks(t *testing.T, installer, root, dir, url string) {
+	t.Helper()
+	cmd := exec.Command("sh", installer)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "HOME="+root, "SUBCONSCIOUS_INSTALL_DIR="+dir, "SUBCONSCIOUS_UPDATE_URL="+url)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("install: %v\n%s", err, output)
+	}
+	start := strings.Index(string(output), "{\n")
+	if start < 0 {
+		t.Fatalf("installer did not print hook settings: %s", output)
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.NewDecoder(strings.NewReader(string(output[start:]))).Decode(&settings); err != nil {
+		t.Fatalf("invalid hook settings: %v\n%s", err, output)
+	}
+	if len(settings.Hooks) != 3 {
+		t.Fatalf("hook events = %v", settings.Hooks)
+	}
+	for event, want := range map[string]string{"UserPromptSubmit": "hook prompt\n", "PostToolUse": "hook tool\n", "SessionStart": "hook session\n"} {
+		groups := settings.Hooks[event]
+		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
+			t.Fatalf("%s hooks = %#v", event, groups)
+		}
+		hook := exec.Command("sh", "-c", groups[0].Hooks[0].Command)
+		hook.Dir = t.TempDir()
+		if got, err := hook.CombinedOutput(); err != nil || string(got) != want {
+			t.Fatalf("%s hook = %q, %v; want %q", event, got, err, want)
+		}
 	}
 }

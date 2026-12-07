@@ -62,9 +62,12 @@ Add these hooks to $env:USERPROFILE\.claude\settings.json:
 {
   "hooks": {
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "\"$command\" hook prompt", "timeout": 5}]}],
-    "PostToolUse": [{"hooks": [{"type": "command", "command": "\"$command\" hook tool", "timeout": 5}]}]
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "\"$command\" hook tool", "timeout": 5}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": "\"$command\" hook session", "timeout": 5}]}]
   }
 }
+
+Upgrading: keep your UserPromptSubmit and PostToolUse entries and add only SessionStart if it is missing.
 
 subconscious checks for updates when hooks run, at most once every 24 hours. Set SUBCONSCIOUS_AUTO_UPDATE=off to stop that.
 "@

@@ -41,6 +41,8 @@ type hookEvent struct {
 	ToolName       json.RawMessage `json:"tool_name"`
 	ToolInput      json.RawMessage `json:"tool_input"`
 	ToolResponse   json.RawMessage `json:"tool_response"`
+	Source         string          `json:"source"`
+	Model          json.RawMessage `json:"model"`
 }
 
 func safeSession(session string) string {
@@ -103,8 +105,20 @@ func (a app) runHook(name string, in io.Reader, out, stderr io.Writer) {
 	if json.Unmarshal(data, &event) != nil || event == nil {
 		return
 	}
-	if event.Session == "" || os.Getenv(childEnv) != "" ||
-		(name == "tool" && (rawTruthy(event.AgentID) || rawTruthy(event.AgentType))) {
+	if event.Session == "" || os.Getenv(childEnv) != "" {
+		return
+	}
+	if name == "session" {
+		if err := a.recordSegment(*event); err != nil {
+			fmt.Fprintln(stderr, err)
+		}
+		return
+	}
+	// A subagent's step is a sighting for its parent session; it starts no research.
+	if name == "tool" && (rawTruthy(event.AgentID) || rawTruthy(event.AgentType)) {
+		if err := a.recordSubagentSighting(*event); err != nil {
+			fmt.Fprintln(stderr, err)
+		}
 		return
 	}
 	text, err := a.processHook(*event, name)
@@ -134,6 +148,7 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		return "", nil
 	}
 	defer lock.Close()
+	contractErr := a.recordSighting(event)
 	session := safeSession(event.Session)
 	state, stateErr := a.readSession(session)
 	live := sync.OnceValue(a.liveLocks)
@@ -161,7 +176,7 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		}
 		_ = a.writeSession(session, state)
 	}
-	return text, err
+	return text, errors.Join(contractErr, err)
 }
 
 func rawTruthy(data json.RawMessage) bool {
