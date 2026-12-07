@@ -239,14 +239,14 @@ func (a app) runUpdate(args []string, out io.Writer) error {
 	result, err := selfUpdate(check)
 	if err != nil {
 		if a.state != "" {
-			_ = a.ledger(map[string]any{"event": "update-failed", "from": result.From, "via": "manual", "error": cut(err.Error(), 300)})
+			_ = a.updateLedger(map[string]any{"event": "update-failed", "from": result.From, "via": "manual", "error": cut(err.Error(), 300)})
 		}
 		return err
 	}
 	switch {
 	case result.Updated:
 		if a.state != "" {
-			_ = a.ledger(map[string]any{"event": "updated", "from": result.From, "to": result.To, "via": "manual"})
+			_ = a.updateLedger(map[string]any{"event": "updated", "from": result.From, "to": result.To, "via": "manual"})
 		}
 		fmt.Fprintf(out, "updated %s -> %s\n", result.From, result.To)
 	case newerVersion(result.To, result.From):
@@ -303,8 +303,17 @@ func (a app) autoUpdate() {
 	result, err := selfUpdate(false)
 	switch {
 	case err != nil:
-		_ = a.ledger(map[string]any{"event": "update-failed", "from": result.From, "via": "auto", "error": cut(err.Error(), 300)})
+		_ = a.updateLedger(map[string]any{"event": "update-failed", "from": result.From, "via": "auto", "error": cut(err.Error(), 300)})
 	case result.Updated:
-		_ = a.ledger(map[string]any{"event": "updated", "from": result.From, "to": result.To, "via": "auto"})
+		_ = a.updateLedger(map[string]any{"event": "updated", "from": result.From, "to": result.To, "via": "auto"})
 	}
+}
+
+func (a app) updateLedger(row map[string]any) error {
+	lock, err := a.lockState()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return a.ledger(row)
 }

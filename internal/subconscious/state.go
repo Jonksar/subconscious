@@ -118,6 +118,9 @@ func durableEvent(event any) bool {
 
 // The state lock serializes appends from hooks and workers.
 func (a app) ledgerBatch(records []map[string]any) error {
+	if _, err := a.recoverContractRows(); err != nil {
+		return err
+	}
 	if len(records) == 0 {
 		return nil
 	}
@@ -343,6 +346,15 @@ type ledgerRow struct {
 	CachedTokens *int64          `json:"cached_input_tokens"`
 	OutputTokens *int64          `json:"output_tokens"`
 	Model        string          `json:"model"`
+
+	Segment   int    `json:"segment"`
+	Task      string `json:"task"`
+	Workspace string `json:"workspace"`
+	Repo      string `json:"repo"`
+	Branch    string `json:"branch"`
+	Base      string `json:"base"`
+	Head      string `json:"head"`
+	Cluster   string `json:"cluster"`
 }
 
 func (a app) readLedger() ([]ledgerRow, error) {

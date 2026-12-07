@@ -85,6 +85,7 @@ json_string() {
 command="'$(printf '%s' "$dir/subconscious" | sed "s/'/'\\\\''/g")'"
 prompt_command="$(printf '%s hook prompt' "$command" | json_string)"
 tool_command="$(printf '%s hook tool' "$command" | json_string)"
+session_command="$(printf '%s hook session' "$command" | json_string)"
 
 cat <<EOF
 
@@ -93,9 +94,12 @@ Add these hooks to ~/.claude/settings.json:
 {
   "hooks": {
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": $prompt_command, "timeout": 5}]}],
-    "PostToolUse": [{"hooks": [{"type": "command", "command": $tool_command, "timeout": 5}]}]
+    "PostToolUse": [{"hooks": [{"type": "command", "command": $tool_command, "timeout": 5}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": $session_command, "timeout": 5}]}]
   }
 }
+
+Upgrading: keep your UserPromptSubmit and PostToolUse entries and add only SessionStart if it is missing.
 
 subconscious checks for updates when hooks run, at most once every 24 hours. Set SUBCONSCIOUS_AUTO_UPDATE=off to stop that.
 EOF
