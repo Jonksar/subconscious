@@ -449,8 +449,8 @@ func TestCalibrationWithTheModel(t *testing.T) {
 		t.Logf("%s (seed %d, %d replicates, %d fits, %d failed, %s): keeps %d retires %d, wrong keep %.3f, wrong retire %.3f, 90%% coverage %.3f over %d, mean true utility %.4f",
 			inj.Name, s.Seed, res.Replicates, res.Fits, res.FailedFits, time.Since(start).Round(time.Second),
 			res.Keeps, res.Retires, res.WrongKeep, res.WrongRetire, res.Coverage, res.Intervals, res.MeanTruth)
-		if v := ocVerdict(res, 0.05, 0.9, 100); v != verdictPassed {
-			t.Errorf("%s: %s", inj.Name, v)
+		if v := ocVerdict(res, 0.05, 0.9, 100); v != verdictNotShown || res.Keeps != 0 || res.Retires != 0 {
+			t.Errorf("future utility without future spend: %s (%+v)", v, res)
 		}
 	}
 }
@@ -780,8 +780,14 @@ func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fit.Draws["G/m/a"]) == 0 || len(fit.Draws["U/m/b"]) == 0 {
+	if len(fit.Draws["G/m/a"]) == 0 || len(fit.Draws["G/m/b"]) == 0 {
 		t.Fatal("reference fit did not contain both rule hierarchies")
+	}
+	if len(fit.Draws["U/m/b"]) != 0 || fit.Unknown["U/m/b"] != "no operating spend observations in the selected period" {
+		t.Fatal("future rule utility borrowed historical operating spend")
+	}
+	if len(fit.Draws["N"]) != 0 || fit.Unknown["N"] != "no system spend observations in the selected period" {
+		t.Fatal("future system utility borrowed historical spend")
 	}
 	if !reflect.DeepEqual(got.Contrast, fit.Draws["N/gross"]) || !reflect.DeepEqual(got.Utility, fit.Draws["N"]) {
 		t.Fatal("replay differs from reporting gross or completed-spend utility draws")
@@ -789,11 +795,8 @@ func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 	cs := quickCheckSettings()
 	cs.Model, cs.Fit = o, fit
 	d := newCheckData(outcomes, nil, cs)
-	for _, result := range []checkResult{d.sensitivity(d.scopes[0])} {
-		if result.Evidence["call"] != float64(decide(fit.Draws["N"], cs.Keep, cs.Retire)) ||
-			math.Abs(result.Evidence["reporting utility mean"]-stat.Mean(fit.Draws["N"], nil)) > 1e-12 {
-			t.Fatalf("zero-shift sensitivity differs from report: %+v", result)
-		}
+	if result := d.sensitivity(d.scopes[0]); result.Status != checkNotShown {
+		t.Fatalf("future utility without spend passed sensitivity: %+v", result)
 	}
 	d.s.BalanceSplits, d.s.MinPerArm = 2, 10
 	d.s.Model.Warmup, d.s.Model.Draws = 0, 8
@@ -855,8 +858,8 @@ func TestChecksReplayTruthUsesNextPeriodAndActualSpend(t *testing.T) {
 		return 0.5
 	}, "")
 	gross, utility, known := truth(rows, 0, func(value float64) float64 { return value / 2 })
-	if !known || gross != 15 || utility != 14.5 {
-		t.Errorf("next-period truth gross %.3f utility %.3f known %v, want 15 and 14.5", gross, utility, known)
+	if !known || gross != 15 || utility != 6 {
+		t.Errorf("next-period truth gross %.3f utility %.3f known %v, want 15 and 6", gross, utility, known)
 	}
 	if _, _, known := truth(rows, 1, func(value float64) float64 { return value / 2 }); known {
 		t.Error("invented truth beyond the known complete replay population")
@@ -958,11 +961,11 @@ func TestCalibrationAssignmentsKeepRulesInsideNonHoldoutClusters(t *testing.T) {
 
 func TestCalibrationRuleTruthUsesDeliveredActiveCost(t *testing.T) {
 	watching := apiCost{known: true, usd: 1}
-	source := map[string]clusterOutcome{"a": {Operating: apiCost{known: true, usd: 5}, Watching: &watching},
-		"b": {Operating: apiCost{known: true, usd: 9}, Watching: &watching}, "next": {}}
+	source := map[string]clusterOutcome{"a": {Operating: apiCost{known: true, usd: 500}, Watching: &watching},
+		"b": {Operating: apiCost{known: true, usd: 900}, Watching: &watching}, "next": {Operating: apiCost{known: true, usd: 5}, Watching: &watching}}
 	rows := []obsRow{{Source: "a", Unit: "a#bootstrap", Child: "m/a", Block: 0, Value: 10, Treated: true},
 		{Source: "b", Unit: "b#bootstrap", Child: "m/a", Block: 0, Value: 30},
-		{Source: "next", Unit: "next#bootstrap", Child: "m/a", Block: 1, Value: 40}}
+		{Source: "next", Unit: "next#bootstrap", Child: "m/a", Block: 1, Value: 40, Treated: true}}
 	truth := replayTruth(source, func(int) float64 { return 0.1 }, "m/a")
 	gross, utility, known := truth(rows, 0, func(value float64) float64 { return value / 2 })
 	if !known || gross != 20 || utility != 15 {
@@ -1113,5 +1116,67 @@ func TestZeroCostChecksStayUnknownAndSerialize(t *testing.T) {
 	}
 	if _, err := json.Marshal(newCheckReport(outcomes, results, quickCheckSettings())); err != nil {
 		t.Fatalf("zero-cost report does not serialize: %v", err)
+	}
+}
+
+func TestAcceptanceGuardUsesSelectedPeriodCohortsAndMissingTasks(t *testing.T) {
+	d := balanceFixture(t, 31, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+		row.Period = 1
+		if cluster == 30 {
+			row.Period = 2
+		}
+	})
+	for i, row := range d.outcomes {
+		if row.Period == 1 {
+			d.extra[i].MissingTasks = 100
+		}
+		if row.Period == 2 && row.treated() {
+			d.extra[i].MissingTasks = 9
+		}
+	}
+	d.s.Model.TargetPeriod = 2
+	d.s.Fit = &modelFit{drawSet: drawSet{Draws: map[string][]float64{"A/m/s/neutral": {0.1, 0.1}, "A/m/s/sceptical": {0.1, 0.1}}}}
+	got := d.acceptance(d.scopes[1])
+	if got.Status != checkNotShown || got.Evidence["withheld cohorts"] != 1 || got.Evidence["delivered cohorts"] != 1 {
+		t.Fatalf("historical cohorts satisfied a current guard: %+v", got)
+	}
+	if share := d.missingTaskShare(d.scopes[1]); share != [2]float64{0, 0.9} {
+		t.Fatalf("current missing share %v, want [0 0.9]", share)
+	}
+	d.s.Model.TargetPeriod = 1
+	if got := d.acceptance(d.scopes[1]); got.Status != checkPass || got.Evidence["withheld cohorts"] != 30 {
+		t.Fatalf("explicit earlier-period guard used another period: %+v", got)
+	}
+}
+
+func TestSensitivityUsesExplicitEarlierPeriodWithoutCensoring(t *testing.T) {
+	d := balanceFixture(t, 31, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+		row.Period, row.Operating = 1, apiCost{known: true}
+		if arm == 1 {
+			row.Operating.usd = 1
+		}
+		if cluster == 30 {
+			row.Period = 2
+			if arm == 1 {
+				row.Operating.usd = 100
+			}
+		}
+	})
+	o := defaultModelOptions()
+	o.TargetPeriod, o.Chains, o.Draws, o.Seed = 1, 1, 400, 23
+	fit := &modelFit{Seed: o.Seed, drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws)}}, Unknown: map[string]string{}}
+	for j := range o.Draws {
+		fit.Draws["G/m/s"][j] = 1.1
+	}
+	design, err := newModelDesign(d.outcomes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	design.predict(1)
+	addSpend(d.outcomes, design, o, fit)
+	d.s.Model, d.s.Fit = o, fit
+	got := d.sensitivity(d.scopes[1])
+	if got.Status != checkPass || got.Evidence["call"] != float64(callKeep) || math.Abs(got.Evidence["reporting utility mean"]-0.1) > 1e-10 {
+		t.Fatalf("later spend invented a tipping point with no incomplete outcomes: %+v", got)
 	}
 }

@@ -385,6 +385,14 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 			if err := fitLogistic(d, o.Priors.accept(), p.centre, o.sampler(uint64(i+1)), key, &fit.drawSet); err != nil {
 				return nil, fmt.Errorf("%s acceptance %w", p.label, err)
 			}
+			for _, child := range append(slices.Clone(d.children), "") {
+				if child == "" && len(d.overall) == 0 {
+					continue
+				}
+				if len(fit.Draws[key(child)]) == 0 {
+					fit.Unknown[key(child)] = "no acceptance observations in the selected period"
+				}
+			}
 		}
 	}
 	addSpend(rows, d, o, fit)
@@ -399,6 +407,15 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 	boot := bayesianBootstrap{rng: rand.New(rand.NewPCG(o.Seed, 0xc057))}
 	n := o.Chains * o.Draws
+	selected := func(indices []int) []int {
+		var idx []int
+		for _, i := range indices {
+			if d.rows[i].block == d.current() {
+				idx = append(idx, i)
+			}
+		}
+		return idx
+	}
 	mean := func(idx []int, cost func(clusterOutcome) apiCost) ([]float64, bool) {
 		if len(idx) == 0 {
 			return nil, false
@@ -426,14 +443,20 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 		}), true
 	}
 	for c, name := range d.children {
+		delete(fit.Draws, "C/"+name)
+		delete(fit.Draws, "U/"+name)
+		delete(fit.Unknown, "C/"+name)
+		delete(fit.Unknown, "U/"+name)
 		if reason := fit.Unknown["G/"+name]; reason != "" {
 			fit.Unknown["C/"+name], fit.Unknown["U/"+name] = reason, reason
 			continue
 		}
-		if len(d.byChild[c]) == 0 {
+		idx := selected(d.byChild[c])
+		if len(idx) == 0 {
+			fit.Unknown["C/"+name] = "no operating spend observations in the selected period"
+			fit.Unknown["U/"+name] = fit.Unknown["C/"+name]
 			continue
 		}
-		idx := d.byChild[c]
 		factors := make([][]float64, len(idx))
 		ok, delivered := true, false
 		for i, r := range idx {
@@ -449,7 +472,11 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 				ok = ok && len(factors[i]) == n
 			}
 		}
-		ok = ok && delivered
+		if !delivered {
+			fit.Unknown["C/"+name] = "no delivered operating spend observations in the selected period"
+			fit.Unknown["U/"+name] = fit.Unknown["C/"+name]
+			continue
+		}
 		if !ok {
 			fit.Unknown["C/"+name] = "an operating cost is unknown"
 			fit.Unknown["U/"+name] = "an operating cost is unknown"
@@ -482,10 +509,24 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 			fit.Draws["U/"+name] = u
 		}
 	}
+	delete(fit.Draws, "S")
+	delete(fit.Draws, "N")
+	delete(fit.Unknown, "S")
+	if fit.Unknown["N/gross"] == "" {
+		delete(fit.Unknown, "N")
+	}
 	if len(d.overall) == 0 {
 		return
 	}
-	s, ok := mean(d.overall, func(row clusterOutcome) apiCost {
+	idx := selected(d.overall)
+	if len(idx) == 0 {
+		fit.Unknown["S"] = "no system spend observations in the selected period"
+		if fit.Unknown["N"] == "" {
+			fit.Unknown["N"] = fit.Unknown["S"]
+		}
+		return
+	}
+	s, ok := mean(idx, func(row clusterOutcome) apiCost {
 		if row.Holdout {
 			return apiCost{known: true} // holdouts count with zero spend
 		}

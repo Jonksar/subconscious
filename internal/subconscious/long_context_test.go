@@ -51,6 +51,54 @@ func TestPriceStepTiersEachIterationOnItsOwnPrompt(t *testing.T) {
 	}
 }
 
+func TestPriceStepPricesIterationsWithoutAggregateTierRate(t *testing.T) {
+	rate := tieredBook.Rates[0]
+	long := *rate.LongContext
+	long.CacheWrite1h = nil
+	rate.LongContext = &long
+	book := priceBook{Schema: 1, Rates: []priceRate{rate}}
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]any)
+		known  bool
+	}{
+		{"base rate for each call", func(map[string]any) {}, true},
+		{"unsupported service tier", func(u map[string]any) { u["service_tier"] = "priority" }, false},
+		{"unsupported geography", func(u map[string]any) { u["inference_geo"] = "us" }, false},
+		{"unsupported speed", func(u map[string]any) { u["speed"] = "fast" }, false},
+		{"inconsistent cache split", func(u map[string]any) {
+			u["cache_creation"] = map[string]any{"ephemeral_1h_input_tokens": 1_000}
+		}, false},
+		{"message totals differ", func(u map[string]any) { u["output_tokens"] = 19 }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := map[string]any{"input_tokens": 118_000, "output_tokens": 20, "cache_read_input_tokens": 0,
+				"cache_creation_input_tokens": 2_000, "cache_creation": map[string]any{"ephemeral_1h_input_tokens": 2_000},
+				"iterations": []map[string]any{
+					{"type": "message", "input_tokens": 59_000, "output_tokens": 10, "cache_read_input_tokens": 0,
+						"cache_creation_input_tokens": 1_000, "cache_creation": map[string]any{"ephemeral_1h_input_tokens": 1_000}},
+					{"type": "message", "input_tokens": 59_000, "output_tokens": 10, "cache_read_input_tokens": 0,
+						"cache_creation_input_tokens": 1_000, "cache_creation": map[string]any{"ephemeral_1h_input_tokens": 1_000}},
+				}}
+			tc.change(u)
+			raw, err := json.Marshal(u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cost, read, write, parts := priceStep("m", valueT0, raw, book)
+			perCall := (59_000 + 1_000*2 + 10*5.0) / 1e6
+			if cost.known != tc.known || tc.known && !near(cost.usd, 2*perCall) || read.known || write.known || len(parts) != 2 {
+				t.Fatalf("cost %+v read %+v write %+v parts %+v, want known=%v and cost %v", cost, read, write, parts, tc.known, 2*perCall)
+			}
+			for _, part := range parts {
+				if part.model != "m" || part.cost.known != tc.known || tc.known && !near(part.cost.usd, perCall) {
+					t.Fatalf("part %+v, want model m, known=%v and cost %v", part, tc.known, perCall)
+				}
+			}
+		})
+	}
+}
+
 func TestPriceCallUsesTheLongTierOverThreshold(t *testing.T) {
 	rate := &tieredBook.Rates[0]
 	over := priceCall("m", &tokenUsage{Input: 60_000, CacheRead: 40_000, CacheWrite: 1, Output: 100}, rate)

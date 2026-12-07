@@ -216,14 +216,18 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, _, _, _ := fit.summary("N")
-	if rep.System.N.Mean == nil || *rep.System.N.Mean != want {
-		t.Errorf("N %v, want the estimator's %v", rep.System.N.Mean, want)
-	}
 	if rep.Experiment.Period != 2 || rep.Model.InputsHash != fit.InputHash || rep.Inputs != fit.InputHash {
 		t.Errorf("period prediction metadata = %+v, hash %s", rep.Experiment, rep.Model.InputsHash)
 	}
 	rule := rep.Rules[0]
+	for _, quantity := range []struct {
+		name   string
+		number reportNumber
+	}{{"N", rep.System.N}, {"S", rep.System.Spend}, {"C/" + rule.Rule, rule.C}, {"U/" + rule.Rule, rule.U}} {
+		if quantity.number.Mean != nil || quantity.number.Status != statusUnknown || fit.Unknown[quantity.name] == "" || quantity.number.Reason != fit.Unknown[quantity.name] {
+			t.Errorf("missing selected-period %s = %+v, estimator reason %q", quantity.name, quantity.number, fit.Unknown[quantity.name])
+		}
+	}
 	g, _, _, _ := fit.summary("G/" + rule.Rule)
 	if rule.G.Mean == nil || *rule.G.Mean != g {
 		t.Errorf("G %v, want %v", rule.G.Mean, g)
@@ -247,7 +251,6 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 		t.Error("no checks")
 	}
 
-	// A rule blocked by a failing check names it; with every check passing it is trusted.
 	x := newSettleIndex(settleInput{rows: rows, set: a.clusterSettings()})
 	passing := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
 	failing := append(slices.Clone(passing), checkResult{Name: "placebo", Scope: rule.Rule, Status: checkFail,
@@ -256,8 +259,31 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	if blocked.Status != statusUnknown || len(blocked.BlockedBy) != 1 || !strings.HasPrefix(blocked.BlockedBy[0], "placebo") {
 		t.Errorf("failing placebo: %s %v", blocked.Status, blocked.BlockedBy)
 	}
-	if ok := reportRulesOf(outs, rows, x, fit, passing, "", opts.Model.Seed)[0]; ok.G.Status != statusTrusted || ok.U.Status != statusTrusted {
-		t.Errorf("every check passing: G %s, U %s", ok.G.Status, ok.U.Status)
+	ok := reportRulesOf(outs, rows, x, fit, passing, "", opts.Model.Seed)[0]
+	if ok.G.Status != statusTrusted || ok.U.Status != statusUnknown || ok.U.Mean != nil || ok.U.Reason != fit.Unknown["U/"+rule.Rule] {
+		t.Errorf("passing checks with missing selected-period spend: G %+v, U %+v", ok.G, ok.U)
+	}
+	missingSystem := reportSystemOf(outs, fit, passing, "", mo.Holdout)
+	for _, quantity := range []struct {
+		name   string
+		number reportNumber
+	}{{"C/" + rule.Rule, ok.C}, {"N", missingSystem.N}, {"S", missingSystem.Spend}} {
+		if quantity.number.Mean != nil || quantity.number.Status != statusUnknown || quantity.number.Reason != fit.Unknown[quantity.name] {
+			t.Errorf("passing checks manufactured %s: %+v", quantity.name, quantity.number)
+		}
+	}
+	mo.TargetPeriod = 1
+	observedFit, err := fitModel(outs, mo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := reportRulesOf(outs, rows, x, observedFit, passing, "", opts.Model.Seed)[0]
+	if observed.G.Status != statusTrusted || observed.C.Status != statusTrusted || observed.U.Status != statusTrusted || observed.U.Mean == nil {
+		t.Errorf("observed-period rule remained unknown despite passing checks: %+v", observed)
+	}
+	system := reportSystemOf(outs, observedFit, passing, "", mo.Holdout)
+	if system.N.Status != statusTrusted || system.Spend.Status != statusTrusted || system.N.Mean == nil || system.Spend.Mean == nil {
+		t.Errorf("observed-period system remained unknown despite passing checks: %+v", system)
 	}
 }
 

@@ -352,7 +352,7 @@ func TestModelUnknownOperatingCostLeavesUtilityUnknown(t *testing.T) {
 	rows := simulate(p, 9)
 	names := p.ruleNames()
 	for i := range rows {
-		if rows[i].rule() == names[0] && rows[i].Arm == armDelivered {
+		if rows[i].rule() == names[0] && rows[i].Arm == armDelivered && rows[i].Period == p.Periods-1 {
 			rows[i].Operating = apiCost{}
 			break
 		}
@@ -518,10 +518,20 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 		}
 		out := repResult{ranks: map[string]int{}}
 		gains := p.trueGains(d)
+		var acceptanceRows []obsRow
+		for _, row := range d.observations {
+			if row.Block == d.blocks[d.current()] && row.Trials > 0 {
+				acceptanceRows = append(acceptanceRows, row)
+			}
+		}
+		acceptance, err := newDesign(acceptanceRows)
+		if err != nil {
+			return repResult{err: err}
+		}
 		truths := map[string]float64{
 			"G": gains[name],
 			"N": (1 - p.Holdout) * gains[""],
-			"A": referenceAcceptance(d, at)[name],
+			"A": referenceAcceptance(acceptance, at)[name],
 		}
 		draws := map[string][]float64{"G": fit.Draws["G/"+name], "N": fit.Draws["N"], "A": fit.Draws["A/"+name+"/neutral"]}
 		for q, truth := range truths {
@@ -698,11 +708,11 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 	want := map[string]string{
 		"G/ma/saa": "a0aa4b2b58724ab6", "G/ma/sba": "691d42bcc684ec66",
 		"G/ma/sca": "73ee9e7e42e4c900", "G/mb/sda": "b975db047b58e5d4",
-		"N": "09cef8b1600154fb", "N/gross": "92ab5a323b52b60b", "S": "6a0c0893d0f79419",
+		"N/gross": "92ab5a323b52b60b",
 	}
 	got := map[string]string{}
 	for name, draws := range fit.Draws {
-		if !strings.HasPrefix(name, "A/") && !strings.HasPrefix(name, "C/") && !strings.HasPrefix(name, "U/") {
+		if strings.HasPrefix(name, "G/") || name == "N/gross" {
 			got[name] = drawsDigest(draws)
 		}
 	}
@@ -733,7 +743,7 @@ func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
 	sampleMean := func(spend func(clusterOutcome) float64, keep func(clusterOutcome) bool) float64 {
 		s, n := 0.0, 0
 		for _, r := range simulate(full, 51) {
-			if keep(r) {
+			if r.Period == d.blocks[d.current()] && keep(r) {
 				s += spend(r)
 				n++
 			}

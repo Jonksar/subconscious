@@ -259,6 +259,20 @@ var acceptanceQuadrature = func() struct{ nodes, weights []float64 } {
 // the overall comparison.
 func fitLogistic(d *design, pr logisticPriors, centre float64, so samplerOptions,
 	key func(child string) string, ds *drawSet) error {
+	var rows []obsRow
+	for _, row := range d.observations {
+		if row.Block == d.blocks[d.current()] && row.Trials > 0 {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	var err error
+	d, err = newDesign(rows)
+	if err != nil {
+		return err
+	}
 	quantities := func(t logDensity, q []float64) map[string]float64 {
 		out := map[string]float64{}
 		for name, a := range probabilityContrasts(d, t.(*logisticTarget).truth(q)) {

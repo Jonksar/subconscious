@@ -197,33 +197,4 @@ func TestModelUnobservedPeriodRetainsPredictiveSpread(t *testing.T) {
 			t.Errorf("%s predictive coefficient of variation %.6f, want above %.6f", name, cv, minimumCV)
 		}
 	}
-	d, err := newModelDesign(rows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.predict(1)
-	truth := logisticTruth{Children: d.children, Blocks: []int{0, 1}, Block: []float64{0, 0},
-		Intercept: 1.4, InterceptOverall: 1.4, Base: []float64{0}, Effect: []float64{-0.6}, OverallEffect: -0.6}
-	var gotMean, gotSecond, wantMean, wantSecond float64
-	const bins = 512
-	for i := 0; i <= bins; i++ {
-		z := -8 + 16*float64(i)/bins
-		weight := 2.0
-		if i == 0 || i == bins {
-			weight = 1
-		} else if i%2 != 0 {
-			weight = 4
-		}
-		weight *= math.Exp(-z*z/2) / math.Sqrt(2*math.Pi) * 16 / (3 * bins)
-		block := o.Priors.AcceptPeriod * z
-		truth.Block[1] = block
-		got := probabilityContrasts(d, truth)[p.ruleNames()[0]]
-		want := 1/(1+math.Exp(-0.8-block)) - 1/(1+math.Exp(-1.4-block))
-		gotMean, gotSecond = gotMean+weight*got, gotSecond+weight*got*got
-		wantMean, wantSecond = wantMean+weight*want, wantSecond+weight*want*want
-	}
-	variance := gotSecond - gotMean*gotMean
-	if math.Abs(gotMean-wantMean) > 1e-10 || math.Abs(gotSecond-wantSecond) > 1e-10 || variance < 0.0001 {
-		t.Errorf("acceptance target prior mean %.9f, second moment %.9f, variance %.9f; reference %.9f, %.9f", gotMean, gotSecond, variance, wantMean, wantSecond)
-	}
 }

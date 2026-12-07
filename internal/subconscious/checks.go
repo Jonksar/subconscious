@@ -286,6 +286,26 @@ func (d *checkData) arms(rows []int, keep func(int) bool) [2][]int {
 	return a
 }
 
+func (d *checkData) selectedRows(sc checkScope) []int {
+	if len(d.outcomes) == 0 {
+		return nil
+	}
+	period := d.s.Model.TargetPeriod
+	if period == 0 {
+		period = d.outcomes[0].Period
+		for _, row := range d.outcomes {
+			period = max(period, row.Period)
+		}
+	}
+	var rows []int
+	for _, i := range sc.rows {
+		if d.outcomes[i].Period == period {
+			rows = append(rows, i)
+		}
+	}
+	return rows
+}
+
 func (d *checkData) unsupportedCost(sc checkScope) bool {
 	for _, i := range sc.rows {
 		if d.outcomes[i].Status != statusMissing && d.outcomes[i].USD == 0 {
@@ -846,7 +866,8 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 	if d.unsupportedCost(sc) {
 		return result("sensitivity", sc.name, sc.quantities, nil, []part{{verdictNotShown, zeroCostReason}})
 	}
-	a := d.arms(sc.rows, nil)
+	selected := d.selectedRows(sc)
+	a := d.arms(selected, nil)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {
 		return result("sensitivity", sc.name, sc.quantities, ev, []part{d.tooFew(a)})
@@ -859,7 +880,7 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 		return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "no reporting utility fit"}})
 	}
 	baseline := d.s.Fit.Draws[key]
-	unit := d.meanCost(sc.rows)
+	unit := d.meanCost(selected)
 	if math.IsNaN(unit) {
 		return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "no complete cost to set the shift scale"}})
 	}
@@ -878,6 +899,9 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 	design, err := newModelDesign(d.outcomes)
 	if err != nil {
 		return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, err.Error()}})
+	}
+	if model.TargetPeriod != 0 {
+		design.predict(model.TargetPeriod)
 	}
 	var spendShift [2][]float64
 	for arm := range 2 {
@@ -940,7 +964,7 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 // ---- acceptance guard ----
 
 func (d *checkData) acceptance(sc checkScope) checkResult {
-	a := d.arms(sc.rows, func(i int) bool { return d.outcomes[i].Tasks > 0 })
+	a := d.arms(d.selectedRows(sc), func(i int) bool { return d.outcomes[i].Tasks > 0 })
 	ev := map[string]float64{"withheld cohorts": float64(len(a[0])), "delivered cohorts": float64(len(a[1]))}
 	if !enough(a, d.s.MinPerArm) {
 		return result("acceptance", sc.name, sc.keep, ev, []part{d.tooFew(a)})
@@ -976,7 +1000,7 @@ func (d *checkData) acceptance(sc checkScope) checkResult {
 // cohort tasks whose acceptance is missing.
 func (d *checkData) missingTaskShare(sc checkScope) [2]float64 {
 	var missing, all [2]float64
-	for _, i := range sc.rows {
+	for _, i := range d.selectedRows(sc) {
 		arm := boolInt01(d.outcomes[i].treated())
 		missing[arm] += float64(d.extra[i].MissingTasks)
 		all[arm] += float64(d.extra[i].MissingTasks + d.outcomes[i].Tasks)
@@ -1179,20 +1203,29 @@ func modelReplay(o modelOptions, source map[string]clusterOutcome, treated func(
 
 func replayTruth(source map[string]clusterOutcome, treated func(int) float64, child string) func([]obsRow, int, func(float64) float64) (float64, float64, bool) {
 	return func(rows []obsRow, observedPeriod int, effect func(float64) float64) (float64, float64, bool) {
-		contrast, spend, active, delivered, n, prefix := 0.0, 0.0, 0.0, 0, 0, 0
+		contrast, spend, active, delivered, n, observations := 0.0, 0.0, 0.0, 0, 0, 0
 		for _, row := range comparisonRows(rows, child) {
 			if row.Block == observedPeriod+1 {
 				contrast += row.Value - effect(row.Value)
 				n++
 			}
-			if row.Block <= observedPeriod && !row.Missing {
-				prefix++
-				o := source[row.Source]
+			if row.Block == observedPeriod+1 && !row.Missing {
+				observations++
+				o, known := source[row.Source]
+				if !known {
+					return 0, 0, false
+				}
 				if child == "" {
 					if row.Treated {
+						if !o.Spend.known {
+							return 0, 0, false
+						}
 						spend += o.Spend.usd
 					}
 				} else {
+					if !o.watching().known || row.Treated && !o.Operating.known {
+						return 0, 0, false
+					}
 					spend += o.watching().usd
 					if row.Treated {
 						active += o.Operating.usd - o.watching().usd
@@ -1201,11 +1234,11 @@ func replayTruth(source map[string]clusterOutcome, treated func(int) float64, ch
 				}
 			}
 		}
-		if n == 0 || prefix == 0 || (child != "" && delivered == 0) {
+		if n == 0 || observations == 0 || (child != "" && delivered == 0) {
 			return 0, 0, false
 		}
 		contrast /= float64(n)
-		spend /= float64(prefix)
+		spend /= float64(observations)
 		if child == "" {
 			contrast *= treated(observedPeriod + 1)
 		} else {
@@ -1285,6 +1318,9 @@ func (d *checkData) calibration(sc checkScope) checkResult {
 	child, _, utility := scopeQuantities(sc)
 	if d.s.Fit == nil || len(d.s.Fit.Draws[utility]) == 0 {
 		r.Reason = "no reporting utility fit"
+		if d.s.Fit != nil && d.s.Fit.Unknown[utility] != "" {
+			r.Reason = d.s.Fit.Unknown[utility]
+		}
 		return r
 	}
 	if len(units(comparisonRows(pool, child))) < 2*d.s.MinPerArm {

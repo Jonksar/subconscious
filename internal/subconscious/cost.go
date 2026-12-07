@@ -104,22 +104,23 @@ func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) 
 		return cost, read, write, []stepPart{{model: model, cost: cost}}
 	}
 	parts := make([]stepPart, len(u.Iterations))
+	valid := u.tokenCounts.valid()
 	var input, output, cacheRead, created int64
 	for i, it := range u.Iterations {
 		parts[i].model = it.Model
 		if it.Type == "message" {
 			parts[i].model = cmp.Or(it.Model, model)
 			if it.Input == nil || it.Output == nil || it.Created == nil {
-				cost = apiCost{}
+				valid = false
 				continue
 			}
 			input, output, cacheRead, created = input+*it.Input, output+*it.Output, cacheRead+it.Read, created+*it.Created
 		}
 	}
 	if u.Input == nil || u.Output == nil || input != *u.Input || output != *u.Output || cacheRead != u.Read || u.Created == nil || created != *u.Created {
-		cost = apiCost{} // the iterations do not account for the usage: never guess
+		valid = false
 	}
-	if !cost.known {
+	if !valid {
 		return apiCost{}, read, write, parts
 	}
 	total := sumCosts()
@@ -130,10 +131,9 @@ func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) 
 	return total, read, write, parts
 }
 
-// priceTokens prices one billed call at model, or returns unknown.
-func priceTokens(model string, at time.Time, u tokenCounts, book priceBook) (apiCost, apiCost, apiCost) {
+func (u tokenCounts) valid() bool {
 	if u.Input == nil || u.Output == nil {
-		return apiCost{}, apiCost{}, apiCost{}
+		return false
 	}
 	standard := func(v string, ok ...string) bool { return v == "" || slices.Contains(ok, v) }
 	var created, w5, w60 int64
@@ -143,8 +143,18 @@ func priceTokens(model string, at time.Time, u tokenCounts, book priceBook) (api
 	if u.Split != nil {
 		w5, w60 = u.Split.W5, u.Split.W60
 	}
-	if !standard(u.Tier, "standard") || !standard(u.Geo, "global", "not_available") || !standard(u.Speed, "standard") || w5+w60 != created {
+	return min(*u.Input, u.Read, w5, w60, *u.Output) >= 0 && max(*u.Input, u.Read, w5, w60, *u.Output) <= 1e12 &&
+		standard(u.Tier, "standard") && standard(u.Geo, "global", "not_available") && standard(u.Speed, "standard") && w5+w60 == created
+}
+
+// priceTokens prices one billed call at model, or returns unknown.
+func priceTokens(model string, at time.Time, u tokenCounts, book priceBook) (apiCost, apiCost, apiCost) {
+	if !u.valid() {
 		return apiCost{}, apiCost{}, apiCost{}
+	}
+	var w5, w60 int64
+	if u.Split != nil {
+		w5, w60 = u.Split.W5, u.Split.W60
 	}
 	usd, rate, err := priceAPICall(replayCall{Model: model, At: at, Input: u.Input, Read: &u.Read, Write5: &w5, Write60: &w60, Output: u.Output}, book)
 	if err != nil {
