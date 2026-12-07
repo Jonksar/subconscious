@@ -34,6 +34,73 @@ type priceRate struct {
 	// Logs without a named model can be priced as the requested model only
 	// when its rate explicitly opts in.
 	AcceptRequested bool `json:"price_unreported_as_requested,omitempty"`
+	// A request whose prompt is over a threshold is billed whole at these rates.
+	LongContext *longContextRate `json:"long_context,omitempty"`
+}
+
+// longContextRate is the tier a model bills a request at once its prompt
+// (uncached input + cache read + cache write tokens) is over Over.
+type longContextRate struct {
+	Over         int64    `json:"over_prompt_tokens"`
+	Input        float64  `json:"uncached_input_per_million"`
+	CacheRead    float64  `json:"cache_read_per_million"`
+	CacheWrite   float64  `json:"cache_write_per_million"`
+	CacheWrite1h *float64 `json:"cache_write_1h_per_million,omitempty"`
+	Output       float64  `json:"output_per_million"`
+}
+
+func (long *longContextRate) UnmarshalJSON(data []byte) error {
+	type longFields longContextRate
+	fields := struct {
+		*longFields
+		Over       *int64   `json:"over_prompt_tokens"`
+		Input      *float64 `json:"uncached_input_per_million"`
+		CacheRead  *float64 `json:"cache_read_per_million"`
+		CacheWrite *float64 `json:"cache_write_per_million"`
+		Output     *float64 `json:"output_per_million"`
+	}{longFields: (*longFields)(long)}
+	if err := decodeStrict(data, &fields); err != nil {
+		return err
+	}
+	if fields.Over == nil || fields.Input == nil || fields.CacheRead == nil || fields.CacheWrite == nil || fields.Output == nil {
+		return fmt.Errorf("long_context needs its threshold and every price category")
+	}
+	long.Over, long.Input, long.CacheRead, long.CacheWrite, long.Output = *fields.Over, *fields.Input, *fields.CacheRead, *fields.CacheWrite, *fields.Output
+	return nil
+}
+
+func (long *longContextRate) valid() bool {
+	return long == nil || long.Over > 0 && money(long.Input) && long.Input > 0 && money(long.CacheRead) && money(long.CacheWrite) &&
+		(long.CacheWrite1h == nil || money(*long.CacheWrite1h)) && money(long.Output) && long.Output > 0
+}
+
+// tier is the rate one request is billed at: the long-context tier when its
+// prompt is over the threshold, else the base rate. Exactly at it is base.
+func (rate priceRate) tier(prompt int64) priceRate {
+	long := rate.LongContext
+	rate.LongContext = nil
+	if long != nil && prompt > long.Over {
+		rate.Input, rate.CacheRead, rate.CacheWrite, rate.CacheWrite1h, rate.Output = long.Input, long.CacheRead, long.CacheWrite, long.CacheWrite1h, long.Output
+	}
+	return rate
+}
+
+// usd prices one request's disjoint token counts at the tier its prompt
+// selects, and returns that tier. Every token-to-USD conversion goes here.
+func (rate priceRate) usd(input, read, write5, write60, output int64) (float64, priceRate, error) {
+	tier := rate.tier(input + read + write5 + write60)
+	write1h := 0.0
+	if write60 > 0 {
+		if tier.CacheWrite1h == nil {
+			return 0, tier, fmt.Errorf("has one-hour cache writes but no matching rate")
+		}
+		write1h = *tier.CacheWrite1h
+	}
+	usd := (float64(input)*tier.Input + float64(read)*tier.CacheRead + float64(write5)*tier.CacheWrite + float64(write60)*write1h + float64(output)*tier.Output) / 1e6
+	if !money(usd) {
+		return 0, tier, fmt.Errorf("would produce an invalid cost")
+	}
+	return usd, tier, nil
 }
 
 func (rate *priceRate) UnmarshalJSON(data []byte) error {
@@ -140,7 +207,8 @@ func readPrices() (priceBook, error) {
 		key, version := [2]string{rate.Model, rate.Effective}, [2]string{rate.Model, rate.Version}
 		if err != nil || date.Format(time.DateOnly) != rate.Effective || rate.Model == "" || rate.Version == "" ||
 			!costBasis(rate.Basis) || !money(rate.Input) || rate.Input == 0 || !money(rate.CacheRead) || !money(rate.CacheWrite) ||
-			(rate.CacheWrite1h != nil && !money(*rate.CacheWrite1h)) || !money(rate.Output) || rate.Output == 0 || seenDates[key] || seenVersions[version] {
+			(rate.CacheWrite1h != nil && !money(*rate.CacheWrite1h)) || !money(rate.Output) || rate.Output == 0 || !rate.LongContext.valid() ||
+			seenDates[key] || seenVersions[version] {
 			return priceBook{}, fmt.Errorf("invalid or duplicate price rate for model %q", rate.Model)
 		}
 		seenDates[key], seenVersions[version] = true, true
@@ -168,9 +236,7 @@ func priceCall(model string, usage *tokenUsage, rate *priceRate) pricedCall {
 	if usage == nil || min(usage.Input, usage.CacheRead, usage.CacheWrite, usage.Output) < 0 {
 		return bill
 	}
-	usd := (float64(usage.Input)*rate.Input + float64(usage.CacheRead)*rate.CacheRead +
-		float64(usage.CacheWrite)*rate.CacheWrite + float64(usage.Output)*rate.Output) / 1e6
-	if money(usd) {
+	if usd, _, err := rate.usd(usage.Input, usage.CacheRead, usage.CacheWrite, 0, usage.Output); err == nil {
 		bill.USD = &usd
 	}
 	return bill
