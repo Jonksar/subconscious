@@ -56,7 +56,7 @@ func fixedSim(clusters, periods int, rules []simRule, effect float64) simParams 
 func testModelOptions(seed uint64) modelOptions {
 	o := defaultModelOptions()
 	o.Seed = seed
-	o.Warmup, o.Draws = 300, 250
+	o.Warmup, o.Draws = 300, 500
 	return o
 }
 
@@ -208,6 +208,88 @@ func TestSamplerFailsOnDivergencesAndRhat(t *testing.T) {
 	fit = &modelFit{Draws: map[string][]float64{}}
 	if err := collectDraws(stuck, correlatedNormal{}, q, fit); err == nil || !strings.Contains(err.Error(), "R-hat") {
 		t.Fatalf("got %v, want an R-hat failure", err)
+	}
+}
+
+// arChains draws m chains of n values of a stationary AR(1) process with
+// coefficient rho and unit marginal variance.
+func arChains(m, n int, rho float64, seed uint64) [][]float64 {
+	rng := rand.New(rand.NewPCG(seed, 9))
+	chains := make([][]float64, m)
+	innov := math.Sqrt(1 - rho*rho)
+	for c := range chains {
+		x := rng.NormFloat64()
+		for range n {
+			x = rho*x + innov*rng.NormFloat64()
+			chains[c] = append(chains[c], x)
+		}
+	}
+	return chains
+}
+
+func TestEffectiveSampleSizeOfIndependentDraws(t *testing.T) {
+	chains := arChains(4, 1000, 0, 1)
+	n := 4000.0
+	bulk, tail := bulkESS(chains), tailESS(chains)
+	t.Logf("iid: bulk-ESS %.0f tail-ESS %.0f of %.0f", bulk, tail, n)
+	if math.Abs(bulk/n-1) > 0.1 || math.Abs(tail/n-1) > 0.1 {
+		t.Fatalf("bulk-ESS %.0f, tail-ESS %.0f, want %.0f within 10%%", bulk, tail, n)
+	}
+}
+
+func TestEffectiveSampleSizeOfAutocorrelatedDraws(t *testing.T) {
+	const rho = 0.9
+	chains := arChains(4, 10000, rho, 2)
+	want := 40000 * (1 - rho) / (1 + rho)
+	bulk, tail := bulkESS(chains), tailESS(chains)
+	t.Logf("AR(1) rho %.1f: bulk-ESS %.0f tail-ESS %.0f, theory %.0f", rho, bulk, tail, want)
+	if math.Abs(bulk/want-1) > 0.25 {
+		t.Fatalf("bulk-ESS %.0f, want %.0f within 25%%", bulk, want)
+	}
+	// The quantile indicators of an AR(1) mix faster than the values, never slower.
+	if tail < 0.75*want {
+		t.Fatalf("tail-ESS %.0f, want at least %.0f", tail, 0.75*want)
+	}
+}
+
+func TestFitGateFailsOnLowEffectiveSampleSize(t *testing.T) {
+	q := func(_ logDensity, q []float64) map[string]float64 { return map[string]float64{"x": q[0]} }
+	asResults := func(chains [][]float64) []chainResult {
+		var res []chainResult
+		for _, ch := range chains {
+			r := chainResult{}
+			for _, v := range ch {
+				r.draws = append(r.draws, []float64{v, 0})
+			}
+			res = append(res, r)
+		}
+		return res
+	}
+	// Well mixed: passes, and the minima are recorded.
+	fit := &modelFit{Draws: map[string][]float64{}}
+	if err := collectDraws(asResults(arChains(4, 500, 0, 3)), correlatedNormal{}, q, fit); err != nil {
+		t.Fatalf("iid draws failed the gate: %v", err)
+	}
+	if fit.MinBulkESS < 400 || fit.MinTailESS < 400 {
+		t.Fatalf("recorded bulk-ESS %.0f tail-ESS %.0f", fit.MinBulkESS, fit.MinTailESS)
+	}
+	// Sticky chains that agree with each other (R-hat passes) but carry few
+	// independent draws.
+	sticky := arChains(4, 500, 0.98, 4)
+	fit = &modelFit{Draws: map[string][]float64{}}
+	err := collectDraws(asResults(sticky), correlatedNormal{}, q, fit)
+	t.Logf("sticky: R-hat %.4f bulk-ESS %.0f tail-ESS %.0f: %v", splitRhat(sticky), bulkESS(sticky), tailESS(sticky), err)
+	if err == nil || !strings.Contains(err.Error(), "ESS") {
+		t.Fatalf("got %v, want an ESS failure", err)
+	}
+	// One chain stuck at a single value among three that move.
+	stuck := arChains(4, 500, 0, 5)
+	for i := range stuck[0] {
+		stuck[0][i] = 0.1
+	}
+	fit = &modelFit{Draws: map[string][]float64{}}
+	if err := collectDraws(asResults(stuck), correlatedNormal{}, q, fit); err == nil {
+		t.Fatal("a stuck chain passed the gate")
 	}
 }
 
@@ -539,7 +621,8 @@ func TestModelDeploymentSizeFitTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fit after %s: %v", elapsed, err)
 	}
-	t.Logf("%d rows, %d clusters, %d rules: fit in %s, max R-hat %.4f", len(rows), p.Clusters, len(rules), elapsed, fit.MaxRhat)
+	t.Logf("%d rows, %d clusters, %d rules: fit in %s, max R-hat %.4f, min bulk-ESS %.0f, min tail-ESS %.0f",
+		len(rows), p.Clusters, len(rules), elapsed, fit.MaxRhat, fit.MinBulkESS, fit.MinTailESS)
 	var widths []float64
 	for _, name := range p.ruleNames() {
 		_, lo, hi, _ := fit.summary("G/" + name)

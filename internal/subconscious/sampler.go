@@ -445,26 +445,36 @@ func (c *chain) run() (chainResult, error) {
 	return res, nil
 }
 
-// splitRhat is the rank-normalised split R-hat of Vehtari et al. (2021) over
-// chains of equal length. A quantity constant across every draw gives 1.
-func splitRhat(chains [][]float64) float64 {
+// Convergence diagnostics of Vehtari, Gelman, Simpson, Carpenter and Bürkner
+// (2021), "Rank-normalization, folding, and localization: an improved R-hat for
+// assessing convergence of MCMC", Bayesian Analysis 16(2), with the definitions
+// of Stan and the R package posterior: chains are split in half (an odd middle
+// draw dropped), bulk quantities are rank-normalised, and the effective sample
+// size truncates the autocorrelation sum by Geyer's initial monotone sequence.
+
+// splitChains halves every chain; a chain of odd length loses its middle draw.
+func splitChains(chains [][]float64) [][]float64 {
 	half := len(chains[0]) / 2
-	if half < 2 {
-		return math.Inf(1)
-	}
 	var parts [][]float64
-	var all []float64
 	for _, ch := range chains {
 		parts = append(parts, ch[:half], ch[len(ch)-half:])
-		all = append(all, ch[:half]...)
-		all = append(all, ch[len(ch)-half:]...)
+	}
+	return parts
+}
+
+// rankNormalize replaces every value by the normal score of its average rank
+// among all values, (r − 3/8)/(S + 1/4) (Blom). It returns nil when every value
+// is equal.
+func rankNormalize(parts [][]float64) [][]float64 {
+	var all []float64
+	for _, p := range parts {
+		all = append(all, p...)
 	}
 	sorted := slices.Clone(all)
 	slices.Sort(sorted)
 	if sorted[0] == sorted[len(sorted)-1] {
-		return 1
+		return nil
 	}
-	// Average ranks of ties, then normal scores.
 	rank := func(v float64) float64 {
 		lo, _ := slices.BinarySearch(sorted, v)
 		hi := lo
@@ -481,7 +491,174 @@ func splitRhat(chains [][]float64) float64 {
 			z[j][i] = distuv.UnitNormal.Quantile((rank(v) - 3.0/8) / (s + 0.25))
 		}
 	}
-	return classicRhat(z)
+	return z
+}
+
+// splitRhat is the rank-normalised split R-hat over chains of equal length: the
+// larger of the bulk R-hat and the folded R-hat, the latter computed on the
+// absolute deviations from the median so that chains with equal centres but
+// different spreads are caught. A quantity constant across every draw gives 1.
+func splitRhat(chains [][]float64) float64 {
+	if len(chains[0])/2 < 2 {
+		return math.Inf(1)
+	}
+	parts := splitChains(chains)
+	z := rankNormalize(parts)
+	if z == nil {
+		return 1
+	}
+	var all []float64
+	for _, p := range parts {
+		all = append(all, p...)
+	}
+	slices.Sort(all)
+	median := quantile7(all, 0.5)
+	folded := make([][]float64, len(parts))
+	for j, p := range parts {
+		folded[j] = make([]float64, len(p))
+		for i, v := range p {
+			folded[j][i] = math.Abs(v - median)
+		}
+	}
+	r := classicRhat(z)
+	if f := rankNormalize(folded); f != nil {
+		r = math.Max(r, classicRhat(f))
+	}
+	return r
+}
+
+// bulkESS is the effective sample size of the rank-normalised split chains. A
+// quantity constant across every draw keeps every draw.
+func bulkESS(chains [][]float64) float64 {
+	if len(chains[0])/2 < 4 {
+		return 0
+	}
+	z := rankNormalize(splitChains(chains))
+	if z == nil {
+		return float64(len(chains) * len(chains[0]))
+	}
+	return essBasic(z)
+}
+
+// tailESS is the smaller effective sample size of the indicators of the draws at
+// or below the 5% and the 95% quantile, over split chains. NaN when an indicator
+// is constant, which only heavy ties can cause.
+func tailESS(chains [][]float64) float64 {
+	if len(chains[0])/2 < 4 {
+		return 0
+	}
+	var all []float64
+	for _, ch := range chains {
+		all = append(all, ch...)
+	}
+	sorted := slices.Clone(all)
+	slices.Sort(sorted)
+	if sorted[0] == sorted[len(sorted)-1] {
+		return float64(len(all))
+	}
+	out := math.Inf(1)
+	for _, p := range []float64{0.05, 0.95} {
+		cut := quantile7(sorted, p)
+		ind := make([][]float64, len(chains))
+		for c, ch := range chains {
+			ind[c] = make([]float64, len(ch))
+			for i, v := range ch {
+				if v <= cut {
+					ind[c][i] = 1
+				}
+			}
+		}
+		out = math.Min(out, essBasic(splitChains(ind)))
+	}
+	return out
+}
+
+// quantile7 is R's default (type 7) quantile of sorted values.
+func quantile7(sorted []float64, p float64) float64 {
+	h := p * float64(len(sorted)-1)
+	lo := math.Floor(h)
+	i := int(lo)
+	if i+1 >= len(sorted) {
+		return sorted[len(sorted)-1]
+	}
+	return sorted[i] + (h-lo)*(sorted[i+1]-sorted[i])
+}
+
+// essBasic is the effective sample size of chains of equal length: the
+// multi-chain autocorrelation estimate of Vehtari et al. (2021, eq. 10) with
+// the biased autocovariance (Geyer 1992), summed in pairs until a pair is
+// negative and made monotone (Geyer's initial monotone sequence), with
+// posterior's floor of 1/log10(S) on the integrated time. NaN when there is no
+// variance.
+func essBasic(chains [][]float64) float64 {
+	m, n := len(chains), len(chains[0])
+	nf := float64(n)
+	means := make([]float64, m)
+	for c, ch := range chains {
+		for _, v := range ch {
+			means[c] += v
+		}
+		means[c] /= nf
+	}
+	// acov is the chain-averaged biased autocovariance at a lag.
+	acov := func(lag int) float64 {
+		s := 0.0
+		for c, ch := range chains {
+			mu := means[c]
+			for i := 0; i+lag < n; i++ {
+				s += (ch[i] - mu) * (ch[i+lag] - mu)
+			}
+		}
+		return s / nf / float64(m)
+	}
+	meanVar := acov(0) * nf / (nf - 1)
+	varPlus := meanVar * (nf - 1) / nf
+	if m > 1 {
+		grand := 0.0
+		for _, mu := range means {
+			grand += mu
+		}
+		grand /= float64(m)
+		between := 0.0
+		for _, mu := range means {
+			between += (mu - grand) * (mu - grand)
+		}
+		varPlus += between / float64(m-1)
+	}
+	if !(varPlus > 0) {
+		return math.NaN()
+	}
+	rho := make([]float64, n)
+	corr := func(lag int) float64 { return 1 - (meanVar-acov(lag))/varPlus }
+	rho[0] = 1
+	even, odd := 1.0, corr(1)
+	rho[1] = odd
+	t := 0
+	for t < n-5 && !math.IsNaN(even+odd) && even+odd > 0 {
+		t += 2
+		even, odd = corr(t), corr(t+1)
+		if even+odd >= 0 {
+			rho[t], rho[t+1] = even, odd
+		}
+	}
+	maxT := t
+	if even > 0 {
+		rho[maxT] = even
+	}
+	for t = 0; t <= maxT-4; {
+		t += 2
+		if rho[t]+rho[t+1] > rho[t-2]+rho[t-1] {
+			rho[t] = (rho[t-2] + rho[t-1]) / 2
+			rho[t+1] = rho[t]
+		}
+	}
+	total := float64(m * n)
+	tau := -1 + rho[maxT]
+	for _, r := range rho[:maxT] {
+		tau += 2 * r
+	}
+	tau = math.Max(tau, 1/math.Log10(total))
+	return total / tau
 }
 
 func classicRhat(chains [][]float64) float64 {

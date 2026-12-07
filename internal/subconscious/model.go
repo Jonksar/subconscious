@@ -56,6 +56,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sort"
+	"strings"
 
 	"gonum.org/v1/gonum/stat"
 )
@@ -67,6 +68,7 @@ const (
 	statusCensored = "censored" // USD is a lower bound
 	statusMissing  = "missing"
 	maxRhat        = 1.01
+	minESS         = 400 // bulk and tail effective sample size every reported quantity needs
 )
 
 // clusterOutcome is one settled outcome: a rule's outcome in one eligible
@@ -1093,6 +1095,8 @@ type modelFit struct {
 	Unknown     map[string]string    // reported quantities that are unknown, with the reason
 	Divergences int
 	MaxRhat     float64
+	MinBulkESS  float64 // over every reported quantity the sampler produced
+	MinTailESS  float64
 }
 
 // summary gives the posterior mean and 90% interval of a reported quantity.
@@ -1128,7 +1132,8 @@ func (o modelOptions) sampler(stream uint64) samplerOptions {
 }
 
 // runTarget samples a target and turns each draw into named quantities. A
-// divergence after warm-up or an R-hat above maxRhat for any quantity fails.
+// divergence after warm-up, or for any quantity an R-hat above maxRhat or a bulk
+// or tail effective sample size below minESS, fails.
 func runTarget(newTarget func() logDensity, quantities func(logDensity, []float64) map[string]float64,
 	o modelOptions, stream uint64, fit *modelFit) error {
 	res, err := sampleChains(newTarget, func(rng *rand.Rand, q []float64) {
@@ -1170,10 +1175,26 @@ func collectDraws(res []chainResult, target logDensity, quantities func(logDensi
 				}
 			}
 		}
-		rhat := splitRhat(chains)
+		rhat, bulk, tail := splitRhat(chains), bulkESS(chains), tailESS(chains)
 		fit.MaxRhat = math.Max(fit.MaxRhat, rhat)
+		if fit.MinBulkESS == 0 || bulk < fit.MinBulkESS {
+			fit.MinBulkESS = bulk
+		}
+		if fit.MinTailESS == 0 || tail < fit.MinTailESS {
+			fit.MinTailESS = tail
+		}
+		var bad []string
 		if !(rhat <= maxRhat) {
-			return fmt.Errorf("model: R-hat %.4f for %s exceeds %.2f", rhat, name, maxRhat)
+			bad = append(bad, fmt.Sprintf("R-hat %.4f exceeds %.2f", rhat, maxRhat))
+		}
+		if !(bulk >= minESS) {
+			bad = append(bad, fmt.Sprintf("bulk-ESS %.0f below %d", bulk, minESS))
+		}
+		if !(tail >= minESS) {
+			bad = append(bad, fmt.Sprintf("tail-ESS %.0f below %d", tail, minESS))
+		}
+		if len(bad) > 0 {
+			return fmt.Errorf("model: %s: %s", name, strings.Join(bad, ", "))
 		}
 		for _, ch := range chains {
 			fit.Draws[name] = append(fit.Draws[name], ch...)
