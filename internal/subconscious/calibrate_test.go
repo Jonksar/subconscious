@@ -239,3 +239,23 @@ func TestCalibrationNeedsEnoughEvaluatedIntervals(t *testing.T) {
 		t.Errorf("100 evaluated calibrated intervals: %s", got)
 	}
 }
+
+func TestOperatingCharacteristicsSkipsThinPredictiveSupport(t *testing.T) {
+	rows := logNormalRows(240, 4, 3, 0.2, 19)
+	s := ocSettings{Replicates: 2, Seed: 8, Keep: 0.9, Retire: 0.95, MinUnits: 10, MinBlocks: 2, Interval: 0.9, Truth: empiricalTruth(0)}
+	res, err := operatingCharacteristics(rows, utilityBootstrap(400, 0), injection{Name: "saving", Factor: 0.2}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Intervals != 2 || res.Keeps != 2 || res.FailedFits != 0 || res.SkippedLooks < 2 {
+		t.Fatalf("predictive readiness prevented evaluated decisions: %+v", res)
+	}
+	failed := func([]obsRow, uint64) (comparisonDraws, error) { return comparisonDraws{}, nil }
+	res, err = operatingCharacteristics(rows, failed, injection{Name: "saving", Factor: 0.2}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FailedFits == 0 || res.SkippedLooks == 0 || ocVerdict(res, 0.05, 0.9, 1) != verdictNotShown {
+		t.Fatal("readiness hid an actual fit failure")
+	}
+}

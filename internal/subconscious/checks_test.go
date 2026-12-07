@@ -267,7 +267,9 @@ func TestChecksAcceptanceHarm(t *testing.T) {
 	run := func(effect float64) checkResult {
 		dep := newDeployment(170)
 		dep.sim.Withhold = 0.5
-		dep.sim.Accept.Effect = []float64{effect}
+		for i := range dep.sim.Accept.Effect {
+			dep.sim.Accept.Effect[i] = effect
+		}
 		outs, rows := dep.rows(t)
 		o := testModelOptions(8)
 		fit, err := fitModel(outs, o)
@@ -427,7 +429,12 @@ func TestCalibrationWithTheModel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	outs, rows := newDeployment(1200).rows(t)
+	dep := newDeployment(1800)
+	dep.sim = fixedSim(1800, 3, testRules(1, 1), 0)
+	dep.sim.Cost.Sigma, dep.sim.Cost.SigmaOverall = 0.25, 0.25
+	dep.sim.Cost.UnitSD, dep.sim.Cost.CellSD = 0.1, 0.05
+	dep.sim.OperatingUSD, dep.sim.SpendUSD = 0.03, 0.17
+	outs, rows := dep.rows(t)
 	cs := quickCheckSettings()
 	d := newCheckData(outs, rows, cs)
 	pool, source, _ := d.replayPool(d.scopes[0])
@@ -438,7 +445,7 @@ func TestCalibrationWithTheModel(t *testing.T) {
 	if !known {
 		t.Fatal("fixture lacks assignment probabilities")
 	}
-	s := ocSettings{Replicates: reps, Seed: 2026, Keep: 0.90, Retire: 0.95, MinUnits: 30, Interval: 0.9,
+	s := ocSettings{Replicates: reps, Seed: 2026, Keep: 0.90, Retire: 0.95, MinUnits: 30, MinBlocks: 2, Interval: 0.9,
 		Treated: treated, Truth: replayTruth(source, treated, ""), Assign: replayAssignment(probability)}
 	for _, inj := range []injection{{"no effect", 1, 0}, {"shift", 0.8, 0}, {"tail", 0.5, 0.9}} {
 		start := time.Now()
@@ -449,8 +456,11 @@ func TestCalibrationWithTheModel(t *testing.T) {
 		t.Logf("%s (seed %d, %d replicates, %d fits, %d failed, %s): keeps %d retires %d, wrong keep %.3f, wrong retire %.3f, 90%% coverage %.3f over %d, mean true utility %.4f",
 			inj.Name, s.Seed, res.Replicates, res.Fits, res.FailedFits, time.Since(start).Round(time.Second),
 			res.Keeps, res.Retires, res.WrongKeep, res.WrongRetire, res.Coverage, res.Intervals, res.MeanTruth)
-		if v := ocVerdict(res, 0.05, 0.9, 100); v != verdictNotShown || res.Keeps != 0 || res.Retires != 0 {
-			t.Errorf("future utility without future spend: %s (%+v)", v, res)
+		if res.Intervals == 0 || res.Fits == 0 {
+			t.Errorf("model replay evaluated no predictive intervals: %+v", res)
+		}
+		if verdict := ocVerdict(res, 0.05, 0.9, 100); verdict != verdictPassed {
+			t.Errorf("%s: %s (%+v)", inj.Name, verdict, res)
 		}
 	}
 }
@@ -735,33 +745,44 @@ func TestChecksInteriorTaskMissingnessHasFiniteEvidence(t *testing.T) {
 }
 
 func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
-	rows := logNormalRows(160, 4, 2, 0.25, 17)
+	rows := logNormalRows(240, 4, 3, 0.25, 17)
 	source := map[string]clusterOutcome{}
-	var prefix []obsRow
+	var prefix, population []obsRow
 	var outcomes []clusterOutcome
 	for i, row := range rows {
 		row.Treated, row.Source = i%8 < 4, row.Unit+"/system"
 		o := clusterOutcome{Cluster: row.Unit, Workspace: row.Stratum, Period: row.Block, USD: row.Value, Status: statusComplete,
 			Holdout: false, Spend: apiCost{known: true, usd: 0.01 * float64(1+i%7)}}
 		source[row.Source] = o
-		if row.Block == 0 {
+		population = append(population, row)
+		if row.Treated {
+			row.Value *= 0.2
+		}
+		if row.Block < 2 {
 			observed := o
-			observed.Holdout = !row.Treated
+			observed.USD, observed.Holdout = row.Value, !row.Treated
 			prefix, outcomes = append(prefix, row), append(outcomes, observed)
 		}
 		for child, name := range []string{"a", "b"} {
 			candidate := row
 			candidate.Parent, candidate.Child, candidate.Source = "m", "m/"+name, row.Unit+"/"+name
-			candidate.Value, candidate.Treated = row.Value*float64(child+1)*math.Exp(0.1*math.Sin(float64(i*3+child))), (i+child)%3 != 0
+			candidate.Value, candidate.Treated = o.USD*float64(child+1)*math.Exp(0.1*math.Sin(float64(i*3+child))), (i+child)%3 != 0
 			candidate.Missing = !row.Treated
 			watching := apiCost{known: true, usd: 0.005}
 			original := clusterOutcome{Cluster: row.Unit, Workspace: row.Stratum, Period: row.Block, Agent: "m", Stimulus: name, Arm: armDelivered,
 				USD: candidate.Value, Status: statusComplete, Operating: apiCost{known: true, usd: 0.02 * float64(child+1)}, Watching: &watching}
 			source[candidate.Source] = original
-			if row.Block == 0 {
+			potential := candidate
+			potential.Missing = false
+			population = append(population, potential)
+			if candidate.Treated {
+				candidate.Value *= 0.5
+			}
+			if row.Block < 2 {
 				prefix = append(prefix, candidate)
 				if row.Treated {
 					observed := original
+					observed.USD = candidate.Value
 					if !candidate.Treated {
 						observed.Arm, observed.Operating = armWithheld, watching
 					}
@@ -771,7 +792,7 @@ func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 		}
 	}
 	o := defaultModelOptions()
-	o.Seed, o.Warmup, o.Draws, o.Holdout, o.TargetPeriod, o.SkipAcceptance = 11, 600, 1000, 0.5, 1, true
+	o.Seed, o.Warmup, o.Draws, o.Holdout, o.TargetPeriod, o.SkipAcceptance = 11, 600, 1000, 0.5, 2, true
 	fit, err := fitModel(outcomes, o)
 	if err != nil {
 		t.Fatal(err)
@@ -783,11 +804,11 @@ func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 	if len(fit.Draws["G/m/a"]) == 0 || len(fit.Draws["G/m/b"]) == 0 {
 		t.Fatal("reference fit did not contain both rule hierarchies")
 	}
-	if len(fit.Draws["U/m/b"]) != 0 || fit.Unknown["U/m/b"] != "no operating spend observations in the selected period" {
-		t.Fatal("future rule utility borrowed historical operating spend")
+	if len(fit.Draws["U/m/b"]) == 0 || len(fit.Draws["N"]) == 0 {
+		t.Fatal("two historical periods did not produce predictive utility")
 	}
-	if len(fit.Draws["N"]) != 0 || fit.Unknown["N"] != "no system spend observations in the selected period" {
-		t.Fatal("future system utility borrowed historical spend")
+	if decide(fit.Draws["N"], 0.9, 0.95) != callKeep {
+		t.Fatal("strong saving produced no legitimate predictive keep")
 	}
 	if !reflect.DeepEqual(got.Contrast, fit.Draws["N/gross"]) || !reflect.DeepEqual(got.Utility, fit.Draws["N"]) {
 		t.Fatal("replay differs from reporting gross or completed-spend utility draws")
@@ -795,8 +816,22 @@ func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 	cs := quickCheckSettings()
 	cs.Model, cs.Fit = o, fit
 	d := newCheckData(outcomes, nil, cs)
-	if result := d.sensitivity(d.scopes[0]); result.Status != checkNotShown {
-		t.Fatalf("future utility without spend passed sensitivity: %+v", result)
+	if result := d.sensitivity(d.scopes[0]); result.Status != checkPass || result.Evidence["call"] != float64(callKeep) {
+		t.Fatalf("complete source history did not support predictive sensitivity: %+v", result)
+	}
+	probability := map[string]float64{}
+	for _, row := range population {
+		probability[row.Source] = 0.5
+	}
+	treated := func(int) float64 { return 0.5 }
+	res, err := operatingCharacteristics(population, modelReplay(o, source, treated, ""), injection{Name: "strong saving", Factor: 0.2},
+		ocSettings{Replicates: 1, Seed: 11, Keep: 0.9, Retire: 0.95, MinUnits: 10, MinBlocks: 2, Interval: 0.9, Child: "",
+			Treated: treated, Assign: replayAssignment(probability), Truth: replayTruth(source, treated, "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Intervals != 1 || res.Keeps != 1 || res.WrongKeeps != 0 || res.FailedFits != 0 || res.SkippedLooks == 0 {
+		t.Fatalf("real predictive replay did not evaluate a valid decision after skipping thin support: %+v", res)
 	}
 	d.s.BalanceSplits, d.s.MinPerArm = 2, 10
 	d.s.Model.Warmup, d.s.Model.Draws = 0, 8
@@ -858,8 +893,8 @@ func TestChecksReplayTruthUsesNextPeriodAndActualSpend(t *testing.T) {
 		return 0.5
 	}, "")
 	gross, utility, known := truth(rows, 0, func(value float64) float64 { return value / 2 })
-	if !known || gross != 15 || utility != 6 {
-		t.Errorf("next-period truth gross %.3f utility %.3f known %v, want 15 and 6", gross, utility, known)
+	if !known || gross != 15 || utility != 8.25 {
+		t.Errorf("next-period truth gross %.3f utility %.3f known %v, want 15 and 8.25", gross, utility, known)
 	}
 	if _, _, known := truth(rows, 1, func(value float64) float64 { return value / 2 }); known {
 		t.Error("invented truth beyond the known complete replay population")
@@ -962,14 +997,15 @@ func TestCalibrationAssignmentsKeepRulesInsideNonHoldoutClusters(t *testing.T) {
 func TestCalibrationRuleTruthUsesDeliveredActiveCost(t *testing.T) {
 	watching := apiCost{known: true, usd: 1}
 	source := map[string]clusterOutcome{"a": {Operating: apiCost{known: true, usd: 500}, Watching: &watching},
-		"b": {Operating: apiCost{known: true, usd: 900}, Watching: &watching}, "next": {Operating: apiCost{known: true, usd: 5}, Watching: &watching}}
+		"b": {Operating: apiCost{known: true, usd: 900}, Watching: &watching}, "next": {Operating: apiCost{known: true, usd: 5}, Watching: &watching}, "next2": {Operating: apiCost{known: true, usd: 9}, Watching: &watching}}
 	rows := []obsRow{{Source: "a", Unit: "a#bootstrap", Child: "m/a", Block: 0, Value: 10, Treated: true},
 		{Source: "b", Unit: "b#bootstrap", Child: "m/a", Block: 0, Value: 30},
-		{Source: "next", Unit: "next#bootstrap", Child: "m/a", Block: 1, Value: 40, Treated: true}}
+		{Source: "next", Unit: "next#bootstrap", Child: "m/a", Block: 1, Value: 40, Treated: true},
+		{Source: "next2", Unit: "next2#bootstrap", Child: "m/a", Block: 1, Value: 20}}
 	truth := replayTruth(source, func(int) float64 { return 0.1 }, "m/a")
 	gross, utility, known := truth(rows, 0, func(value float64) float64 { return value / 2 })
-	if !known || gross != 20 || utility != 15 {
-		t.Fatalf("rule truth gross %.3f utility %.3f known %v, want 20 and 15", gross, utility, known)
+	if !known || gross != 15 || utility != 8 {
+		t.Fatalf("rule truth gross %.3f utility %.3f known %v, want 15 and 8", gross, utility, known)
 	}
 }
 
@@ -1178,5 +1214,107 @@ func TestSensitivityUsesExplicitEarlierPeriodWithoutCensoring(t *testing.T) {
 	got := d.sensitivity(d.scopes[1])
 	if got.Status != checkPass || got.Evidence["call"] != float64(callKeep) || math.Abs(got.Evidence["reporting utility mean"]-0.1) > 1e-10 {
 		t.Fatalf("later spend invented a tipping point with no incomplete outcomes: %+v", got)
+	}
+}
+
+func TestPredictiveSensitivityHandlesSparseCompleteSourceArms(t *testing.T) {
+	var rows []clusterOutcome
+	for period := range 3 {
+		n := 60
+		if period == 0 {
+			n = 1
+		}
+		for i := range n {
+			row := clusterOutcome{Cluster: fmt.Sprintf("%d/%d", period, i), Period: period, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusComplete, USD: 1, Operating: apiCost{known: true}}
+			if i%2 == 1 {
+				row.Arm = armWithheld
+			}
+			rows = append(rows, row)
+		}
+	}
+	o := defaultModelOptions()
+	o.TargetPeriod, o.Chains, o.Draws = 3, 1, 400
+	design, err := newModelDesign(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	design.predict(3)
+	fit := &modelFit{Seed: o.Seed, drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws)}}, Unknown: map[string]string{}}
+	for j := range o.Draws {
+		fit.Draws["G/m/s"][j] = 0.1
+	}
+	addSpend(rows, design, o, fit)
+	s := quickCheckSettings()
+	s.Model, s.Fit = o, fit
+	d := newCheckData(rows, nil, s)
+	if got := d.sensitivity(d.scopes[1]); got.Status != checkPass {
+		t.Fatalf("an absent source arm invented incomplete outcomes: %+v", got)
+	}
+}
+
+func TestPredictiveSensitivityPreservesPerPeriodMissingness(t *testing.T) {
+	var rows []clusterOutcome
+	for period := 1; period <= 2; period++ {
+		n := 400
+		if period == 2 {
+			n = 60
+		}
+		for i := range n {
+			row := clusterOutcome{Cluster: fmt.Sprintf("%d/%d", period, i), Period: period, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusComplete, USD: 1, Operating: apiCost{known: true}}
+			if i%2 == 1 {
+				row.Arm = armWithheld
+			} else if period == 2 {
+				row.Status, row.USD = statusMissing, 0
+			}
+			rows = append(rows, row)
+		}
+	}
+	o := defaultModelOptions()
+	o.TargetPeriod, o.Chains, o.Draws = 3, 1, 400
+	design, err := newModelDesign(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	design.predict(3)
+	fit := &modelFit{Seed: o.Seed, drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws)}}, Unknown: map[string]string{}}
+	for j := range o.Draws {
+		fit.Draws["G/m/s"][j] = 0.05
+	}
+	addSpend(rows, design, o, fit)
+	s := quickCheckSettings()
+	s.Model, s.Fit = o, fit
+	d := newCheckData(rows, nil, s)
+	got := d.sensitivity(d.scopes[1])
+	if got.Status != checkFail || math.Abs(got.Evidence["tipping shift"]-0.05) > 1e-6 {
+		t.Fatalf("large older period hid current missingness: %+v", got)
+	}
+}
+
+func TestAcceptanceForecastGuardRequiresRecentEvidence(t *testing.T) {
+	d := balanceFixture(t, 102, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+		row.Period = 1
+		if cluster == 100 {
+			row.Period = 2
+		}
+		if cluster == 101 {
+			row.Period = 3
+		}
+	})
+	for i, row := range d.outcomes {
+		if row.Period == 1 {
+			d.extra[i].MissingTasks = 100
+		}
+		if row.Period == 3 && row.treated() {
+			d.extra[i].MissingTasks = 9
+		}
+	}
+	d.s.Model.TargetPeriod = 4
+	d.s.Fit = &modelFit{drawSet: drawSet{Draws: map[string][]float64{"A/m/s/neutral": {0.1}, "A/m/s/sceptical": {0.1}}}}
+	got := d.acceptance(d.scopes[1])
+	if got.Status != checkNotShown || got.Evidence["withheld cohorts"] != 2 || got.Evidence["delivered cohorts"] != 2 {
+		t.Fatalf("stale cohorts supported a forecast guard: %+v", got)
+	}
+	if missing := d.missingTaskShare(d.scopes[1]); missing != [2]float64{0, 9.0 / 11} {
+		t.Fatalf("missing sensitivity used another evidence window: %v", missing)
 	}
 }

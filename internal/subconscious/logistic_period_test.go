@@ -6,34 +6,29 @@ import (
 	"testing"
 )
 
-func TestAcceptanceCurrentHarmCannotBeHiddenBySafeHistory(t *testing.T) {
-	var rows, current []obsRow
+func TestAcceptancePeriodEffectsPreserveHarmAndPredictiveUncertainty(t *testing.T) {
+	var rows []obsRow
 	for period := range 2 {
-		clusters := 800
-		if period == 1 {
-			clusters = 80
-		}
-		for cluster := range clusters {
+		for cluster := range 80 {
 			treated := cluster%2 == 0
-			accepted := 14
+			accepted, trials := 140, 200
 			if treated {
-				accepted = 19
+				accepted = 190
 			}
 			if period == 1 {
-				accepted = 16
+				accepted, trials = 16, 20
 				if treated {
 					accepted = 8
 				}
 			}
 			row := obsRow{Unit: fmt.Sprintf("p%d/c%03d", period, cluster), Stratum: "site", Block: period,
-				Treated: treated, Value: 1, Successes: accepted, Trials: 20}
+				Treated: treated, Value: 1, Successes: accepted, Trials: trials}
 			child := row
 			child.Parent, child.Child = "family", "part"
 			oldOnly := row
 			oldOnly.Parent, oldOnly.Child = "old-family", "past-only"
 			if period == 1 {
 				oldOnly.Successes, oldOnly.Trials = 0, 0
-				current = append(current, row, child, oldOnly)
 			}
 			rows = append(rows, row, child, oldOnly)
 		}
@@ -43,10 +38,11 @@ func TestAcceptanceCurrentHarmCannotBeHiddenBySafeHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	full.predict(1)
-	selected, err := newDesign(current)
+	future, err := newDesign(rows)
 	if err != nil {
 		t.Fatal(err)
 	}
+	future.predict(2)
 	o := testModelOptions(47)
 	o.Warmup, o.Draws, o.Priors.AcceptCluster = 600, 800, 0.1
 	key := func(child string) string {
@@ -55,38 +51,45 @@ func TestAcceptanceCurrentHarmCannotBeHiddenBySafeHistory(t *testing.T) {
 		}
 		return child
 	}
+	var observedFits, predictedFits [2]drawSet
 	for i, centre := range []float64{0, o.Priors.scepticalCentre()} {
 		t.Run(fmt.Sprintf("prior-%d", i), func(t *testing.T) {
-			history := drawSet{Draws: map[string][]float64{}}
-			if err := fitLogistic(full, o.Priors.accept(), centre, o.sampler(uint64(i+1)), key, &history); err != nil {
+			observedFits[i] = drawSet{Draws: map[string][]float64{}}
+			if err := fitLogistic(full, o.Priors.accept(), centre, o.sampler(uint64(i+1)), key, &observedFits[i]); err != nil {
 				t.Fatal(err)
 			}
-			currentOnly := drawSet{Draws: map[string][]float64{}}
-			if err := fitLogistic(selected, o.Priors.accept(), centre, o.sampler(uint64(i+1)), key, &currentOnly); err != nil {
+			predictedFits[i] = drawSet{Draws: map[string][]float64{}}
+			if err := fitLogistic(future, o.Priors.accept(), centre, o.sampler(uint64(i+1)), key, &predictedFits[i]); err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(history.Draws, currentOnly.Draws) {
-				t.Fatal("historical safe cohorts changed selected-period acceptance draws")
-			}
-			if len(history.Draws["past-only"]) != 0 {
-				t.Fatal("a scope without selected-period acceptance evidence produced a contrast")
-			}
-			fit := modelFit{drawSet: history}
+			fit, prediction := modelFit{drawSet: observedFits[i]}, modelFit{drawSet: predictedFits[i]}
 			for _, name := range []string{"overall", "part"} {
-				mean, _, hi, known := fit.summary(name)
+				mean, lo, hi, known := fit.summary(name)
 				if !known || mean < -0.45 || mean > -0.30 || hi >= -0.20 {
 					t.Errorf("%s current acceptance mean %.4f, upper90%% %.4f, known %v; observed contrast is -0.4", name, mean, hi, known)
+				}
+				_, futureLo, futureHi, predicted := prediction.summary(name)
+				if !predicted || futureHi-futureLo <= 3*(hi-lo) || futureLo >= -0.1 || futureHi <= 0.1 {
+					t.Errorf("%s unseen-period interval [%.4f, %.4f], observed [%.4f, %.4f], known %v", name, futureLo, futureHi, lo, hi, predicted)
 				}
 			}
 		})
 	}
+	for _, name := range []string{"overall", "part"} {
+		if got := scepticalGuard(observedFits[1].Draws[name], observedFits[0].Draws[name], .05, .95); got != verdictFailed {
+			t.Errorf("%s observed harm guard = %v", name, got)
+		}
+		if got := scepticalGuard(predictedFits[1].Draws[name], predictedFits[0].Draws[name], .05, .95); got == verdictPassed {
+			t.Errorf("%s uncertain future acceptance was certified safe", name)
+		}
+	}
 }
 
-func TestAcceptanceWithoutTargetEvidenceProducesNoContrast(t *testing.T) {
+func TestAcceptanceWithoutAnyEvidenceProducesNoContrast(t *testing.T) {
 	for _, targetPresent := range []bool{false, true} {
 		t.Run(fmt.Sprintf("target-rows-%t", targetPresent), func(t *testing.T) {
-			rows := []obsRow{{Unit: "old-a", Block: 0, Value: 1, Trials: 20, Successes: 16},
-				{Unit: "old-b", Block: 0, Value: 1, Treated: true, Trials: 20, Successes: 19}}
+			rows := []obsRow{{Unit: "old-a", Block: 0, Value: 1},
+				{Unit: "old-b", Block: 0, Value: 1, Treated: true}}
 			if targetPresent {
 				rows = append(rows, obsRow{Unit: "new", Block: 1, Value: 1})
 			}

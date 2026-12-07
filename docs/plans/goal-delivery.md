@@ -250,7 +250,16 @@ closed clusters, and three are checked by hand against the transcripts.
   missing outcomes left out under the stated assumption. Conditional on the fitted effects and
   features at each draw, an arm's dollar mean is $\exp(\mu_a + \sigma_a^2/2)$, with finite location
   and scale. These dollar means determine $G_r$, $U_r$ and $N$. Acceptance is a hierarchical
-  logistic model with the neutral and sceptical priors.
+  logistic model with the neutral and sceptical priors. Rule and system acceptance effects
+  vary by period around their long-run effects, with half-normal(0.2) priors on their standard deviations.
+  Observed-period operating and system spend use only that period's Bayesian-bootstrap
+  means. For an unsettled target, spending is an empirical posterior prediction over at
+  least two earlier periods: each draw selects one completed period mean, retaining
+  between-period variation and exact zeros. Rule watching and delivered active spend keep
+  their separate denominators and shared weights; system spending predicts the conditional
+  non-holdout mean and applies the target holdout share. Unknown source spend stays unknown.
+  This exchangeable-period model predicts from observed support rather than extrapolating
+  a trend or inventing unseen positive costs; sequential replay checks its coverage.
 - `sampler.go`: Hamiltonian Monte Carlo with hand-written gradients on `gonum`, seeded, with the
   seed and inputs hash recorded. Pure Go keeps the single-binary install.
 - `simulate.go`: generates clusters, arms, heavy-tailed costs, censoring and missingness from known

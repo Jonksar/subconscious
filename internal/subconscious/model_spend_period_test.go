@@ -48,9 +48,34 @@ func TestModelSpendUsesSelectedPeriod(t *testing.T) {
 			addSpend(rows, d, o, fit)
 			if target == 3 {
 				for _, key := range []string{"C/m/s", "U/m/s", "S", "N"} {
-					if _, _, _, known := fit.summary(key); known || !strings.Contains(fit.Unknown[key], "selected period") {
-						t.Errorf("unseen-period %s borrowed past spend: %+v", key, fit)
+					if len(fit.Draws[key]) != o.Draws {
+						t.Fatalf("supported forecast %s is absent", key)
 					}
+				}
+				low := 0
+				for j, cost := range fit.Draws["C/m/s"] {
+					if math.Abs(cost-5) < 1e-10 {
+						low++
+					} else if math.Abs(cost-10) > 1e-10 {
+						t.Fatalf("future operating spend averaged periods: %.6f", cost)
+					}
+					if math.Abs(fit.Draws["U/m/s"][j]-(20-cost)) > 1e-10 {
+						t.Fatal("utility lost paired spend")
+					}
+				}
+				if low < 1800 || low > 2200 {
+					t.Fatalf("period source probabilities depend on cluster counts: %d low draws", low)
+				}
+				for j, spend := range fit.Draws["S"] {
+					if math.Abs(spend-3.6) > 1e-10 && math.Abs(spend-7.2) > 1e-10 {
+						t.Fatalf("future system spend mixed historical holdout shares: %.6f", spend)
+					}
+					if math.Abs(fit.Draws["N"][j]-(20-spend)) > 1e-10 {
+						t.Fatal("system utility lost paired spend")
+					}
+				}
+				if fit.Unknown["U/m/old"] != "predictive operating spend needs two historical periods" {
+					t.Fatal("one historical period manufactured predictive spread")
 				}
 				return
 			}
@@ -65,7 +90,7 @@ func TestModelSpendUsesSelectedPeriod(t *testing.T) {
 				}
 			}
 			if period == 2 {
-				if _, _, _, known := fit.summary("U/m/old"); known || !strings.Contains(fit.Unknown["U/m/old"], "selected period") {
+				if _, _, _, known := fit.summary("U/m/old"); known || !strings.Contains(fit.Unknown["U/m/old"], "two historical periods") {
 					t.Fatal("historical-only rule borrowed operating spend while current system spend existed")
 				}
 			}
@@ -103,6 +128,109 @@ func TestModelSelectedPeriodSpendKeepsCensoredIndices(t *testing.T) {
 		mean, _, _, known := fit.summary("C/m/s")
 		if !known || math.Abs(mean-want) > 0.12 {
 			t.Errorf("period %d completed spend %.4f, want %.2f", period, mean, want)
+		}
+	}
+}
+
+func TestPredictiveSpendKeepsZeroAndUnknownPeriods(t *testing.T) {
+	for _, high := range []float64{0, 10} {
+		var rows []clusterOutcome
+		for period := 1; period <= 2; period++ {
+			n, spend := 200, 0.0
+			if period == 2 {
+				n, spend = 20, high
+			}
+			for i := range n {
+				row := clusterOutcome{Cluster: fmt.Sprintf("%d/%d", period, i), Period: period, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusComplete, USD: 1, Operating: apiCost{known: true, usd: spend}}
+				rows = append(rows, row, clusterOutcome{Cluster: row.Cluster, Period: period, Status: statusComplete, USD: 1, Spend: apiCost{known: true, usd: spend}})
+			}
+		}
+		d, err := newModelDesign(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.predict(3)
+		o := defaultModelOptions()
+		o.Chains, o.Draws, o.Holdout = 1, 2000, 0.25
+		fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws), "N/gross": make([]float64, o.Draws)}}, Unknown: map[string]string{}}
+		addSpend(rows, d, o, fit)
+		zero := 0
+		for _, value := range fit.Draws["C/m/s"] {
+			if value == 0 {
+				zero++
+			} else if math.Abs(value-high) > 1e-10 {
+				t.Fatalf("nonnegative empirical prediction invented a value %.6f", value)
+			}
+		}
+		if high == 0 && zero != o.Draws {
+			t.Fatal("known-zero expense became a positive forecast")
+		}
+		if high > 0 && (zero < 850 || zero > 1150) {
+			t.Fatalf("unequal cluster counts erased zero-period mass: %d", zero)
+		}
+		rows[0].Operating = apiCost{}
+		rows[1].Spend = apiCost{}
+		addSpend(rows, d, o, fit)
+		if len(fit.Draws["C/m/s"]) != 0 || len(fit.Draws["N"]) != 0 || fit.Unknown["U/m/s"] == "" || fit.Unknown["S"] == "" {
+			t.Fatal("unknown historical expense was dropped from predictive support")
+		}
+		rows[0].Operating = apiCost{known: true, usd: -1}
+		rows[1].Spend = apiCost{known: true, usd: -1}
+		addSpend(rows, d, o, fit)
+		if len(fit.Draws["C/m/s"]) != 0 || len(fit.Draws["N"]) != 0 || fit.Unknown["S"] == "" {
+			t.Fatal("invalid known historical expense became a forecast")
+		}
+	}
+}
+
+func TestPredictiveSpendUsesNoFuturePeriods(t *testing.T) {
+	rows := []clusterOutcome{{Cluster: "past1", Period: 1, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusComplete, USD: 1, Operating: apiCost{known: true, usd: 1}},
+		{Cluster: "past2", Period: 2, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusComplete, USD: 1, Operating: apiCost{known: true, usd: 10}},
+		{Cluster: "future", Period: 4, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusComplete, USD: 1, Operating: apiCost{known: true, usd: 1000}}}
+	d, err := newModelDesign(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.predict(3)
+	o := defaultModelOptions()
+	o.Chains, o.Draws = 1, 400
+	fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws)}}, Unknown: map[string]string{}}
+	addSpend(rows, d, o, fit)
+	for _, value := range fit.Draws["C/m/s"] {
+		if math.Abs(value-1) > 1e-10 && math.Abs(value-10) > 1e-10 {
+			t.Fatalf("future data filled a historical prediction: %.2f", value)
+		}
+	}
+}
+
+func TestPredictiveSpendKeepsCensorCompletionDrawPairing(t *testing.T) {
+	rows := []clusterOutcome{
+		{Cluster: "a", Period: 1, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusCensored, USD: 10, Operating: apiCost{known: true, usd: 1}},
+		{Cluster: "sys1", Period: 1, Status: statusComplete, USD: 40, Spend: apiCost{known: true}},
+		{Cluster: "b", Period: 2, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusCensored, USD: 20, Operating: apiCost{known: true, usd: 10}},
+		{Cluster: "sys2", Period: 2, Status: statusComplete, USD: 50, Spend: apiCost{known: true}},
+		{Cluster: "c", Period: 1, Agent: "m", Stimulus: "s", Arm: armWithheld, Status: statusComplete, USD: 30, Operating: apiCost{known: true}},
+		{Cluster: "d", Period: 2, Agent: "m", Stimulus: "s", Arm: armWithheld, Status: statusComplete, USD: 50, Operating: apiCost{known: true}},
+	}
+	d, err := newModelDesign(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.predict(3)
+	o := defaultModelOptions()
+	o.Chains, o.Draws, o.TargetPeriod = 1, 400, 3
+	fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws)}}, Unknown: map[string]string{}, completion: map[int][]float64{0: make([]float64, o.Draws), 2: make([]float64, o.Draws)}}
+	for j := range o.Draws {
+		fit.completion[0][j], fit.completion[2][j] = 2+float64(j)/400, 3+float64(j)/200
+	}
+	addSpend(rows, d, o, fit)
+	if len(fit.Draws["C/m/s"]) != o.Draws {
+		t.Fatal("completed history produced no predictive spend")
+	}
+	for j, cost := range fit.Draws["C/m/s"] {
+		a, b := fit.completion[0][j], 10*fit.completion[2][j]
+		if math.Abs(cost-a) > 1e-10 && math.Abs(cost-b) > 1e-10 {
+			t.Fatalf("draw %d mixed completion indices or posterior draws: %.6f, want %.6f or %.6f", j, cost, a, b)
 		}
 	}
 }

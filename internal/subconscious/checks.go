@@ -286,24 +286,26 @@ func (d *checkData) arms(rows []int, keep func(int) bool) [2][]int {
 	return a
 }
 
-func (d *checkData) selectedRows(sc checkScope) []int {
+func (d *checkData) evidenceRows(sc checkScope, recent int) []int {
 	if len(d.outcomes) == 0 {
 		return nil
 	}
-	period := d.s.Model.TargetPeriod
-	if period == 0 {
-		period = d.outcomes[0].Period
+	target := d.s.Model.TargetPeriod
+	if target == 0 {
+		target = d.outcomes[0].Period
 		for _, row := range d.outcomes {
-			period = max(period, row.Period)
+			target = max(target, row.Period)
 		}
 	}
-	var rows []int
-	for _, i := range sc.rows {
-		if d.outcomes[i].Period == period {
-			rows = append(rows, i)
-		}
+	periods, predict := spendSupport(d.outcomes, sc.rows, target)
+	if predict && recent > 0 && len(periods) > recent {
+		periods = periods[len(periods)-recent:]
 	}
-	return rows
+	var selected []int
+	for _, rows := range periods {
+		selected = append(selected, rows...)
+	}
+	return selected
 }
 
 func (d *checkData) unsupportedCost(sc checkScope) bool {
@@ -866,8 +868,8 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 	if d.unsupportedCost(sc) {
 		return result("sensitivity", sc.name, sc.quantities, nil, []part{{verdictNotShown, zeroCostReason}})
 	}
-	selected := d.selectedRows(sc)
-	a := d.arms(selected, nil)
+	selected := d.evidenceRows(sc, 0)
+	a := d.arms(d.evidenceRows(sc, 2), nil)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {
 		return result("sensitivity", sc.name, sc.quantities, ev, []part{d.tooFew(a)})
@@ -880,17 +882,42 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 		return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "no reporting utility fit"}})
 	}
 	baseline := d.s.Fit.Draws[key]
-	unit := d.meanCost(selected)
-	if math.IsNaN(unit) {
-		return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "no complete cost to set the shift scale"}})
+	periods := map[int][]int{}
+	for _, i := range selected {
+		periods[d.outcomes[i].Period] = append(periods[d.outcomes[i].Period], i)
 	}
+	keys := make([]int, 0, len(periods))
+	for period := range periods {
+		keys = append(keys, period)
+	}
+	slices.Sort(keys)
+	unit := 0.0
 	data := *d
 	data.s.Draws = len(baseline)
 	var shifted [2][]float64
 	for arm := range 2 {
-		shifted[arm], _ = data.ratioDraws(a[arm], func(i int) float64 { return boolF64(d.outcomes[i].Status != statusComplete) },
-			func(int) float64 { return 1 }, false, d.seed("sensitivity"+strconv.Itoa(arm), sc.name))
+		shifted[arm] = make([]float64, len(baseline))
 	}
+	for _, period := range keys {
+		rows := periods[period]
+		mean := d.meanCost(rows)
+		if math.IsNaN(mean) {
+			return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "a source period has no complete cost to set the shift scale"}})
+		}
+		unit = max(unit, mean)
+		arms := d.arms(rows, nil)
+		for arm := range 2 {
+			if len(arms[arm]) == 0 {
+				continue
+			}
+			draws, _ := data.ratioDraws(arms[arm], func(i int) float64 { return boolF64(d.outcomes[i].Status != statusComplete) },
+				func(int) float64 { return 1 }, false, d.seed(fmt.Sprintf("sensitivity/%d/%d", period, arm), sc.name))
+			for j, draw := range draws {
+				shifted[arm][j] = max(shifted[arm][j], draw)
+			}
+		}
+	}
+	a = d.arms(selected, nil)
 	model := d.s.Model
 	model.Seed = d.s.Fit.Seed
 	if model.Chains*model.Draws != len(baseline) {
@@ -964,7 +991,7 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 // ---- acceptance guard ----
 
 func (d *checkData) acceptance(sc checkScope) checkResult {
-	a := d.arms(d.selectedRows(sc), func(i int) bool { return d.outcomes[i].Tasks > 0 })
+	a := d.arms(d.evidenceRows(sc, 2), func(i int) bool { return d.outcomes[i].Tasks > 0 })
 	ev := map[string]float64{"withheld cohorts": float64(len(a[0])), "delivered cohorts": float64(len(a[1]))}
 	if !enough(a, d.s.MinPerArm) {
 		return result("acceptance", sc.name, sc.keep, ev, []part{d.tooFew(a)})
@@ -1000,7 +1027,7 @@ func (d *checkData) acceptance(sc checkScope) checkResult {
 // cohort tasks whose acceptance is missing.
 func (d *checkData) missingTaskShare(sc checkScope) [2]float64 {
 	var missing, all [2]float64
-	for _, i := range d.selectedRows(sc) {
+	for _, i := range d.evidenceRows(sc, 2) {
 		arm := boolInt01(d.outcomes[i].treated())
 		missing[arm] += float64(d.extra[i].MissingTasks)
 		all[arm] += float64(d.extra[i].MissingTasks + d.outcomes[i].Tasks)
@@ -1203,46 +1230,40 @@ func modelReplay(o modelOptions, source map[string]clusterOutcome, treated func(
 
 func replayTruth(source map[string]clusterOutcome, treated func(int) float64, child string) func([]obsRow, int, func(float64) float64) (float64, float64, bool) {
 	return func(rows []obsRow, observedPeriod int, effect func(float64) float64) (float64, float64, bool) {
-		contrast, spend, active, delivered, n, observations := 0.0, 0.0, 0.0, 0, 0, 0
+		contrast, spend, n := 0.0, 0.0, 0
 		for _, row := range comparisonRows(rows, child) {
-			if row.Block == observedPeriod+1 {
-				contrast += row.Value - effect(row.Value)
-				n++
+			if row.Block != observedPeriod+1 {
+				continue
 			}
-			if row.Block == observedPeriod+1 && !row.Missing {
-				observations++
-				o, known := source[row.Source]
-				if !known {
+			o, known := source[row.Source]
+			if !known {
+				return 0, 0, false
+			}
+			contrast += row.Value - effect(row.Value)
+			if child == "" {
+				cost := sumCosts(o.Spend)
+				if !cost.known {
 					return 0, 0, false
 				}
-				if child == "" {
-					if row.Treated {
-						if !o.Spend.known {
-							return 0, 0, false
-						}
-						spend += o.Spend.usd
-					}
-				} else {
-					if !o.watching().known || row.Treated && !o.Operating.known {
-						return 0, 0, false
-					}
-					spend += o.watching().usd
-					if row.Treated {
-						active += o.Operating.usd - o.watching().usd
-						delivered++
-					}
+				spend += cost.usd
+			} else {
+				if !o.watching().known || !o.Operating.known {
+					return 0, 0, false
 				}
+				active := sumCosts(apiCost{known: true, usd: o.Operating.usd - o.watching().usd})
+				if !active.known {
+					return 0, 0, false
+				}
+				spend += o.watching().usd + active.usd
 			}
+			n++
 		}
-		if n == 0 || observations == 0 || (child != "" && delivered == 0) {
+		if n == 0 {
 			return 0, 0, false
 		}
-		contrast /= float64(n)
-		spend /= float64(observations)
+		contrast, spend = contrast/float64(n), spend/float64(n)
 		if child == "" {
-			contrast *= treated(observedPeriod + 1)
-		} else {
-			spend += active / float64(delivered)
+			contrast, spend = contrast*treated(observedPeriod+1), spend*treated(observedPeriod+1)
 		}
 		return contrast, contrast - spend, true
 	}
@@ -1307,7 +1328,7 @@ func (d *checkData) calibration(sc checkScope) checkResult {
 	r := checkResult{Name: "calibration", Scope: sc.name, Status: checkNotShown, Blocks: []string{allDecisions},
 		Evidence: map[string]float64{}, Seed: seed, InputsHash: d.hash,
 		Settings: d.rerunSettings(map[string]any{"replicates": d.s.Replicates, "keep": d.s.Keep, "retire": d.s.Retire,
-			"min units": d.s.MinPerArm, "interval": d.s.Interval, "target": d.s.WrongCallTarget, "assignment": "recorded system holdout and per-rule withholding probabilities"})}
+			"min units": d.s.MinPerArm, "minimum source periods": 2, "interval": d.s.Interval, "target": d.s.WrongCallTarget, "assignment": "recorded system holdout and per-rule withholding probabilities"})}
 	pool, source, excluded := d.replayPool(sc)
 	r.Evidence["complete replay outcomes"], r.Evidence["excluded incomplete clusters"] = float64(len(pool)), float64(excluded)
 	r.Evidence["complete replay clusters"] = float64(len(units(pool)))
@@ -1344,7 +1365,7 @@ func (d *checkData) calibration(sc checkScope) checkResult {
 	r.Settings["prediction period"] = "next period after each settled prefix"
 	treated := func(period int) float64 { return 1 - shares[period] }
 	s := ocSettings{Replicates: d.s.Replicates, Seed: seed, Keep: d.s.Keep, Retire: d.s.Retire, MinUnits: d.s.MinPerArm,
-		Interval: d.s.Interval, Treated: treated, Child: child, Assign: replayAssignment(probability), Truth: replayTruth(source, treated, child)}
+		Interval: d.s.Interval, MinBlocks: 2, Treated: treated, Child: child, Assign: replayAssignment(probability), Truth: replayTruth(source, treated, child)}
 	var parts []part
 	for _, inj := range []injection{{"no effect", 1, 0}, {"shift", 0.8, 0}, {"tail", 0.5, 0.9}} {
 		oc, err := operatingCharacteristics(pool, modelReplay(d.s.Model, source, treated, child), inj, s)
@@ -1354,7 +1375,7 @@ func (d *checkData) calibration(sc checkScope) checkResult {
 		}
 		r.Evidence[inj.Name+" wrong keep"], r.Evidence[inj.Name+" wrong retire"] = oc.WrongKeep, oc.WrongRetire
 		r.Evidence[inj.Name+" coverage"], r.Evidence[inj.Name+" fits"], r.Evidence[inj.Name+" failed fits"] = oc.Coverage, float64(oc.Fits), float64(oc.FailedFits)
-		r.Evidence[inj.Name+" skipped looks without next-period truth"] = float64(oc.SkippedLooks)
+		r.Evidence[inj.Name+" skipped looks without predictive support"] = float64(oc.SkippedLooks)
 		r.Evidence[inj.Name+" evaluated intervals"], r.Evidence[inj.Name+" attempted replicates"] = float64(oc.Intervals), float64(oc.Replicates)
 		v := ocVerdict(oc, d.s.WrongCallTarget, d.s.Interval, d.s.MinReplicates)
 		parts = append(parts, part{v, fmt.Sprintf("%s: wrong keep %.3f, wrong retire %.3f, coverage %.3f over %d complete-outcome replicates",

@@ -103,16 +103,18 @@ type modelPriors struct {
 	WorkspacePeriod float64 // hn(s) on the sd of workspace-period terms. Default 0.5
 	Beta            float64 // N(0, s) on each feature coefficient, both models. Default 1
 
-	AcceptIntercept  float64 // N(0, s) on the logit intercepts. Default 2
-	AcceptPeriod     float64 // N(0, s) on each period effect. Default 0.5
-	AcceptMind       float64 // N(0, s) on each sub-mind baseline. Default 0.5
-	AcceptRule       float64 // N(sub-mind baseline, s) on each rule baseline. Default 0.5
-	AcceptCluster    float64 // hn(s). Default 0.5
-	AcceptEffect     float64 // N(centre, s) on phi0 and psi. Default 0.5
-	AcceptEffectMind float64 // hn(s). Default 0.2
-	AcceptEffectRule float64 // hn(s). Default 0.2
-	AcceptMargin     float64 // the acceptance margin in probability. Default 0.05
-	AcceptReference  float64 // acceptance rate converting the margin to a logit harm. Default 0.8
+	AcceptIntercept    float64 // N(0, s) on the logit intercepts. Default 2
+	AcceptPeriod       float64 // N(0, s) on each period effect. Default 0.5
+	AcceptMind         float64 // N(0, s) on each sub-mind baseline. Default 0.5
+	AcceptRule         float64 // N(sub-mind baseline, s) on each rule baseline. Default 0.5
+	AcceptCluster      float64 // hn(s). Default 0.5
+	AcceptEffect       float64 // N(centre, s) on phi0 and psi. Default 0.5
+	AcceptEffectMind   float64 // hn(s). Default 0.2
+	AcceptEffectPeriod float64
+	AcceptSystemPeriod float64
+	AcceptEffectRule   float64 // hn(s). Default 0.2
+	AcceptMargin       float64 // the acceptance margin in probability. Default 0.05
+	AcceptReference    float64 // acceptance rate converting the margin to a logit harm. Default 0.8
 }
 
 func defaultModelPriors() modelPriors {
@@ -122,7 +124,7 @@ func defaultModelPriors() modelPriors {
 		ScaleEffect: 0.2, SystemEffect: 0.3, SystemPeriod: 0.1,
 		Cluster: 0.5, WorkspacePeriod: 0.5, Beta: 1,
 		AcceptIntercept: 2, AcceptPeriod: 0.5, AcceptMind: 0.5, AcceptRule: 0.5, AcceptCluster: 0.5,
-		AcceptEffect: 0.5, AcceptEffectMind: 0.2, AcceptEffectRule: 0.2,
+		AcceptEffect: 0.5, AcceptEffectMind: 0.2, AcceptEffectRule: 0.2, AcceptEffectPeriod: 0.2, AcceptSystemPeriod: 0.2,
 		AcceptMargin: 0.05, AcceptReference: 0.8,
 	}
 }
@@ -142,7 +144,7 @@ func (p modelPriors) cost() multilevelPriors {
 func (p modelPriors) accept() logisticPriors {
 	return logisticPriors{Intercept: p.AcceptIntercept, Block: p.AcceptPeriod, Parent: p.AcceptMind,
 		Child: p.AcceptRule, Unit: p.AcceptCluster, Effect: p.AcceptEffect,
-		EffectParent: p.AcceptEffectMind, EffectChild: p.AcceptEffectRule, Beta: p.Beta}
+		EffectParent: p.AcceptEffectMind, EffectChild: p.AcceptEffectRule, EffectBlock: p.AcceptEffectPeriod, OverallBlock: p.AcceptSystemPeriod, Beta: p.Beta}
 }
 
 type modelOptions struct {
@@ -390,13 +392,38 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 					continue
 				}
 				if len(fit.Draws[key(child)]) == 0 {
-					fit.Unknown[key(child)] = "no acceptance observations in the selected period"
+					fit.Unknown[key(child)] = "no acceptance observations"
 				}
 			}
 		}
 	}
 	addSpend(rows, d, o, fit)
 	return fit, nil
+}
+
+func spendSupport(rows []clusterOutcome, indices []int, target int) ([][]int, bool) {
+	var current []int
+	past := map[int][]int{}
+	for _, i := range indices {
+		if rows[i].Period == target {
+			current = append(current, i)
+		} else if rows[i].Period < target {
+			past[rows[i].Period] = append(past[rows[i].Period], i)
+		}
+	}
+	if len(current) > 0 {
+		return [][]int{current}, false
+	}
+	periods := make([]int, 0, len(past))
+	for period := range past {
+		periods = append(periods, period)
+	}
+	slices.Sort(periods)
+	var groups [][]int
+	for _, period := range periods {
+		groups = append(groups, past[period])
+	}
+	return groups, true
 }
 
 // addSpend adds C_r, U_r, S and N. Operating cost and system spend are recorded
@@ -406,24 +433,14 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 // every quantity built on it, unknown.
 func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 	boot := bayesianBootstrap{rng: rand.New(rand.NewPCG(o.Seed, 0xc057))}
-	n := o.Chains * o.Draws
-	selected := func(indices []int) []int {
-		var idx []int
-		for _, i := range indices {
-			if d.rows[i].block == d.current() {
-				idx = append(idx, i)
-			}
-		}
-		return idx
-	}
+	n, target := o.Chains*o.Draws, d.blocks[d.current()]
 	mean := func(idx []int, cost func(clusterOutcome) apiCost) ([]float64, bool) {
 		if len(idx) == 0 {
 			return nil, false
 		}
-		values := make([]float64, len(idx))
-		factors := make([][]float64, len(idx)) // nil: recorded spend is complete
+		values, factors := make([]float64, len(idx)), make([][]float64, len(idx))
 		for i, r := range idx {
-			c := cost(rows[r])
+			c := sumCosts(cost(rows[r]))
 			if !c.known {
 				return nil, false
 			}
@@ -442,21 +459,7 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 			return values[i] * factors[i][j]
 		}), true
 	}
-	for c, name := range d.children {
-		delete(fit.Draws, "C/"+name)
-		delete(fit.Draws, "U/"+name)
-		delete(fit.Unknown, "C/"+name)
-		delete(fit.Unknown, "U/"+name)
-		if reason := fit.Unknown["G/"+name]; reason != "" {
-			fit.Unknown["C/"+name], fit.Unknown["U/"+name] = reason, reason
-			continue
-		}
-		idx := selected(d.byChild[c])
-		if len(idx) == 0 {
-			fit.Unknown["C/"+name] = "no operating spend observations in the selected period"
-			fit.Unknown["U/"+name] = fit.Unknown["C/"+name]
-			continue
-		}
+	operating := func(idx []int, where string) ([]float64, string) {
 		factors := make([][]float64, len(idx))
 		ok, delivered := true, false
 		for i, r := range idx {
@@ -473,14 +476,10 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 			}
 		}
 		if !delivered {
-			fit.Unknown["C/"+name] = "no delivered operating spend observations in the selected period"
-			fit.Unknown["U/"+name] = fit.Unknown["C/"+name]
-			continue
+			return nil, "no delivered operating spend observations in the " + where
 		}
 		if !ok {
-			fit.Unknown["C/"+name] = "an operating cost is unknown"
-			fit.Unknown["U/"+name] = "an operating cost is unknown"
-			continue
+			return nil, "an operating cost is unknown"
 		}
 		cost := make([]float64, n)
 		for j := range cost {
@@ -500,6 +499,41 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 			}
 			cost[j] = watching/total + active/deliveredWeight
 		}
+		return cost, ""
+	}
+	for c, name := range d.children {
+		delete(fit.Draws, "C/"+name)
+		delete(fit.Draws, "U/"+name)
+		delete(fit.Unknown, "C/"+name)
+		delete(fit.Unknown, "U/"+name)
+		reason := fit.Unknown["G/"+name]
+		periods, predict := spendSupport(rows, d.byChild[c], target)
+		if reason == "" && predict && len(periods) < 2 {
+			reason = "predictive operating spend needs two historical periods"
+		}
+		var completed [][]float64
+		where := "selected period"
+		if predict {
+			where = "historical source period"
+		}
+		if reason == "" {
+			for _, idx := range periods {
+				values, why := operating(idx, where)
+				if why != "" {
+					reason = why
+					break
+				}
+				completed = append(completed, values)
+			}
+		}
+		if reason != "" {
+			fit.Unknown["C/"+name], fit.Unknown["U/"+name] = reason, reason
+			continue
+		}
+		cost := completed[0]
+		if predict {
+			cost = boot.predictive(completed)
+		}
 		fit.Draws["C/"+name] = cost
 		if g, ok := fit.Draws["G/"+name]; ok {
 			u := make([]float64, n)
@@ -518,36 +552,59 @@ func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
 	if len(d.overall) == 0 {
 		return
 	}
-	idx := selected(d.overall)
-	if len(idx) == 0 {
-		fit.Unknown["S"] = "no system spend observations in the selected period"
+	periods, predict := spendSupport(rows, d.overall, target)
+	reason := ""
+	if predict && len(periods) < 2 {
+		reason = "predictive system spend needs two historical periods"
+	}
+	var completed [][]float64
+	if reason == "" {
+		for _, idx := range periods {
+			if predict {
+				var active []int
+				for _, i := range idx {
+					if !rows[i].Holdout {
+						active = append(active, i)
+					}
+				}
+				idx = active
+			}
+			values, known := mean(idx, func(row clusterOutcome) apiCost {
+				if row.Holdout {
+					return apiCost{known: true}
+				}
+				return row.Spend
+			})
+			if !known {
+				reason = "a system spend or source-period nonholdout mean is unknown"
+				break
+			}
+			completed = append(completed, values)
+		}
+	}
+	if reason != "" {
+		fit.Unknown["S"] = reason
+		if d.unsupported[""] != "" {
+			fit.Unknown["S"] = d.unsupported[""]
+		}
 		if fit.Unknown["N"] == "" {
 			fit.Unknown["N"] = fit.Unknown["S"]
 		}
 		return
 	}
-	s, ok := mean(idx, func(row clusterOutcome) apiCost {
-		if row.Holdout {
-			return apiCost{known: true} // holdouts count with zero spend
+	s := completed[0]
+	if predict {
+		s = boot.predictive(completed)
+		for j := range s {
+			s[j] *= 1 - o.Holdout
 		}
-		return row.Spend
-	})
-	if !ok {
-		fit.Unknown["S"] = "a system spend is unknown"
-		if d.unsupported[""] != "" {
-			fit.Unknown["S"] = d.unsupported[""]
-		}
-		if fit.Unknown["N"] == "" {
-			fit.Unknown["N"] = "a system spend is unknown"
-		}
-		return
 	}
 	fit.Draws["S"] = s
 	if g, ok := fit.Draws["N/gross"]; ok {
-		nDraws := make([]float64, n)
-		for j := range nDraws {
-			nDraws[j] = g[j] - s[j]
+		net := make([]float64, n)
+		for j := range net {
+			net[j] = g[j] - s[j]
 		}
-		fit.Draws["N"] = nDraws
+		fit.Draws["N"] = net
 	}
 }

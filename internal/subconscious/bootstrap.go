@@ -26,3 +26,11 @@ func (b bayesianBootstrap) means(n, m int, value func(j, i int) float64) []float
 	}
 	return out
 }
+
+func (b bayesianBootstrap) predictive(groups [][]float64) []float64 {
+	out := make([]float64, len(groups[0]))
+	for j := range out {
+		out[j] = groups[b.rng.IntN(len(groups))][j]
+	}
+	return out
+}

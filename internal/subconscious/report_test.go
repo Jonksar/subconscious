@@ -224,8 +224,10 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 		name   string
 		number reportNumber
 	}{{"N", rep.System.N}, {"S", rep.System.Spend}, {"C/" + rule.Rule, rule.C}, {"U/" + rule.Rule, rule.U}} {
-		if quantity.number.Mean != nil || quantity.number.Status != statusUnknown || fit.Unknown[quantity.name] == "" || quantity.number.Reason != fit.Unknown[quantity.name] {
-			t.Errorf("missing selected-period %s = %+v, estimator reason %q", quantity.name, quantity.number, fit.Unknown[quantity.name])
+		mean, lo, hi, known := fit.summary(quantity.name)
+		if !known || quantity.number.Mean == nil || quantity.number.Lo == nil || quantity.number.Hi == nil ||
+			*quantity.number.Mean != mean || *quantity.number.Lo != lo || *quantity.number.Hi != hi {
+			t.Errorf("predictive %s = %+v, estimator %.6f [%.6f, %.6f], known %v", quantity.name, quantity.number, mean, lo, hi, known)
 		}
 	}
 	g, _, _, _ := fit.summary("G/" + rule.Rule)
@@ -260,17 +262,12 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 		t.Errorf("failing placebo: %s %v", blocked.Status, blocked.BlockedBy)
 	}
 	ok := reportRulesOf(outs, rows, x, fit, passing, "", opts.Model.Seed)[0]
-	if ok.G.Status != statusTrusted || ok.U.Status != statusUnknown || ok.U.Mean != nil || ok.U.Reason != fit.Unknown["U/"+rule.Rule] {
-		t.Errorf("passing checks with missing selected-period spend: G %+v, U %+v", ok.G, ok.U)
+	if ok.G.Status != statusTrusted || ok.C.Status != statusTrusted || ok.U.Status != statusTrusted || ok.U.Mean == nil {
+		t.Errorf("predictive rule remained unknown despite passing checks: %+v", ok)
 	}
-	missingSystem := reportSystemOf(outs, fit, passing, "", mo.Holdout)
-	for _, quantity := range []struct {
-		name   string
-		number reportNumber
-	}{{"C/" + rule.Rule, ok.C}, {"N", missingSystem.N}, {"S", missingSystem.Spend}} {
-		if quantity.number.Mean != nil || quantity.number.Status != statusUnknown || quantity.number.Reason != fit.Unknown[quantity.name] {
-			t.Errorf("passing checks manufactured %s: %+v", quantity.name, quantity.number)
-		}
+	predictedSystem := reportSystemOf(outs, fit, passing, "", mo.Holdout)
+	if predictedSystem.N.Status != statusTrusted || predictedSystem.Spend.Status != statusTrusted || predictedSystem.N.Mean == nil || predictedSystem.Spend.Mean == nil {
+		t.Errorf("predictive system remained unknown despite passing checks: %+v", predictedSystem)
 	}
 	mo.TargetPeriod = 1
 	observedFit, err := fitModel(outs, mo)
@@ -284,6 +281,53 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	system := reportSystemOf(outs, observedFit, passing, "", mo.Holdout)
 	if system.N.Status != statusTrusted || system.Spend.Status != statusTrusted || system.N.Mean == nil || system.Spend.Mean == nil {
 		t.Errorf("observed-period system remained unknown despite passing checks: %+v", system)
+	}
+}
+
+func TestEstimateUnavailablePredictiveSpendStaysUnknownWhenChecksPass(t *testing.T) {
+	for _, unknownSource := range []bool{false, true} {
+		name := "insufficient history"
+		if unknownSource {
+			name = "unknown source"
+		}
+		t.Run(name, func(t *testing.T) {
+			outcomes := []clusterOutcome{
+				{Cluster: "a", Period: 0, Status: statusComplete, USD: 10, Spend: apiCost{known: true, usd: 2}},
+				{Cluster: "a", Period: 0, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusComplete, USD: 10, Operating: apiCost{known: true, usd: 1}},
+				{Cluster: "b", Period: 1, Status: statusComplete, USD: 10, Spend: apiCost{known: true, usd: 4}},
+				{Cluster: "b", Period: 1, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusComplete, USD: 10, Operating: apiCost{known: true, usd: 3}},
+			}
+			if unknownSource {
+				outcomes[0].Spend, outcomes[1].Operating = apiCost{}, apiCost{}
+			} else {
+				outcomes = outcomes[:2]
+			}
+			d, err := newModelDesign(outcomes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.predict(2)
+			o := defaultModelOptions()
+			o.TargetPeriod, o.Chains, o.Draws = 2, 1, 4
+			fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": {8, 8, 8, 8}, "N/gross": {10, 10, 10, 10}}}, Unknown: map[string]string{}}
+			addSpend(outcomes, d, o, fit)
+			passing := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
+			x := newSettleIndex(settleInput{})
+			rule := reportRulesOf(outcomes, nil, x, fit, passing, "", o.Seed)[0]
+			system := reportSystemOf(outcomes, fit, passing, "", o.Holdout)
+			for _, quantity := range []struct {
+				name   string
+				number reportNumber
+			}{{"C/m/s", rule.C}, {"U/m/s", rule.U}, {"S", system.Spend}, {"N", system.N}} {
+				if quantity.number.Mean != nil || quantity.number.Lo != nil || quantity.number.Hi != nil || quantity.number.Status != statusUnknown ||
+					fit.Unknown[quantity.name] == "" || quantity.number.Reason != fit.Unknown[quantity.name] {
+					t.Errorf("passing checks manufactured %s: %+v, estimator reason %q", quantity.name, quantity.number, fit.Unknown[quantity.name])
+				}
+			}
+			if rule.G.Status != statusTrusted || rule.G.Mean == nil || *rule.G.Mean != 8 {
+				t.Errorf("unavailable spend erased supported gross saving: %+v", rule.G)
+			}
+		})
 	}
 }
 

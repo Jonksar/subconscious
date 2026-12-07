@@ -106,7 +106,7 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 			arm, effect, lam = 1, ct.OverallEffect[period], ct.LambdaOverall
 		}
 		observed, full := p.drawCost(rng, &sys, arm, loc, scale, effect, lam, cut)
-		p.drawAcceptance(rng, &sys, arm, at.InterceptOverall+at.Block[period]+v+xa, at.OverallEffect)
+		p.drawAcceptance(rng, &sys, arm, at.InterceptOverall+at.Block[period]+v+xa, at.OverallEffect[period])
 		sys.Operating = apiCost{known: true}
 		sys.Spend = apiCost{known: true}
 		switch {
@@ -137,7 +137,7 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 			observed, full := p.drawCost(rng, &o, arm, ct.Alpha+ct.Base[r]+common, ct.Sigma, effect, lam, cut)
 			effA := 0.0
 			if arm == 1 {
-				effA = at.Effect[r]
+				effA = at.Effect[r*P+period]
 			}
 			p.drawAcceptance(rng, &o, arm, at.Intercept+at.Block[period]+at.Base[r]+v+xa, effA)
 			o.Operating = apiCost{known: true}
@@ -342,11 +342,19 @@ func drawPriorTruth(pr modelPriors, rules []simRule, periods, features int, acce
 	for m := range M {
 		phiMind[m] = n(phi0, sdPM)
 	}
-	at.Effect = make([]float64, R)
+	sdPB := hn(pr.AcceptEffectPeriod)
+	at.Effect = make([]float64, R*P)
 	for r := range R {
-		at.Effect[r] = n(phiMind[ruleMind[r]], sdPR)
+		longRun := n(phiMind[ruleMind[r]], sdPR)
+		for p := range P {
+			at.Effect[r*P+p] = n(longRun, sdPB)
+		}
 	}
-	at.OverallEffect = n(acceptCentre, pr.AcceptEffect)
+	psi, sdOB := n(acceptCentre, pr.AcceptEffect), hn(pr.AcceptSystemPeriod)
+	at.OverallEffect = make([]float64, P)
+	for p := range P {
+		at.OverallEffect[p] = n(psi, sdOB)
+	}
 	at.Beta = make([]float64, features)
 	for k := range at.Beta {
 		at.Beta[k] = n(0, pr.Beta)

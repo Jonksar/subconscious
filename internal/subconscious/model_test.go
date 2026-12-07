@@ -50,7 +50,7 @@ func fixedSim(clusters, periods int, rules []simRule, effect float64) simParams 
 		ct.Base[r] = 0.1 * float64(r%3-1)
 	}
 	at := logisticTruth{Children: names, Blocks: ct.Blocks, Intercept: 1.4, InterceptOverall: 1.4,
-		Block: make([]float64, P), Base: make([]float64, R), Effect: make([]float64, R),
+		Block: make([]float64, P), Base: make([]float64, R), Effect: make([]float64, R*P), OverallEffect: make([]float64, P),
 		UnitSD: 0.3, Beta: []float64{0.2, 0}}
 	return simParams{Clusters: clusters, Periods: P, Workspaces: 6, Rules: rules, Holdout: 0.1,
 		Withhold: 0.3, Features: 2, Cost: ct, Accept: at, TailCut: 0.9, TailFactor: 1, TasksMean: 2}
@@ -518,20 +518,10 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 		}
 		out := repResult{ranks: map[string]int{}}
 		gains := p.trueGains(d)
-		var acceptanceRows []obsRow
-		for _, row := range d.observations {
-			if row.Block == d.blocks[d.current()] && row.Trials > 0 {
-				acceptanceRows = append(acceptanceRows, row)
-			}
-		}
-		acceptance, err := newDesign(acceptanceRows)
-		if err != nil {
-			return repResult{err: err}
-		}
 		truths := map[string]float64{
 			"G": gains[name],
 			"N": (1 - p.Holdout) * gains[""],
-			"A": referenceAcceptance(acceptance, at)[name],
+			"A": referenceAcceptance(d, at)[name],
 		}
 		draws := map[string][]float64{"G": fit.Draws["G/"+name], "N": fit.Draws["N"], "A": fit.Draws["A/"+name+"/neutral"]}
 		for q, truth := range truths {
@@ -827,10 +817,10 @@ func referenceAcceptance(d *design, truth logisticTruth) map[string]float64 {
 	out := map[string]float64{}
 	for child, name := range d.children {
 		i := slices.Index(truth.Children, name)
-		out[name] = mean(d.byChild[child], truth.Intercept+truth.Block[current]+truth.Base[i], truth.Effect[i])
+		out[name] = mean(d.byChild[child], truth.Intercept+truth.Block[current]+truth.Base[i], truth.Effect[i*len(truth.Blocks)+current])
 	}
 	if len(d.overall) > 0 {
-		out[""] = mean(d.overall, truth.InterceptOverall+truth.Block[current], truth.OverallEffect)
+		out[""] = mean(d.overall, truth.InterceptOverall+truth.Block[current], truth.OverallEffect[current])
 	}
 	return out
 }
@@ -852,7 +842,7 @@ func TestModelContrastsMatchWorkedReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	accept := logisticTruth{Children: []string{"m/s"}, Blocks: []int{0}, Block: []float64{0}, Base: []float64{0},
-		Intercept: 3, InterceptOverall: 3, Effect: []float64{-0.75}, OverallEffect: -0.75, UnitSD: 0.5}
+		Intercept: 3, InterceptOverall: 3, Effect: []float64{-0.75}, OverallEffect: []float64{-0.75}, UnitSD: 0.5}
 	for name, got := range probabilityContrasts(d, accept) {
 		if math.Abs(got-(-0.051355)) > 1e-6 {
 			t.Errorf("acceptance %q = %.9f, want -0.051355", name, got)

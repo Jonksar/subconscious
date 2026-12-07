@@ -8,8 +8,9 @@ package subconscious
 //
 // successes ~ Binomial(trials, logistic(eta)) with eta = intercept + block
 // effect + child baseline (nested in parent) + unit term + x·beta + (treated ?
-// phi[child] : 0); rows of the overall comparison use their own intercept and
-// effect psi. Child effects are nested in parents around phi0. phi0 and psi
+// phi[child, block] : 0); rows of the overall comparison use their own intercept
+// and effect psi[block]. Block effects vary around long-run effects; child
+// long-run effects are nested in parents around phi0. phi0 and long-run psi
 // have normal priors centred on a caller-chosen value: zero for a neutral
 // prior, or a harm for a sceptical one (Spiegelhalter, Freedman and Parmar
 // 1994, "Bayesian approaches to randomized trials", JRSS A 157(3)). Rows with
@@ -31,6 +32,8 @@ type logisticPriors struct {
 	Effect       float64 // N(centre, s) on phi0 and psi
 	EffectParent float64 // hn(s) on the sd of parent effects around phi0
 	EffectChild  float64 // hn(s) on the sd of child effects around their parent
+	EffectBlock  float64 // hn(s) on the sd of child block effects around their long-run effect
+	OverallBlock float64 // hn(s) on the sd of overall block effects around their long-run effect
 	Beta         float64 // N(0, s) on each covariate coefficient
 }
 
@@ -40,21 +43,22 @@ type logisticTruth struct {
 	Intercept, InterceptOverall float64
 	Block                       []float64
 	Base                        []float64 // per child
-	Effect                      []float64 // per child, logit
-	OverallEffect               float64
+	Effect                      []float64 // per child and block, logit
+	OverallEffect               []float64
 	UnitSD                      float64
 	Beta                        []float64
 }
 
 type logisticTarget struct {
-	d                                                  *design
-	pr                                                 logisticPriors
-	centre                                             float64
-	lay                                                paramLayout
-	oA, oAOv, oZB, oZPa, oZCh, oLsdU, oZU              int
-	oPhi0, oLsdPPa, oZPPa, oLsdPCh, oZPCh, oPsi, oBeta int
-	blk, parentBase, base, phiParent, phi, v           []float64
-	gBlk, gParentBase, gBase, gPhiParent, gPhi, gV     []float64
+	d                                                               *design
+	pr                                                              logisticPriors
+	centre                                                          float64
+	lay                                                             paramLayout
+	oA, oAOv, oZB, oZPa, oZCh, oLsdU, oZU                           int
+	oPhi0, oLsdPPa, oZPPa, oLsdPCh, oZPCh, oPsi, oBeta              int
+	oLsdPB, oZPB, oLsdOB, oZOB                                      int
+	blk, parentBase, base, phiParent, phiChild, phi, psi, v         []float64
+	gBlk, gParentBase, gBase, gPhiParent, gPhiChild, gPhi, gPsi, gV []float64
 }
 
 func newLogisticTarget(d *design, pr logisticPriors, centre float64) *logisticTarget {
@@ -67,14 +71,18 @@ func newLogisticTarget(d *design, pr logisticPriors, centre float64) *logisticTa
 	t.oPhi0 = l.add("phi0", 1)
 	t.oLsdPPa, t.oZPPa = l.add("logSdEffectParent", 1), l.add("zEffectParent", Pa)
 	t.oLsdPCh, t.oZPCh = l.add("logSdEffectChild", 1), l.add("zEffectChild", C)
+	t.oLsdPB, t.oZPB = l.add("logSdEffectBlock", 1), l.add("zEffectBlock", C*B)
 	t.oPsi = l.add("psi", 1)
+	t.oLsdOB, t.oZOB = l.add("logSdOverallBlock", 1), l.add("zOverallBlock", B)
 	t.oBeta = l.add("beta", d.k)
 	vecs := func(n int) ([]float64, []float64) { return make([]float64, n), make([]float64, n) }
 	t.blk, t.gBlk = vecs(B)
 	t.parentBase, t.gParentBase = vecs(Pa)
 	t.base, t.gBase = vecs(C)
 	t.phiParent, t.gPhiParent = vecs(Pa)
-	t.phi, t.gPhi = vecs(C)
+	t.phiChild, t.gPhiChild = vecs(C)
+	t.phi, t.gPhi = vecs(C * B)
+	t.psi, t.gPsi = vecs(B)
 	t.v, t.gV = vecs(U)
 	return t
 }
@@ -101,16 +109,23 @@ func (t *logisticTarget) forward(q []float64) {
 	for p := range t.phiParent {
 		t.phiParent[p] = q[t.oPhi0] + sdPPa*q[t.oZPPa+p]
 	}
-	for c := range t.phi {
-		t.phi[c] = t.phiParent[d.childParent[c]] + sdPCh*q[t.oZPCh+c]
+	B, sdPB, sdOB := len(d.blocks), sd(t.oLsdPB), sd(t.oLsdOB)
+	for c := range t.phiChild {
+		t.phiChild[c] = t.phiParent[d.childParent[c]] + sdPCh*q[t.oZPCh+c]
+		for b := range B {
+			t.phi[c*B+b] = t.phiChild[c] + sdPB*q[t.oZPB+c*B+b]
+		}
+	}
+	for b := range t.psi {
+		t.psi[b] = q[t.oPsi] + sdOB*q[t.oZOB+b]
 	}
 }
 
 func (t *logisticTarget) logp(q, grad []float64) float64 {
-	d := t.d
+	d, B := t.d, len(t.d.blocks)
 	t.forward(q)
 	clear(grad)
-	for _, g := range [][]float64{t.gBlk, t.gParentBase, t.gBase, t.gPhiParent, t.gPhi, t.gV} {
+	for _, g := range [][]float64{t.gBlk, t.gParentBase, t.gBase, t.gPhiParent, t.gPhiChild, t.gPhi, t.gPsi, t.gV} {
 		clear(g)
 	}
 	beta := q[t.oBeta : t.oBeta+d.k]
@@ -127,12 +142,12 @@ func (t *logisticTarget) logp(q, grad []float64) float64 {
 		if row.overall {
 			eta += q[t.oAOv]
 			if row.treated {
-				eta += q[t.oPsi]
+				eta += t.psi[row.block]
 			}
 		} else {
 			eta += q[t.oA] + t.base[row.child]
 			if row.treated {
-				eta += t.phi[row.child]
+				eta += t.phi[row.child*B+row.block]
 			}
 		}
 		k, n := float64(row.successes), float64(row.trials)
@@ -146,13 +161,13 @@ func (t *logisticTarget) logp(q, grad []float64) float64 {
 		if row.overall {
 			grad[t.oAOv] += ge
 			if row.treated {
-				grad[t.oPsi] += ge
+				t.gPsi[row.block] += ge
 			}
 		} else {
 			grad[t.oA] += ge
 			t.gBase[row.child] += ge
 			if row.treated {
-				t.gPhi[row.child] += ge
+				t.gPhi[row.child*B+row.block] += ge
 			}
 		}
 	}
@@ -172,7 +187,22 @@ func (t *logisticTarget) logp(q, grad []float64) float64 {
 		grad[t.oLsdU] += g * t.v[u]
 	}
 	sdPCh := math.Exp(q[t.oLsdPCh])
-	for c, g := range t.gPhi {
+	sdPB, sdOB := math.Exp(q[t.oLsdPB]), math.Exp(q[t.oLsdOB])
+	for c := range t.gPhiChild {
+		for b := range B {
+			idx := c*B + b
+			g := t.gPhi[idx]
+			grad[t.oZPB+idx] += sdPB * g
+			grad[t.oLsdPB] += g * sdPB * q[t.oZPB+idx]
+			t.gPhiChild[c] += g
+		}
+	}
+	for b, g := range t.gPsi {
+		grad[t.oPsi] += g
+		grad[t.oZOB+b] += sdOB * g
+		grad[t.oLsdOB] += g * sdOB * q[t.oZOB+b]
+	}
+	for c, g := range t.gPhiChild {
 		grad[t.oZPCh+c] += sdPCh * g
 		grad[t.oLsdPCh] += g * sdPCh * q[t.oZPCh+c]
 		t.gPhiParent[d.childParent[c]] += g
@@ -191,8 +221,9 @@ func (t *logisticTarget) prior(q, g []float64) float64 {
 	lp := normalPrior(q, g, t.oA, 0, pr.Intercept) + normalPrior(q, g, t.oAOv, 0, pr.Intercept)
 	lp += halfNormalLogSD(q, g, t.oLsdU, pr.Unit)
 	lp += halfNormalLogSD(q, g, t.oLsdPPa, pr.EffectParent) + halfNormalLogSD(q, g, t.oLsdPCh, pr.EffectChild)
+	lp += halfNormalLogSD(q, g, t.oLsdPB, pr.EffectBlock) + halfNormalLogSD(q, g, t.oLsdOB, pr.OverallBlock)
 	lp += normalPrior(q, g, t.oPhi0, t.centre, pr.Effect) + normalPrior(q, g, t.oPsi, t.centre, pr.Effect)
-	for _, name := range []string{"zBlock", "zParent", "zChild", "zUnit", "zEffectParent", "zEffectChild"} {
+	for _, name := range []string{"zBlock", "zParent", "zChild", "zUnit", "zEffectParent", "zEffectChild", "zEffectBlock", "zOverallBlock"} {
 		lp += zPrior(q, g, l.off[name], l.size[name])
 	}
 	for k := range t.d.k {
@@ -207,7 +238,7 @@ func (t *logisticTarget) truth(q []float64) logisticTruth {
 		Children: t.d.children, Blocks: t.d.blocks,
 		Intercept: q[t.oA], InterceptOverall: q[t.oAOv],
 		Block: slices.Clone(t.blk), Base: slices.Clone(t.base), Effect: slices.Clone(t.phi),
-		OverallEffect: q[t.oPsi], UnitSD: math.Exp(q[t.oLsdU]),
+		OverallEffect: slices.Clone(t.psi), UnitSD: math.Exp(q[t.oLsdU]),
 		Beta: slices.Clone(q[t.oBeta : t.oBeta+t.d.k]),
 	}
 }
@@ -240,10 +271,10 @@ func probabilityContrasts(d *design, t logisticTruth) map[string]float64 {
 		if tc < 0 || len(d.byChild[c]) == 0 {
 			continue
 		}
-		out[name] = avg(d.byChild[c], t.Intercept+t.Block[cur]+t.Base[tc], t.Effect[tc])
+		out[name] = avg(d.byChild[c], t.Intercept+t.Block[cur]+t.Base[tc], t.Effect[tc*len(t.Blocks)+cur])
 	}
 	if len(d.overall) > 0 {
-		out[""] = avg(d.overall, t.InterceptOverall+t.Block[cur], t.OverallEffect)
+		out[""] = avg(d.overall, t.InterceptOverall+t.Block[cur], t.OverallEffect[cur])
 	}
 	return out
 }
@@ -259,19 +290,8 @@ var acceptanceQuadrature = func() struct{ nodes, weights []float64 } {
 // the overall comparison.
 func fitLogistic(d *design, pr logisticPriors, centre float64, so samplerOptions,
 	key func(child string) string, ds *drawSet) error {
-	var rows []obsRow
-	for _, row := range d.observations {
-		if row.Block == d.blocks[d.current()] && row.Trials > 0 {
-			rows = append(rows, row)
-		}
-	}
-	if len(rows) == 0 {
+	if !slices.ContainsFunc(d.rows, func(row designRow) bool { return row.trials > 0 }) {
 		return nil
-	}
-	var err error
-	d, err = newDesign(rows)
-	if err != nil {
-		return err
 	}
 	quantities := func(t logDensity, q []float64) map[string]float64 {
 		out := map[string]float64{}

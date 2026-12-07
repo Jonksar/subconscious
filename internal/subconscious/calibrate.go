@@ -203,6 +203,7 @@ type ocSettings struct {
 	Replicates   int
 	Seed         uint64
 	Keep, Retire float64 // posterior probability thresholds
+	MinBlocks    int
 	MinUnits     int     // units per arm before any call
 	Interval     float64 // nominal central interval
 	// Treated gives the probability that a unit of a block is treated; nil
@@ -366,7 +367,12 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 					sub = append(sub, r)
 				}
 			}
-			if !enoughUnits(comparisonRows(sub, s.Child), s.MinUnits) {
+			comparison := comparisonRows(sub, s.Child)
+			if !enoughBlocks(comparison, s.MinBlocks) {
+				res.SkippedLooks++
+				continue
+			}
+			if !enoughUnits(comparison, s.MinUnits) {
 				continue
 			}
 			fitted, err := fit(sub, s.Seed^uint64(rep)<<20^uint64(bi))
@@ -405,7 +411,7 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 					finalRows = append(finalRows, row)
 				}
 			}
-			if enoughUnits(comparisonRows(finalRows, s.Child), s.MinUnits) {
+			if enoughBlocks(comparisonRows(finalRows, s.Child), s.MinBlocks) && enoughUnits(comparisonRows(finalRows, s.Child), s.MinUnits) {
 				fitted, err := fit(finalRows, s.Seed^uint64(rep)<<20^0xfffff)
 				if err != nil {
 					return res, err
@@ -458,6 +464,27 @@ func ocVerdict(r ocResult, target, nominal float64, minReplicates int) standing 
 		return verdictPassed
 	}
 	return verdictNotShown
+}
+
+func enoughBlocks(rows []obsRow, minimum int) bool {
+	if minimum == 0 {
+		return true
+	}
+	blocks := map[int]bool{}
+	for _, row := range rows {
+		if !row.Missing {
+			blocks[row.Block] = blocks[row.Block] || row.Treated
+		}
+	}
+	if len(blocks) < minimum {
+		return false
+	}
+	for _, active := range blocks {
+		if !active {
+			return false
+		}
+	}
+	return true
 }
 
 func comparisonRows(rows []obsRow, child string) []obsRow {

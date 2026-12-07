@@ -98,14 +98,14 @@ func TestModelContrastsUseSelectedPeriod(t *testing.T) {
 		Alpha: math.Log(100), AlphaOverall: math.Log(200), Base: []float64{0}, Lambda: []float64{0},
 		Effect: []float64{math.Log(2), math.Log(4), math.Log(2)}, OverallEffect: []float64{math.Log(4), math.Log(2), math.Log(3)}}
 	accept := logisticTruth{Children: []string{"part"}, Blocks: []int{1, 2, 3}, Block: []float64{0, math.Log(3), math.Log(9)},
-		Base: []float64{0}, Effect: []float64{math.Log(3)}, OverallEffect: math.Log(3)}
+		Base: []float64{0}, Effect: []float64{math.Log(3), -math.Log(3), math.Log(3)}, OverallEffect: []float64{-math.Log(3), math.Log(3), -math.Log(9)}}
 	for _, tc := range []struct {
-		period                              int
-		childCost, overallCost, probability float64
+		period                                                       int
+		childCost, overallCost, childProbability, overallProbability float64
 	}{
-		{1, 50, 150, 0.25},
-		{2, 150, 200, 0.15},
-		{3, 150, 400, 0.0642857142857143},
+		{1, 50, 150, 0.25, -0.25},
+		{2, 150, 200, -0.25, 0.15},
+		{3, 150, 400, 0.0642857142857143, -0.4},
 	} {
 		d.predict(tc.period)
 		for name, got := range armMeanContrasts(d, cost) {
@@ -118,8 +118,12 @@ func TestModelContrastsUseSelectedPeriod(t *testing.T) {
 			}
 		}
 		for name, got := range probabilityContrasts(d, accept) {
-			if math.Abs(got-tc.probability) > 1e-9 {
-				t.Errorf("period %d acceptance %q = %.9f, want %.9f", tc.period, name, got, tc.probability)
+			want := tc.childProbability
+			if name == "" {
+				want = tc.overallProbability
+			}
+			if math.Abs(got-want) > 1e-9 {
+				t.Errorf("period %d acceptance %q = %.9f, want %.9f", tc.period, name, got, want)
 			}
 		}
 	}
@@ -136,7 +140,7 @@ func TestStatisticalContrastsAreInvariantToGroupLabels(t *testing.T) {
 		cost := multilevelTruth{Children: []string{child}, Blocks: []int{7}, Block: []float64{0}, Base: []float64{0},
 			Alpha: math.Log(10), AlphaOverall: math.Log(20), Effect: []float64{math.Log(2)}, Lambda: []float64{0}, OverallEffect: []float64{math.Log(4)}}
 		accept := logisticTruth{Children: []string{child}, Blocks: []int{7}, Block: []float64{0}, Base: []float64{0},
-			Effect: []float64{math.Log(3)}, OverallEffect: math.Log(3)}
+			Effect: []float64{math.Log(3)}, OverallEffect: []float64{math.Log(3)}}
 		c, a := armMeanContrasts(d, cost), probabilityContrasts(d, accept)
 		return [2]map[string]float64{{"part": c[child], "overall": c[""]}, {"part": a[child], "overall": a[""]}}
 	}
