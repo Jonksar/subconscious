@@ -20,6 +20,14 @@ type app struct {
 	spawnInventor   func(string) (int, error)
 	inventorCommand func(model, prompt string, cap float64) (authorResult, error)
 	tuneCommand     func(model, prompt string) ([]byte, error)
+	now             func() float64 // the contract and cluster clock; nil is the wall clock
+}
+
+func (a app) clock() float64 {
+	if a.now != nil {
+		return a.now()
+	}
+	return nowSeconds()
 }
 
 const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,value,experiment,inventor,dashboard,off,on,update,version} ..."
@@ -176,7 +184,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  tune NAME [--apply]")
 			fmt.Fprintln(out, "  revive NAME")
 			fmt.Fprintln(out, "  utility {show [BASIS],replay [BASIS],record FILE}")
-			fmt.Fprintln(out, "  experiment show [SESSION]")
+			fmt.Fprintln(out, "  experiment show [SESSION|--audit]")
 
 			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
 			fmt.Fprintln(out, "  inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")
