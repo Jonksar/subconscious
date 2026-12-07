@@ -2,6 +2,7 @@ package subconscious
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -209,21 +210,8 @@ func (a app) publishContract(publication contractPublication) error {
 }
 
 func (a app) recoverContract() error {
-	path := filepath.Join(a.state, "contract-pending.json")
-	var publication contractPublication
-	if err := readJSON(path, &publication); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	file, err := os.OpenFile(filepath.Join(a.state, "ledger.jsonl"), os.O_WRONLY|os.O_CREATE, 0o666)
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(file.Truncate(publication.Offset), file.Close()); err != nil {
-		return err
-	}
-	if err := a.appendLedger(publication.Rows); err != nil {
+	publication, err := a.recoverContractRows()
+	if err != nil || publication == nil {
 		return err
 	}
 	if publication.Task != nil {
@@ -234,7 +222,28 @@ func (a app) recoverContract() error {
 	if err := a.writeState(a.contextPath(publication.Session), publication.Context); err != nil {
 		return err
 	}
-	return os.Remove(path)
+	return os.Remove(filepath.Join(a.state, "contract-pending.json"))
+}
+
+func (a app) recoverContractRows() (*contractPublication, error) {
+	var publication contractPublication
+	if err := readJSON(filepath.Join(a.state, "contract-pending.json"), &publication); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var data bytes.Buffer
+	for _, row := range publication.Rows {
+		if err := encodeJSON(&data, row); err != nil {
+			return nil, err
+		}
+	}
+	file, err := os.OpenFile(filepath.Join(a.state, "ledger.jsonl"), os.O_WRONLY|os.O_CREATE, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	_, err = file.WriteAt(data.Bytes(), publication.Offset)
+	return &publication, errors.Join(err, file.Close())
 }
 
 func (a app) contextPath(session string) string {

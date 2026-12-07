@@ -264,6 +264,7 @@ func TestHookContractRecoversInterruptedPublication(t *testing.T) {
 					}
 				}
 				blocked := ""
+				wantUpdates := 1
 				switch phase {
 				case "task-write-failure":
 					blocked = taskPath
@@ -289,8 +290,9 @@ func TestHookContractRecoversInterruptedPublication(t *testing.T) {
 						t.Fatalf("publication did not append before state failure: %q, %v", original, err)
 					}
 					update()
-					if len(hookEvents(t, h.a.state, "update-failed")) != 0 {
-						t.Fatal("updater appended past a failed contract publication")
+					wantUpdates++
+					if len(hookEvents(t, h.a.state, "update-failed")) != 1 {
+						t.Fatal("observation metadata failure blocked updater logging")
 					}
 					if err := os.Chmod(blocked, 0o700); err != nil {
 						t.Fatal(err)
@@ -330,13 +332,107 @@ func TestHookContractRecoversInterruptedPublication(t *testing.T) {
 					}
 				}
 				got, err := os.ReadFile(ledger)
-				if err != nil || !bytes.HasPrefix(got, original) || len(hookEvents(t, h.a.state, "update-failed")) != 1 {
+				if err != nil || !bytes.HasPrefix(got, original) || len(hookEvents(t, h.a.state, "update-failed")) != wantUpdates {
 					t.Fatalf("publication or subsequent updater row changed: %q, %v", got, err)
 				}
 				if _, err := os.Stat(filepath.Join(h.a.state, "contract-pending.json")); !os.IsNotExist(err) {
 					t.Fatalf("pending publication remains: %v", err)
 				}
 			})
+		}
+	}
+}
+
+func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs directory write permissions")
+	}
+	for _, directory := range []string{"tasks", "contexts"} {
+		for _, outcome := range []string{"delivered", "withheld"} {
+			scopes := []string{"same-session", "other-session", "off"}
+			if directory == "contexts" {
+				scopes = append(scopes, "session-start")
+			}
+			for _, scope := range scopes {
+				t.Run(directory+"/"+outcome+"/"+scope, func(t *testing.T) {
+					h := newHookHarness(t)
+					t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
+					writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+					if outcome == "withheld" {
+						contractFile(t, filepath.Join(h.a.state, "rules.json"), `{"research/":{"need_for_learning":1,"wake_share":1}}`)
+					}
+					cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
+					blocked := filepath.Join(h.a.state, directory)
+					if err := os.MkdirAll(blocked, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+					if err := os.Chmod(blocked, 0o500); err != nil {
+						t.Fatal(err)
+					}
+					mode := "tool"
+					if scope == "session-start" {
+						mode = "session"
+					}
+					hookRun(t, h.a, []string{"hook", mode}, contractEvent("s1", cwd))
+					pending := filepath.Join(h.a.state, "contract-pending.json")
+					if _, err := os.Stat(pending); err != nil {
+						t.Fatalf("no failed observation publication: %v", err)
+					}
+					session := "s1"
+					if scope == "other-session" {
+						session = "s2"
+					}
+					if scope == "off" {
+						hookRun(t, h.a, []string{"off"}, nil)
+					}
+					hookPlant(t, h.a.state, session, "hello", 0)
+					output := hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent(session, cwd))
+					if strings.Contains(output, hookNote) != (outcome == "delivered") {
+						t.Fatalf("%s output = %q", outcome, output)
+					}
+					if rows := hookEvents(t, h.a.state, outcome); len(rows) != 1 {
+						t.Fatalf("%s rows = %v", outcome, rows)
+					}
+					wantStarted := 1
+					if scope == "off" {
+						wantStarted = 0
+					}
+					if rows := hookEvents(t, h.a.state, "started"); len(rows) != wantStarted {
+						t.Fatalf("research started rows = %v", rows)
+					}
+					if output := hookRun(t, h.a, []string{"hook", "tool"}, contractEvent(session, cwd)); output != "" {
+						t.Fatalf("note repeated: %q", output)
+					}
+					if _, err := os.Stat(pending); err != nil {
+						t.Fatalf("metadata failure was not retained: %v", err)
+					}
+					ledger := filepath.Join(h.a.state, "ledger.jsonl")
+					beforeRecovery, err := os.ReadFile(ledger)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(blocked, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					hookRun(t, h.a, []string{"on"}, nil)
+					hookRun(t, h.a, []string{"hook", "tool"}, contractEvent(session, cwd))
+					got, err := os.ReadFile(ledger)
+					if err != nil || !bytes.HasPrefix(got, beforeRecovery) {
+						t.Fatalf("metadata recovery changed ordinary rows: %q, %v", got, err)
+					}
+					wantSeen := 1
+					if scope == "other-session" {
+						wantSeen = 2
+					}
+					if len(hookEvents(t, h.a.state, "task_started")) != 1 || len(hookEvents(t, h.a.state, "task_seen")) != wantSeen || len(hookEvents(t, h.a.state, outcome)) != 1 {
+						t.Fatalf("recovery duplicated or lost task/note events: %s", got)
+					}
+					if _, err := os.Stat(pending); !os.IsNotExist(err) {
+						t.Fatalf("pending publication remains after recovery: %v", err)
+					}
+				})
+			}
 		}
 	}
 }
