@@ -31,7 +31,7 @@ func (a app) clock() float64 {
 	return nowSeconds()
 }
 
-const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,value,experiment,inventor,dashboard,off,on,update,version} ..."
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,value,experiment,settle,estimate,inventor,dashboard,off,on,update,version} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
@@ -142,6 +142,8 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			return reportError(stderr, a.experimentCLI(args[1:], out))
 		case "settle":
 			return reportError(stderr, a.settleCLI(args[1:], out))
+		case "estimate":
+			return reportError(stderr, a.estimateCLI(args[1:], out))
 		case "inventor":
 			return reportError(stderr, a.inventorCLI(args[1:], out))
 		case "inventor-background":
