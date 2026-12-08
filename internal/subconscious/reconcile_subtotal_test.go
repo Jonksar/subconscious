@@ -83,3 +83,72 @@ func TestReconcilePreservesEveryPricedCallBesideUnknownCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileCountsUnfinishedInventorCallsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		started, finished, duplicate bool
+		startAt, finishAt            float64
+		finishID                     string
+		calls, unknown               int
+		usd                          float64
+	}{
+		{name: "unfinished", started: true, startAt: 1, calls: 1, unknown: 1},
+		{name: "repeated start", started: true, duplicate: true, startAt: 1, calls: 1, unknown: 1},
+		{name: "matched different phases", started: true, finished: true, startAt: 1, finishAt: 2, calls: 1, usd: .25},
+		{name: "start before report", started: true, finished: true, startAt: -1, finishAt: 1, calls: 1, usd: .25},
+		{name: "finish after report", started: true, finished: true, startAt: 1, finishAt: day + 1},
+		{name: "start at lower bound", started: true, calls: 1, unknown: 1},
+		{name: "start at upper bound", started: true, startAt: day},
+		{name: "unmatched before report", started: true, startAt: -1},
+		{name: "finish at lower bound", started: true, finished: true, startAt: -1, calls: 1, usd: .25},
+		{name: "finish at upper bound", started: true, finished: true, startAt: 1, finishAt: day},
+		{name: "finish without start", finished: true, finishAt: 1, calls: 1, usd: .25},
+		{name: "different attempt same job", started: true, finished: true, startAt: 1, finishAt: 2, finishID: "other", calls: 2, unknown: 1, usd: .25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSettleFixture(t)
+			from := f.clock - day
+			if tc.started {
+				row := map[string]any{"event": "inventor_call_started", "job": "run", "attempt_id": "attempt", "phase": "writing", "reserved_usd": 99, "at": from + tc.startAt}
+				f.rows(row)
+				if tc.duplicate {
+					f.rows(row)
+				}
+			}
+			if tc.finished {
+				id := tc.finishID
+				if id == "" {
+					id = "attempt"
+				}
+				f.rows(map[string]any{"event": "inventor_call_finished", "job": "run", "attempt_id": id, "phase": "ok", "stage": "writing", "priced_calls": bill(.25), "at": from + tc.finishAt})
+			}
+			var report reconcileReport
+			if err := json.Unmarshal([]byte(hookRun(t, f.a, []string{"settle", "--reconcile", "1"}, nil)), &report); err != nil {
+				t.Fatal(err)
+			}
+			if got := report.SpendTotal; got.Calls != tc.calls || got.UnknownCalls != tc.unknown || !near(got.USD, tc.usd) {
+				t.Errorf("total = %+v, want %d calls, %d unknown, $%v", got, tc.calls, tc.unknown, tc.usd)
+			}
+			for _, want := range []struct {
+				bucket         string
+				calls, unknown int
+				usd            float64
+			}{
+				{"no cluster: writing", tc.unknown, tc.unknown, 0},
+				{"no cluster: ok", tc.calls - tc.unknown, 0, tc.usd},
+			} {
+				got := report.Spend[want.bucket]
+				if want.calls == 0 {
+					if got != nil {
+						t.Errorf("unexpected %s bucket: %+v", want.bucket, got)
+					}
+					continue
+				}
+				if got == nil || got.Calls != want.calls || got.UnknownCalls != want.unknown || !near(got.USD, want.usd) {
+					t.Errorf("%s = %+v, want %d calls, %d unknown, $%v", want.bucket, got, want.calls, want.unknown, want.usd)
+				}
+			}
+		})
+	}
+}

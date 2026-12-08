@@ -728,7 +728,14 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 		}
 		addCalls(bucket, at.calls, stamp, log)
 	}
+	reserved := map[string]settleRow{}
 	for _, row := range x.in.rows {
+		switch row.Event {
+		case "inventor_call_started":
+			reserved[row.Attempt] = row
+		case "inventor_call_finished":
+			delete(reserved, row.Attempt)
+		}
 		if row.At < from || row.At >= to {
 			continue
 		}
@@ -738,18 +745,18 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 			if row.launchFailed() {
 				continue
 			}
+			log := ""
+			if row.Job != "" && row.Job == safeSession(row.Job) {
+				log = filepath.Join(x.in.state, "runs", row.Job, "codex.log")
+			}
 			if j == nil {
-				addCalls("no cluster: research of an unknown job", row.Calls, dashboardTime(row.At), "")
+				addCalls("no cluster: research of an unknown job", row.Calls, time.Time{}, log)
 				continue
 			}
 			bucket := x.jobBucket(j, "research", j.at)
 			if len(row.Calls) == 0 {
 				items = append(items, spendItem{bucket, x.researchCost(row, j)})
 				continue
-			}
-			log := ""
-			if j.id == safeSession(j.id) {
-				log = filepath.Join(x.in.state, "runs", j.id, "codex.log")
 			}
 			addCalls(bucket, row.Calls, dashboardTime(j.at), log)
 			continue
@@ -762,6 +769,16 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 			bucket = "no cluster: " + row.Phase
 		}
 		addCalls(bucket, row.Calls, dashboardTime(row.At), "")
+	}
+	for _, row := range reserved {
+		if row.At < from || row.At >= to {
+			continue
+		}
+		bucket := "no cluster: inventor_call_started"
+		if row.Phase != "" {
+			bucket = "no cluster: " + row.Phase
+		}
+		items = append(items, spendItem{bucket, apiCost{}})
 	}
 	return items
 }

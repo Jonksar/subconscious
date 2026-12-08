@@ -105,3 +105,58 @@ func TestReconcileAndSettlementShareAttemptPrices(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileOrphanResearchRequiresPricingEvidence(t *testing.T) {
+	midnight := time.Unix(int64(settleT), 0).UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	const reported = `{"type":"turn.completed","model":"m","usage":{}}`
+	const different = `{"type":"turn.completed","model":"other","usage":{}}`
+	for _, tc := range []struct {
+		name, job, log string
+		at             time.Time
+		priced         bool
+		usd            float64
+		unknown        int
+	}{
+		{name: "missing start time", job: "job", unknown: 1},
+		{name: "matching log without time", job: "job", log: reported, unknown: 1},
+		{name: "recorded old call time", job: "job", at: midnight.Add(-time.Minute), usd: 1},
+		{name: "recorded new call time", job: "job", at: midnight, usd: 10},
+		{name: "conflicting log", job: "job", log: reported + "\n" + different, at: midnight.Add(-time.Minute), unknown: 1},
+		{name: "different model log", job: "job", log: different, at: midnight.Add(-time.Minute), unknown: 1},
+		{name: "recorded bill", job: "job", log: different, priced: true, usd: .25},
+		{name: "unsafe job ignores log", job: "../escape", log: different, at: midnight.Add(-time.Minute), usd: 1},
+		{name: "empty job ignores log", log: different, at: midnight.Add(-time.Minute), usd: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSettleFixture(t)
+			old := valueBook.Rates[0]
+			old.Version, old.Effective, old.AcceptRequested = "old", time.Unix(int64(settleT), 0).UTC().Format(time.DateOnly), true
+			current := old
+			current.Version, current.Effective, current.Input = "new", midnight.Format(time.DateOnly), 10
+			card := filepath.Join(t.TempDir(), "prices.json")
+			if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{old, current}}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+			call := pricedCall{Requested: "m", PricedAt: tc.at, Usage: &tokenUsage{Input: 1_000_000}}
+			if tc.priced {
+				usd := .25
+				call.USD, call.Rate = &usd, &old
+			}
+			f.rows(map[string]any{"event": "finished", "job": tc.job, "at": seconds(midnight.Add(time.Minute)), "priced_calls": []pricedCall{call}})
+			if tc.log != "" {
+				contractFile(t, filepath.Join(f.a.state, "runs", tc.job, "codex.log"), tc.log)
+			}
+			var report reconcileReport
+			if err := json.Unmarshal([]byte(hookRun(t, f.a, []string{"settle", "--reconcile", "10"}, nil)), &report); err != nil {
+				t.Fatal(err)
+			}
+			if got := report.SpendTotal; got.Calls != 1 || got.UnknownCalls != tc.unknown || !near(got.USD, tc.usd) {
+				t.Errorf("total = %+v, want one call, %d unknown, $%v", got, tc.unknown, tc.usd)
+			}
+			if got := report.Spend["no cluster: research of an unknown job"]; got == nil || got.Calls != 1 || got.UnknownCalls != tc.unknown || !near(got.USD, tc.usd) {
+				t.Errorf("orphan research = %+v, want one call, %d unknown, $%v", got, tc.unknown, tc.usd)
+			}
+		})
+	}
+}
