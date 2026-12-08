@@ -45,6 +45,9 @@ func TestModelSpendUsesSelectedPeriod(t *testing.T) {
 					fit.Draws[key][j] = 20
 				}
 			}
+			// Every row costs 20 (rules) or 40 (system), so the treated means
+			// are those, and spend is spend per dollar times them.
+			setTreated(fit, o.Draws, map[string]float64{"m/s": 20, "m/old": 20, "": 40})
 			addSpend(rows, d, o, fit)
 			if target == 3 {
 				for _, key := range []string{"C/m/s", "U/m/s", "S", "N"} {
@@ -67,6 +70,7 @@ func TestModelSpendUsesSelectedPeriod(t *testing.T) {
 					t.Fatalf("period source probabilities depend on cluster counts: %d low draws", low)
 				}
 				for j, spend := range fit.Draws["S"] {
+					// Spend 4 or 8 per non-holdout cluster, times 1 − h.
 					if math.Abs(spend-3.6) > 1e-10 && math.Abs(spend-7.2) > 1e-10 {
 						t.Fatalf("future system spend mixed historical holdout shares: %.6f", spend)
 					}
@@ -83,7 +87,10 @@ func TestModelSpendUsesSelectedPeriod(t *testing.T) {
 			if period == 0 {
 				period = 2
 			}
-			for key, want := range map[string]float64{"C/m/s": float64(5 * period), "U/m/s": float64(20 - 5*period), "S": float64(2 * period), "N": float64(20 - 2*period)} {
+			// S is the non-holdout spend per cluster, 4 per period, times the
+			// configured non-holdout share 1 − h, as the gross saving is.
+			s := (1 - o.Holdout) * float64(4*period)
+			for key, want := range map[string]float64{"C/m/s": float64(5 * period), "U/m/s": float64(20 - 5*period), "S": s, "N": 20 - s} {
 				mean, _, _, known := fit.summary(key)
 				if !known || math.Abs(mean-want) > 0.05 {
 					t.Errorf("%s = %.5f known %v, want %.2f", key, mean, known, want)
@@ -120,6 +127,8 @@ func TestModelSelectedPeriodSpendKeepsCensoredIndices(t *testing.T) {
 		for j := range o.Draws {
 			fit.Draws["G/m/s"][j], fit.completion[0][j], fit.completion[2][j] = 60, 2, 3
 		}
+		// The treated mean is the completed cost of the period's delivered row.
+		setTreated(fit, o.Draws, map[string]float64{"m/s": float64(10*2) + float64(period-1)*(20*3-10*2)})
 		addSpend(rows, d, o, fit)
 		want := 11.5
 		if period == 2 {
@@ -153,6 +162,7 @@ func TestPredictiveSpendKeepsZeroAndUnknownPeriods(t *testing.T) {
 		o := defaultModelOptions()
 		o.Chains, o.Draws, o.Holdout = 1, 2000, 0.25
 		fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws), "N/gross": make([]float64, o.Draws)}}, Unknown: map[string]string{}}
+		setTreated(fit, o.Draws, map[string]float64{"m/s": 1, "": 1})
 		addSpend(rows, d, o, fit)
 		zero := 0
 		for _, value := range fit.Draws["C/m/s"] {
@@ -195,7 +205,11 @@ func TestPredictiveSpendUsesNoFuturePeriods(t *testing.T) {
 	o := defaultModelOptions()
 	o.Chains, o.Draws = 1, 400
 	fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws)}}, Unknown: map[string]string{}}
+	setTreated(fit, o.Draws, map[string]float64{"m/s": 1})
 	addSpend(rows, d, o, fit)
+	if len(fit.Draws["C/m/s"]) != o.Draws {
+		t.Fatal("no predictive spend")
+	}
 	for _, value := range fit.Draws["C/m/s"] {
 		if math.Abs(value-1) > 1e-10 && math.Abs(value-10) > 1e-10 {
 			t.Fatalf("future data filled a historical prediction: %.2f", value)
@@ -203,14 +217,17 @@ func TestPredictiveSpendUsesNoFuturePeriods(t *testing.T) {
 	}
 }
 
+// TestPredictiveSpendKeepsCensorCompletionDrawPairing: a truncated row's
+// watching spend is completed by its own completion factor of the same draw.
+// Each source period has one row, so the bootstrap mean is that row's
+// completed watching spend (its active spend is zero).
 func TestPredictiveSpendKeepsCensorCompletionDrawPairing(t *testing.T) {
+	watchA, watchB := apiCost{known: true, usd: 1}, apiCost{known: true, usd: 10}
 	rows := []clusterOutcome{
-		{Cluster: "a", Period: 1, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusCensored, USD: 10, Operating: apiCost{known: true, usd: 1}},
+		{Cluster: "a", Period: 1, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusCensored, USD: 10, Operating: watchA, Watching: &watchA},
 		{Cluster: "sys1", Period: 1, Status: statusComplete, USD: 40, Spend: apiCost{known: true}},
-		{Cluster: "b", Period: 2, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusCensored, USD: 20, Operating: apiCost{known: true, usd: 10}},
+		{Cluster: "b", Period: 2, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusCensored, USD: 20, Operating: watchB, Watching: &watchB},
 		{Cluster: "sys2", Period: 2, Status: statusComplete, USD: 50, Spend: apiCost{known: true}},
-		{Cluster: "c", Period: 1, Agent: "m", Stimulus: "s", Arm: armWithheld, Status: statusComplete, USD: 30, Operating: apiCost{known: true}},
-		{Cluster: "d", Period: 2, Agent: "m", Stimulus: "s", Arm: armWithheld, Status: statusComplete, USD: 50, Operating: apiCost{known: true}},
 	}
 	d, err := newModelDesign(rows)
 	if err != nil {
@@ -223,6 +240,7 @@ func TestPredictiveSpendKeepsCensorCompletionDrawPairing(t *testing.T) {
 	for j := range o.Draws {
 		fit.completion[0][j], fit.completion[2][j] = 2+float64(j)/400, 3+float64(j)/200
 	}
+	setTreated(fit, o.Draws, map[string]float64{"m/s": 50})
 	addSpend(rows, d, o, fit)
 	if len(fit.Draws["C/m/s"]) != o.Draws {
 		t.Fatal("completed history produced no predictive spend")
@@ -231,6 +249,19 @@ func TestPredictiveSpendKeepsCensorCompletionDrawPairing(t *testing.T) {
 		a, b := fit.completion[0][j], 10*fit.completion[2][j]
 		if math.Abs(cost-a) > 1e-10 && math.Abs(cost-b) > 1e-10 {
 			t.Fatalf("draw %d mixed completion indices or posterior draws: %.6f, want %.6f or %.6f", j, cost, a, b)
+		}
+	}
+}
+
+// setTreated gives a synthetic fit constant treated arm means (the cost
+// model's draws that the spend rate multiplies), keyed by rule and "" for
+// the system.
+func setTreated(fit *modelFit, n int, means map[string]float64) {
+	fit.treated = map[string][]float64{}
+	for name, mean := range means {
+		fit.treated[name] = make([]float64, n)
+		for j := range n {
+			fit.treated[name][j] = mean
 		}
 	}
 }

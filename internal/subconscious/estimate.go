@@ -14,8 +14,9 @@ package subconscious
 //   - Acceptance: logistic.go on the same layout, fitted under a neutral prior
 //     and under a sceptical prior centred on a harm equal to the acceptance
 //     margin.
-//   - Spend: bootstrap.go. The operating cost C_r and the system's sub-mind
-//     spend S are means of per-outcome spend; U_r = G_r − C_r and
+//   - Spend: estimate_spend.go, with bootstrap.go. The operating cost C_r and
+//     the system's sub-mind spend S are a bootstrapped spend rate per dollar
+//     of cost times the cost model's treated arm mean; U_r = G_r − C_r and
 //     N = (1 − h)·gross − S per draw.
 //
 // Censored spend ("Missing Data"). A truncated outcome's spend stops at the
@@ -27,9 +28,10 @@ package subconscious
 // E[cost | cost > recorded, θ, cluster and workspace-period terms] / recorded,
 // taken from the same posterior draw of the cost model (multilevel.go,
 // completion), which already models the censored cost under uninformative
-// censoring. Each draw of C_r and S is one Bayesian-bootstrap mean of the rows'
-// completed spend, so imputation and sampling uncertainty are both carried.
-// Spend on a missing outcome is used as recorded.
+// censoring. Each draw of C_r and S uses one Bayesian-bootstrap weighting of
+// the rows' completed spend and cost, so imputation and sampling uncertainty
+// are both carried. A missing outcome has no cost to rate its spend by and is
+// left out of the rate under the missing-data assumption.
 //
 // Draw names: G/<rule>, C/<rule>, U/<rule>, A/<rule>/<prior>, A/system/<prior>,
 // N/gross, S, N.
@@ -41,7 +43,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/rand/v2"
 	"slices"
 
 	"gonum.org/v1/gonum/stat"
@@ -296,6 +297,9 @@ type modelFit struct {
 	// completion is the cost completion factor of each censored outcome (by
 	// row index) in every draw, in the order of Draws.
 	completion map[int][]float64
+	// treated is the cost model's treated arm mean of each rule (and of the
+	// system under "") in every draw, in the order of Draws.
+	treated map[string][]float64
 	// Variance is the posterior mean of the cost model's variance terms and
 	// cell terms (workspace by period), read by the workspace dependence check.
 	Variance varianceTerms
@@ -351,6 +355,7 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 		return nil, fmt.Errorf("cost %w", err)
 	}
 	fit.completion, fit.Variance = cost.Completion, cost.Variance
+	fit.treated = cost.Treated
 	for _, child := range append(slices.Clone(d.children), "") {
 		if child == "" && len(d.overall) == 0 {
 			continue
@@ -429,187 +434,4 @@ func spendSupport(rows []clusterOutcome, indices []int, target int) ([][]int, bo
 		groups = append(groups, past[period])
 	}
 	return groups, true
-}
-
-// addSpend adds C_r, U_r, S and N. Operating cost and system spend are recorded
-// per outcome and completed for truncated outcomes (see the file comment);
-// their uncertainty is a Bayesian bootstrap of the mean, one weight vector per
-// posterior draw, seeded from the fit seed. An unknown cost makes the mean, and
-// every quantity built on it, unknown.
-func addSpend(rows []clusterOutcome, d *design, o modelOptions, fit *modelFit) {
-	boot := bayesianBootstrap{rng: rand.New(rand.NewPCG(o.Seed, 0xc057))}
-	n, target := o.Chains*o.Draws, d.blocks[d.current()]
-	mean := func(idx []int, cost func(clusterOutcome) apiCost) ([]float64, bool) {
-		if len(idx) == 0 {
-			return nil, false
-		}
-		values, factors := make([]float64, len(idx)), make([][]float64, len(idx))
-		for i, r := range idx {
-			c := sumCosts(cost(rows[r]))
-			if !c.known {
-				return nil, false
-			}
-			values[i] = c.usd
-			if !o.IgnoreSpendCensoring && rows[r].Status == statusCensored {
-				factors[i] = fit.completion[r]
-				if len(factors[i]) != n {
-					return nil, false
-				}
-			}
-		}
-		return boot.means(n, len(values), func(j, i int) float64 {
-			if factors[i] == nil {
-				return values[i]
-			}
-			return values[i] * factors[i][j]
-		}), true
-	}
-	operating := func(idx []int, where string) ([]float64, string) {
-		factors := make([][]float64, len(idx))
-		ok, delivered := true, false
-		for i, r := range idx {
-			row := rows[r]
-			ok = ok && row.watching().known
-			if row.Arm == armDelivered {
-				delivered = true
-				active := sumCosts(apiCost{known: row.Operating.known, usd: row.Operating.usd - row.watching().usd})
-				ok = ok && active.known
-			}
-			if !o.IgnoreSpendCensoring && row.Status == statusCensored {
-				factors[i] = fit.completion[r]
-				ok = ok && len(factors[i]) == n
-			}
-		}
-		if !delivered {
-			return nil, "no delivered operating spend observations in the " + where
-		}
-		if !ok {
-			return nil, "an operating cost is unknown"
-		}
-		cost := make([]float64, n)
-		for j := range cost {
-			total, deliveredWeight, watching, active := 0.0, 0.0, 0.0, 0.0
-			for i, r := range idx {
-				row := rows[r]
-				weight, factor := boot.rng.ExpFloat64(), 1.0
-				if factors[i] != nil {
-					factor = factors[i][j]
-				}
-				total += weight
-				watching += weight * factor * row.watching().usd
-				if row.Arm == armDelivered {
-					deliveredWeight += weight
-					active += weight * factor * (row.Operating.usd - row.watching().usd)
-				}
-			}
-			cost[j] = watching/total + active/deliveredWeight
-		}
-		return cost, ""
-	}
-	for c, name := range d.children {
-		delete(fit.Draws, "C/"+name)
-		delete(fit.Draws, "U/"+name)
-		delete(fit.Unknown, "C/"+name)
-		delete(fit.Unknown, "U/"+name)
-		reason := fit.Unknown["G/"+name]
-		periods, predict := spendSupport(rows, d.byChild[c], target)
-		if reason == "" && predict && len(periods) < 2 {
-			reason = "predictive operating spend needs two historical periods"
-		}
-		var completed [][]float64
-		where := "selected period"
-		if predict {
-			where = "historical source period"
-		}
-		if reason == "" {
-			for _, idx := range periods {
-				values, why := operating(idx, where)
-				if why != "" {
-					reason = why
-					break
-				}
-				completed = append(completed, values)
-			}
-		}
-		if reason != "" {
-			fit.Unknown["C/"+name], fit.Unknown["U/"+name] = reason, reason
-			continue
-		}
-		cost := completed[0]
-		if predict {
-			cost = boot.predictive(completed)
-		}
-		fit.Draws["C/"+name] = cost
-		if g, ok := fit.Draws["G/"+name]; ok {
-			u := make([]float64, n)
-			for j := range u {
-				u[j] = g[j] - cost[j]
-			}
-			fit.Draws["U/"+name] = u
-		}
-	}
-	delete(fit.Draws, "S")
-	delete(fit.Draws, "N")
-	delete(fit.Unknown, "S")
-	if fit.Unknown["N/gross"] == "" {
-		delete(fit.Unknown, "N")
-	}
-	if len(d.overall) == 0 {
-		return
-	}
-	periods, predict := spendSupport(rows, d.overall, target)
-	reason := ""
-	if predict && len(periods) < 2 {
-		reason = "predictive system spend needs two historical periods"
-	}
-	var completed [][]float64
-	if reason == "" {
-		for _, idx := range periods {
-			if predict {
-				var active []int
-				for _, i := range idx {
-					if !rows[i].Holdout {
-						active = append(active, i)
-					}
-				}
-				idx = active
-			}
-			values, known := mean(idx, func(row clusterOutcome) apiCost {
-				if row.Holdout {
-					return apiCost{known: true}
-				}
-				return row.Spend
-			})
-			if !known {
-				reason = "a system spend or source-period nonholdout mean is unknown"
-				break
-			}
-			completed = append(completed, values)
-		}
-	}
-	if reason != "" {
-		fit.Unknown["S"] = reason
-		if d.unsupported[""] != "" {
-			fit.Unknown["S"] = d.unsupported[""]
-		}
-		if fit.Unknown["N"] == "" {
-			fit.Unknown["N"] = fit.Unknown["S"]
-		}
-		return
-	}
-	s := completed[0]
-	if predict {
-		s = boot.predictive(completed)
-		for j := range s {
-			s[j] *= 1 - o.Holdout
-		}
-	}
-	fit.Draws["S"] = s
-	if g, ok := fit.Draws["N/gross"]; ok {
-		net := make([]float64, n)
-		for j := range net {
-			net[j] = g[j] - s[j]
-		}
-		fit.Draws["N"] = net
-	}
 }

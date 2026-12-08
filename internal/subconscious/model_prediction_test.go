@@ -38,6 +38,7 @@ func TestModelDeliveredOperatingCostMatchesGainDenominator(t *testing.T) {
 				gain[i] = 8
 			}
 			fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": gain}}, Unknown: map[string]string{}}
+			setTreated(fit, o.Draws, map[string]float64{"m/s": 20}) // every delivered row costs 20
 			addSpend(rows, d, o, fit)
 			wantC, wantU, tolerance := 10.0, -2.0, 1e-10
 			if watching {
@@ -75,8 +76,9 @@ func TestModelInvalidOperatingSplitLeavesUtilityUnknown(t *testing.T) {
 			fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": {8}}}, Unknown: map[string]string{}}
 			o := defaultModelOptions()
 			o.Chains, o.Draws = 1, 1
+			setTreated(fit, 1, map[string]float64{"m/s": 20})
 			addSpend(rows, d, o, fit)
-			if _, _, _, known := fit.summary("U/m/s"); known || fit.Unknown["U/m/s"] == "" {
+			if _, _, _, known := fit.summary("U/m/s"); known || fit.Unknown["U/m/s"] != "an operating cost is unknown" {
 				t.Fatalf("invalid spend produced known utility: %+v", fit)
 			}
 		})

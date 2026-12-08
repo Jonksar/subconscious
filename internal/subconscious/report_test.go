@@ -408,7 +408,13 @@ func TestEstimateUnavailablePredictiveSpendStaysUnknownWhenChecksPass(t *testing
 			o := defaultModelOptions()
 			o.TargetPeriod, o.Chains, o.Draws = 2, 1, 4
 			fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": {8, 8, 8, 8}, "N/gross": {10, 10, 10, 10}}}, Unknown: map[string]string{}}
+			setTreated(fit, 4, map[string]float64{"m/s": 10, "": 10})
 			addSpend(outcomes, d, o, fit)
+			for _, name := range []string{"C/m/s", "S"} {
+				if strings.Contains(fit.Unknown[name], "treated cost draws") {
+					t.Fatalf("%s unknown for the wrong reason: %q", name, fit.Unknown[name])
+				}
+			}
 			passing := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
 			x := newSettleIndex(settleInput{})
 			rule := reportRulesOf(outcomes, nil, x, fit, passing, "", o.Seed)[0]
