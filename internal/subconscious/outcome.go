@@ -147,6 +147,7 @@ type settleBinding struct {
 	waker string // the job whose worker ran the binder
 	cost  apiCost
 	at    float64
+	parts []timedCost // when set, the cost split by call time (see readAttempts)
 	rules []string
 	line  int
 }
@@ -268,10 +269,18 @@ type settleAttempt struct {
 	phase, job string
 	calls      []pricedCall
 	cost       apiCost
+	parts      []timedCost // per call, for an attempt with no start row
 	finished   bool
+	started    bool // a start row recorded when the attempt began
 	at         float64
 	priceAt    float64
 	line       int
+}
+
+// timedCost is the cost of one call and when it was made.
+type timedCost struct {
+	cost apiCost
+	at   float64
 }
 
 func (x *settleIndex) readJobs() {
@@ -343,7 +352,7 @@ func (x *settleIndex) readJobs() {
 			j.judging = append(j.judging, at.cost)
 		} else {
 			j.binding = append(j.binding, at.cost)
-			x.bindings = append(x.bindings, settleBinding{waker: at.job, cost: at.cost, at: at.at, line: at.line})
+			x.bindings = append(x.bindings, settleBinding{waker: at.job, cost: at.cost, at: at.at, parts: at.parts, line: at.line})
 		}
 	}
 	a := app{state: x.in.state}
@@ -446,7 +455,7 @@ func (x *settleIndex) readAttempts() {
 		}
 		if !at.finished {
 			if row.Event == "utility_attempt_started" && row.At > 0 {
-				at.at, at.priceAt = row.At, row.At
+				at.at, at.priceAt, at.started = row.At, row.At, true
 			}
 			at.calls, at.finished, at.line = row.Calls, row.Event == "utility_attempt_finished", row.line
 		}
@@ -463,6 +472,19 @@ func (x *settleIndex) readAttempts() {
 				stamp = dashboardTime(at.priceAt)
 			}
 			at.cost = known(at.calls, x.in.book, stamp, log)
+			// Without a start row, at.at is when the attempt finished, which
+			// may lie after a window cut its earlier calls fall before. Each
+			// call is then placed at its recorded time, priced as the whole
+			// attempt is; a call without one falls back to at.at.
+			if !at.started && at.phase == "binding" {
+				for _, call := range at.calls {
+					when := at.at
+					if !call.PricedAt.IsZero() {
+						when = float64(call.PricedAt.UnixNano()) / 1e9
+					}
+					at.parts = append(at.parts, timedCost{known([]pricedCall{call}, x.in.book, stamp, log), when})
+				}
+			}
 		}
 		x.attempts = append(x.attempts, *at)
 	}
@@ -738,18 +760,25 @@ func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spe
 		if !in[b.waker] {
 			continue
 		}
-		cost := b.cost
+		share := 1.0
 		if rule != "" {
 			if !slices.Contains(b.rules, rule) {
 				continue
 			}
-			cost = cost.scale(1 / float64(len(b.rules)))
+			share = 1 / float64(len(b.rules))
 			s.lines = append(s.lines, b.line)
 		}
-		if b.at >= to {
-			s.learning = sumCosts(s.learning, cost)
-		} else {
-			s.binding = sumCosts(s.binding, cost)
+		parts := b.parts
+		if len(parts) == 0 {
+			parts = []timedCost{{b.cost, b.at}}
+		}
+		for _, part := range parts {
+			cost := part.cost.scale(share)
+			if part.at >= to {
+				s.learning = sumCosts(s.learning, cost)
+			} else {
+				s.binding = sumCosts(s.binding, cost)
+			}
 		}
 	}
 	return s

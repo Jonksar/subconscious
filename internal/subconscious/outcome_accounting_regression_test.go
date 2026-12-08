@@ -277,3 +277,36 @@ func TestSettleBindingCutoffPreservesLegacyPricingTime(t *testing.T) {
 		})
 	}
 }
+
+// TestSettleOrphanBindingSplitsAtCallTimes: a binding attempt with no start row
+// carries only its finish time, which falls after the window cut. Its calls
+// record their own times, and the call made before the cut is operating spend
+// while the one after it is learning.
+func TestSettleOrphanBindingSplitsAtCallTimes(t *testing.T) {
+	f := newSettleFixture(t)
+	midnight := time.Unix(int64(settleT), 0).UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	cut := float64(midnight.Unix())
+	rate := valueBook.Rates[0]
+	rate.Effective, rate.AcceptRequested, rate.Input = time.Unix(int64(settleT), 0).UTC().Format(time.DateOnly), true, 1
+	card := filepath.Join(t.TempDir(), "rates.json")
+	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{rate}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	c := clusterID("s1", 1, settleT+10)
+	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"),
+		taskSeen(taskA, "s1", 1, settleT+10), eligible(c, "research", "prompt", false, settleT+100),
+		started("job", "research", "prompt", "", "", settleT+110),
+		map[string]any{"event": "finished", "job": "job", "priced_calls": bill(.1), "at": settleT + 120},
+		map[string]any{"event": "learning_switched", "on": false, "at": cut},
+		map[string]any{"event": "utility_attempt_finished", "phase": "binding", "job": "job", "attempt_id": "binding", "at": cut + 20,
+			"priced_calls": []pricedCall{
+				{Requested: "m", PricedAt: midnight.Add(-30 * time.Second), Usage: &tokenUsage{Input: 1_000_000}},
+				{Requested: "m", PricedAt: midnight.Add(10 * time.Second), Usage: &tokenUsage{Input: 2_000_000}},
+			}})
+	f.step("s1", "", "main", settleT+200, "feat/a", 1, "m")
+	got := outcomesBy(settlementCLI(t, f, true))
+	settleNear(t, "operating", got["rule_cost research"]["operating_usd"], 1.1)
+	settleNear(t, "learning", got["rule_cost research"]["learning_usd"], 2)
+	settleNear(t, "system caused spend", got["system_cost "]["spend_usd"], 3.1)
+}
