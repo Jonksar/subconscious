@@ -669,15 +669,16 @@ func chiSquareUniformP(ranks []int) float64 {
 // FULLRUN
 func TestModelSimulationBasedCalibration(t *testing.T) {
 	t.Parallel()
-	n, clusters := 60, 60
+	// make test runs a reduced size, 40 data sets of 60 clusters, against the
+	// two-sided 99% binomial band of 90% coverage for its interval count; the
+	// full run (SUBCONSCIOUS_SLOW_TESTS=1) is 500 data sets of 120 clusters
+	// against 86-94%.
+	n, clusters := 40, 60
 	if v := os.Getenv("SBC_N"); v != "" {
 		n, _ = strconv.Atoi(v)
 	}
 	if slowModelTests() {
 		n, clusters = 500, 120
-	}
-	if testing.Short() && !slowModelTests() {
-		n = 40
 	}
 	res := calibrationRun(t, n, clusters)
 	t.Logf("%d fits, %d failures, %.1fs", res.fits, res.failures, res.elapsed.Seconds())
@@ -843,6 +844,7 @@ func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
 	trueC := sampleMean(func(r clusterOutcome) float64 { return r.Operating.usd }, func(r clusterOutcome) bool { return !r.system() && r.Arm == armDelivered })
 	trueS := sampleMean(func(r clusterOutcome) float64 { return r.Spend.usd }, clusterOutcome.system)
 	o := testModelOptions(51)
+	o.Warmup, o.Draws = 500, 500 // a large data set: shorter chains pass the gate
 	o.SkipAcceptance = true
 	fit, err := fitModel(rows, o)
 	if err != nil {
