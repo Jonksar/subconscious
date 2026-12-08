@@ -666,7 +666,19 @@ func chiSquareUniformP(ranks []int) float64 {
 	return distuv.ChiSquared{K: bins - 1}.Survival(chi)
 }
 
-// FULLRUN
+// Full run, SUBCONSCIOUS_SLOW_TESTS=1, 2026-12-08 (500 data sets of 120
+// clusters, production chains, 2279 s under shared load): 497 fits, 3 rejected
+// (0.6%; tail ESS of the unit sd). Rank uniformity p: G .9511, N/gross .8717,
+// A rule/system neutral .1537/.0094, A rule/system sceptical .3172/.6993.
+// 90% coverage: G 90.9%, C 89.7%, U 89.9%, N/gross 89.3%, S 90.3%, N 88.7%,
+// A rule/system neutral 91.5%/90.9%, sceptical 89.5%/90.7%. Every coverage
+// and rejection limit holds; A/system/neutral fails rank uniformity at p .0094
+// (mean rank 50.1, bins 51 52 56 44 44 26 50 67 60 47). An independent run of
+// the acceptance fits alone (1500 other data sets) gave system .0502 and rule
+// .0045 (bins 167 170 128 128 141 183 137 142 136 168): a small residual
+// miscalibration of the acceptance posterior, not located. The truth and the
+// model's contrast agree to 1e-10 at the true parameters, and the generator
+// and priors match the model.
 func TestModelSimulationBasedCalibration(t *testing.T) {
 	t.Parallel()
 	// make test runs a reduced size, 40 data sets of 60 clusters, against the
