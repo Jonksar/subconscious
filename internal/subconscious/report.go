@@ -276,6 +276,12 @@ func withTrust(n reportNumber, checks []checkResult, quantity string) reportNumb
 	if by != nil {
 		n.BlockedBy = by
 	}
+	for _, check := range checks {
+		if check.Name == "spend support" && check.Status != checkPass &&
+			(slices.Contains(check.Blocks, quantity) || slices.Contains(check.Blocks, allDecisions)) {
+			n.Mean, n.Lo, n.Hi, n.Status, n.Reason = nil, nil, nil, statusUnknown, check.Reason
+		}
+	}
 	if ok && n.Mean != nil {
 		n.Status = statusTrusted
 	}
@@ -633,6 +639,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
+	_ = enc.Encode("estimate/raw-parameter-gate/v1")
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
 	for _, row := range rows {
@@ -692,6 +699,26 @@ func (a app) cachedEstimate() cachedEstimate {
 			return cachedEstimate{Cache: "missing", Reason: "no estimate yet: settlement writes it, or run subconscious estimate --refresh"}
 		}
 		return cachedEstimate{Cache: "unreadable", Reason: err.Error()}
+	}
+	for _, check := range rep.Checks {
+		if check.Name != "spend support" || check.Status == checkPass {
+			continue
+		}
+		if slices.Contains(check.Blocks, "N") || slices.Contains(check.Blocks, allDecisions) {
+			rep.System.N = withTrust(rep.System.N, rep.Checks, "N")
+			rep.System.Spend = withTrust(rep.System.Spend, rep.Checks, "N")
+			rep.System.Status, rep.System.BlockedBy = rep.System.N.Status, rep.System.N.BlockedBy
+		}
+		for i := range rep.Rules {
+			rule := &rep.Rules[i]
+			quantity := "U/" + rule.Rule
+			if slices.Contains(check.Blocks, quantity) || slices.Contains(check.Blocks, allDecisions) {
+				rule.C = withTrust(rule.C, rep.Checks, quantity)
+				rule.U = withTrust(rule.U, rep.Checks, quantity)
+				rule.UtilityPerWake = withTrust(rule.UtilityPerWake, rep.Checks, quantity)
+				rule.Status, rule.BlockedBy = rule.U.Status, rule.U.BlockedBy
+			}
+		}
 	}
 	c := cachedEstimate{Report: &rep, Cache: "current"}
 	exp, err := a.readExperiment()

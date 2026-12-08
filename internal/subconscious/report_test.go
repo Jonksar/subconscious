@@ -200,7 +200,7 @@ var zeroMean = regexp.MustCompile(`"mean":\s*0[,}]`)
 // estimator's, a rule blocked by a failing check is unknown with that check in
 // blocked_by, and nothing is trusted while a system check is not shown.
 func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
-	outs, rows := newDeployment(60).rows(t)
+	outs, rows := newDeployment(120).rows(t)
 	a := reportState(t, rows, 1e9)
 	exp := experiment{Period: 2, Settings: defaultExperimentSettings}
 	if err := writeJSON(filepath.Join(a.state, experimentFile), exp); err != nil {
@@ -243,7 +243,7 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	if rep.Waiting != nil {
 		t.Errorf("waiting with settled outcomes: %+v", rep.Waiting)
 	}
-	// Sixty clusters show no model-based system check, so nothing is trusted.
+	// Model-based system checks are not shown, so nothing is trusted.
 	for _, n := range []reportNumber{rep.System.N, rule.G, rule.C, rule.U} {
 		if n.Status == statusTrusted || len(n.BlockedBy) == 0 {
 			t.Errorf("trusted or unblocked with system checks not shown: %+v", n)
@@ -261,7 +261,8 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	failing := append(slices.Clone(passing), checkResult{Name: "placebo", Scope: rule.Rule, Status: checkFail,
 		Blocks: []string{"G/" + rule.Rule, "U/" + rule.Rule}})
 	blocked := reportRulesOf(outs, rows, x, fit, failing, "", opts.Model.Seed)[0]
-	if blocked.Status != statusUnknown || len(blocked.BlockedBy) != 1 || !strings.HasPrefix(blocked.BlockedBy[0], "placebo") {
+	if blocked.Status != statusUnknown || blocked.G.Mean == nil || blocked.C.Mean == nil || blocked.U.Mean == nil ||
+		len(blocked.BlockedBy) != 1 || !strings.HasPrefix(blocked.BlockedBy[0], "placebo") {
 		t.Errorf("failing placebo: %s %v", blocked.Status, blocked.BlockedBy)
 	}
 	ok := reportRulesOf(outs, rows, x, fit, passing, "", opts.Model.Seed)[0]
@@ -287,10 +288,100 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	}
 }
 
+func TestEstimateSpendQuantitiesNeedEverySourcePeriodSupported(t *testing.T) {
+	for _, counts := range [][2]int{{14, 15}, {15, 14}, {15, 15}} {
+		t.Run(fmt.Sprint(counts), func(t *testing.T) {
+			a := reportState(t, nil, settleT+3*day)
+			ledger := filepath.Join(a.state, "ledger.jsonl")
+			for period, count := range counts {
+				for _, delivered := range []bool{false, true} {
+					for i := range count {
+						cluster := fmt.Sprintf("p%d-%t-%d", period, delivered, i)
+						usd := 3 + float64(i*i)/10 + float64(period)
+						arm := armWithheld
+						if delivered {
+							arm, usd = armDelivered, .8*usd
+						}
+						checkinRows(t, ledger,
+							map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": cluster,
+								"period": period, "holdout": !delivered, "status": statusComplete, "usd": usd, "spend_usd": .2},
+							map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": cluster,
+								"agent": "mind", "stimulus": "prompt", "period": period, "arm": arm,
+								"status": statusComplete, "usd": usd, "operating_usd": .1, "window": []float64{settleT, settleT + day}})
+						if delivered {
+							checkinRows(t, ledger, map[string]any{"event": "started", "job": cluster, "cluster": cluster,
+								"agent": "mind", "stimulus": "prompt", "at": settleT + 100})
+						}
+					}
+				}
+			}
+			rows, err := a.settleLedger()
+			if err != nil {
+				t.Fatal(err)
+			}
+			outcomes := settledOutcomes(rows)
+			s := defaultCheckSettings()
+			s.Model.TargetPeriod = 2
+			d := newCheckData(outcomes, rows, s)
+			checks := []checkResult{}
+			for _, scope := range d.scopes {
+				checks = append(checks, d.spendSupport(scope))
+			}
+			fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{
+				"G/mind/prompt": {8, 10, 12}, "C/mind/prompt": {1, 2, 3}, "U/mind/prompt": {7, 8, 9},
+				"N/gross": {18, 20, 22}, "S": {3, 4, 5}, "N": {15, 16, 17},
+			}}}
+			x := newSettleIndex(settleInput{rows: rows, set: defaultClusterSettings, state: a.state})
+			payload := estimateReport{Checks: checks,
+				System: reportSystemOf(outcomes, fit, checks, "", .1),
+				Rules:  reportRulesOf(outcomes, rows, x, fit, checks, "", 1)}
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rep estimateReport
+			if err := json.Unmarshal(encoded, &rep); err != nil {
+				t.Fatal(err)
+			}
+			if len(rep.Rules) != 1 {
+				t.Fatalf("rules = %+v, want one rule", rep.Rules)
+			}
+			rule := rep.Rules[0]
+			thin := counts[0] == 14 || counts[1] == 14
+			for _, quantity := range []struct {
+				number       reportNumber
+				mean, lo, hi float64
+			}{{rep.System.N, 16, 15, 17}, {rep.System.Spend, 4, 3, 5}, {rule.C, 2, 1, 3},
+				{rule.U, 8, 7, 9}, {rule.UtilityPerWake, 16, 14, 18}} {
+				n := quantity.number
+				if thin {
+					if n.Mean != nil || n.Lo != nil || n.Hi != nil || n.Status != statusUnknown ||
+						n.Reason != "14 treated outcomes with an observed cost in a source period; spend intervals reach nominal coverage from 15" ||
+						!slices.ContainsFunc(n.BlockedBy, func(s string) bool { return strings.HasPrefix(s, "spend support (") }) {
+						t.Errorf("thin spend quantity remained visible: %+v", n)
+					}
+				} else if n.Mean == nil || *n.Mean != quantity.mean || n.Lo == nil || *n.Lo != quantity.lo ||
+					n.Hi == nil || *n.Hi != quantity.hi || n.Status != statusTrusted {
+					t.Errorf("supported spend quantity changed: %+v, want %v [%v, %v]", n, quantity.mean, quantity.lo, quantity.hi)
+				}
+			}
+			for _, quantity := range []struct {
+				number       reportNumber
+				mean, lo, hi float64
+			}{{rep.System.Gross, 20, 18, 22}, {rule.G, 10, 8, 12}} {
+				n := quantity.number
+				if n.Mean == nil || *n.Mean != quantity.mean || n.Lo == nil || *n.Lo != quantity.lo || n.Hi == nil || *n.Hi != quantity.hi {
+					t.Errorf("spend support changed gross saving: %+v", n)
+				}
+			}
+		})
+	}
+}
+
 func TestEstimateUtilityPerWakeUsesLatestCompletePeriod(t *testing.T) {
 	a := reportState(t, nil, settleT+3*day)
 	ledger := filepath.Join(a.state, "ledger.jsonl")
-	costs := []float64{3.1, 4.2, 5.6, 6.7, 8.9, 10.3, 12.8, 15.2, 18.6, 23.1, 29.7, 40.5}
+	costs := []float64{3.1, 4.2, 5.6, 6.7, 8.9, 10.3, 12.8, 15.2, 18.6, 23.1, 29.7, 40.5, 43.2, 46.7, 50.1, 55.8}
 	for period := 1; period <= 2; period++ {
 		wakes := 1
 		if period == 2 {
@@ -341,16 +432,16 @@ func TestEstimateUtilityPerWakeUsesLatestCompletePeriod(t *testing.T) {
 				t.Fatalf("rules = %+v, want both rules", rep.Rules)
 			}
 			for _, rule := range rep.Rules {
-				period, wakes := 2, 120
+				period, wakes := 2, 160
 				if rule.SubMind == "earlier" {
-					period, wakes = 1, 12
+					period, wakes = 1, 16
 				}
 				if rule.U.Mean == nil {
 					t.Fatalf("utility unavailable: model %+v, rule %+v", rep.Model, rule)
 				}
 				if rule.WakeRatePeriod == nil || *rule.WakeRatePeriod != period || rule.Wakes != wakes ||
-					rule.Clusters[armDelivered] != 24 || rule.Clusters[armWithheld] != 24 || rule.UtilityPerWake.Mean == nil ||
-					math.Abs(*rule.UtilityPerWake.Mean-*rule.U.Mean*24/float64(wakes)) > 1e-12 {
+					rule.Clusters[armDelivered] != 32 || rule.Clusters[armWithheld] != 32 || rule.UtilityPerWake.Mean == nil ||
+					math.Abs(*rule.UtilityPerWake.Mean-*rule.U.Mean*32/float64(wakes)) > 1e-12 {
 					t.Fatalf("utility per wake did not use latest complete period %d: %+v", period, rule)
 				}
 			}
@@ -765,6 +856,76 @@ func TestDashboardStaleEstimateKeepsNumbersWithoutCurrentTrust(t *testing.T) {
 	}
 }
 
+func TestDashboardCachedThinSpendHidesHistoricalNumbersWithoutWriting(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stale=%t", stale), func(t *testing.T) {
+			testAgentsDir(t)
+			a := reportState(t, nil, 1.7e9)
+			rep, err := a.buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			mean, lo, hi := 1.25, .25, 2.25
+			number := reportNumber{Mean: &mean, Lo: &lo, Hi: &hi, Status: statusTrusted, BlockedBy: []string{}}
+			rep.System = reportSystem{N: number, Spend: number, Gross: number, Status: statusTrusted, BlockedBy: []string{}}
+			rep.Rules = []reportRule{{Rule: "mind/prompt", G: number, C: number, U: number, UtilityPerWake: number,
+				Status: statusTrusted, BlockedBy: []string{}}}
+			rep.Checks = []checkResult{
+				{Name: "spend support", Scope: "system", Status: checkNotShown, Reason: "thin system spend", Blocks: []string{"N"}},
+				{Name: "spend support", Scope: "mind/prompt", Status: checkNotShown, Reason: "thin rule spend", Blocks: []string{"U/mind/prompt"}},
+			}
+			if stale {
+				rep.Inputs = "previous-report-algorithm"
+			}
+			if err := writeJSON(a.estimatePath(), rep); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(a.estimatePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := dashboardHTTPRequest(a.dashboardHandler("127.0.0.1", "7843"), "GET", "/data.json", "localhost:7843", "")
+			var body struct {
+				Estimate cachedEstimate `json:"estimate"`
+			}
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Report == nil {
+				t.Fatalf("dashboard response %d: %s", response.Code, response.Body)
+			}
+			got := body.Estimate.Report
+			wantCache, wantGrossStatus, wantBlockers := "current", statusTrusted, 1
+			if stale {
+				wantCache, wantGrossStatus, wantBlockers = "stale", statusUnknown, 2
+			}
+			if body.Estimate.Cache != wantCache || len(got.Rules) != 1 || got.System.Status != statusUnknown || got.Rules[0].Status != statusUnknown {
+				t.Fatalf("cache retained thin aggregate trust: %+v", body.Estimate)
+			}
+			rule := got.Rules[0]
+			for _, quantity := range []struct {
+				number reportNumber
+				reason string
+			}{{got.System.N, "thin system spend"}, {got.System.Spend, "thin system spend"},
+				{rule.C, "thin rule spend"}, {rule.U, "thin rule spend"}, {rule.UtilityPerWake, "thin rule spend"}} {
+				n := quantity.number
+				if n.Mean != nil || n.Lo != nil || n.Hi != nil || n.Status != statusUnknown || n.Reason != quantity.reason || len(n.BlockedBy) != wantBlockers {
+					t.Errorf("cached thin quantity remained visible: %+v", n)
+				}
+			}
+			if !slices.Equal(got.System.BlockedBy, got.System.N.BlockedBy) || !slices.Equal(rule.BlockedBy, rule.U.BlockedBy) {
+				t.Errorf("aggregate blockers differ from hidden quantity: system %+v, rule %+v", got.System, rule)
+			}
+			for _, n := range []reportNumber{got.System.Gross, rule.G} {
+				if n.Mean == nil || *n.Mean != mean || n.Lo == nil || *n.Lo != lo || n.Hi == nil || *n.Hi != hi || n.Status != wantGrossStatus {
+					t.Errorf("spend support changed cached gross saving: %+v", n)
+				}
+			}
+			after, err := os.ReadFile(a.estimatePath())
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("request changed the persisted estimate: %v", err)
+			}
+		})
+	}
+}
+
 func TestEstimateCacheTracksSettledInputsAndPreservesReasons(t *testing.T) {
 	a := reportState(t, nil, 1.7e9)
 	ledger := filepath.Join(a.state, "ledger.jsonl")
@@ -773,6 +934,7 @@ func TestEstimateCacheTracksSettledInputsAndPreservesReasons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rep.Checks = []checkResult{{Name: "audit", Status: checkPass, Blocks: []string{allDecisions}}}
 	mean, lo, hi := 1.25, .25, 2.25
 	rep.Rules = []reportRule{{Rule: "mind/prompt", Status: statusTrusted, BlockedBy: []string{"rule summary blocker"}, Reason: "rule summary reason"}}
 	rep.System.Status, rep.System.BlockedBy = statusUnknown, []string{"system summary blocker"}

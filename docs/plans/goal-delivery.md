@@ -366,21 +366,22 @@ sub-minds or sessions. One adapter (`settle.go` and the report) translates betwe
 | `policy` (stage 2) | Bayesian bandit: probability-matching (Thompson) allocation with a floor and a ceiling, posterior-threshold stopping | Calls, Withholding, Wakes | posterior per arm → allocation probabilities, decisions |
 | `budget` (stage 2) | Budgeted exploration (knapsack-constrained sampling) | Exploration budget | costs, cap → sampling shares |
 
-Each module is tested against a reference before it is trusted: published examples or a
-reference implementation run offline (Stan, R `lme4`, `statsmodels`).
+Current checks use published examples, worked formulas and simulated data; they do not
+establish agreement with an independent statistical implementation.
 
 **Library review (2026-12-07).** Three reviews found no maintained pure-Go library that replaces a
-module, so the reuse is of methods and reference numbers:
+module, so the reuse is of established methods and reference formulas:
 
 - Sampler: no Go NUTS with adaptation, divergence counts and a seedable generator (infergo lacks
   all three; gonum has random-walk Metropolis only; Stan needs a toolchain or a browser WASM
-  host). Keep ours. Add bulk and tail effective sample size (Vehtari et al.) to the fit gate, and
-  compare posteriors with CmdStan on simulated data in a development-only test.
+  host). Keep ours. Bulk and tail effective sample size (Vehtari et al.) are part of the fit
+  gate. A posterior comparison with CmdStan on simulated data remains future development-only
+  validation.
 - Statistics: gonum supplies chi-square, Kolmogorov-Smirnov, moments and quantiles. Equivalence
   tests, delta adjustment, power, calibration and the censored likelihood are small modules
-  validated against `bayestestR`/`TOSTER`, `mice`, `clusterPower`/`simr`, the R `SBC` package and
-  `survreg`/`brms`. A fixture file of numbers produced by R and Stan is committed, and the Go
-  tests reproduce it.
+  checked in Go against definitions, worked formulas, a published ICC example and simulation
+  calibration/coverage. No independent R/Stan comparison or R/Stan-generated reference fixture
+  is committed.
 - Git: `go-git` reads linked worktrees fully only in its v6 beta, has no squash-merge detection
   and adds a large dependency tree to replace four file reads. Keep the file reader; a reftable
   repository reports the task as unknown. Acceptance shells out to `gh`, then `git cherry`.

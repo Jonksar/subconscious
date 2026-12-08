@@ -743,8 +743,7 @@ func collectDraws(res []chainResult, target logDensity, quantities func(logDensi
 	if ds.Divergences > 0 {
 		return fmt.Errorf("model: %d divergent transitions after warm-up", ds.Divergences)
 	}
-	for _, name := range sortedKeys(perChain) {
-		chains := perChain[name]
+	check := func(name string, chains [][]float64) error {
 		for _, ch := range chains {
 			if len(ch) != len(chains[0]) {
 				return fmt.Errorf("model: %s is not defined in every draw", name)
@@ -776,8 +775,26 @@ func collectDraws(res []chainResult, target logDensity, quantities func(logDensi
 		if len(bad) > 0 {
 			return fmt.Errorf("model: %s: %s", name, strings.Join(bad, ", "))
 		}
+		return nil
+	}
+	for _, name := range sortedKeys(perChain) {
+		chains := perChain[name]
+		if err := check(name, chains); err != nil {
+			return err
+		}
 		for _, ch := range chains {
 			ds.Draws[name] = append(ds.Draws[name], ch...)
+		}
+	}
+	for i := range target.dim() {
+		chains := make([][]float64, len(res))
+		for c, ch := range res {
+			for _, q := range ch.draws {
+				chains[c] = append(chains[c], q[i])
+			}
+		}
+		if err := check(fmt.Sprintf("parameter[%d]", i), chains); err != nil {
+			return err
 		}
 	}
 	return nil
