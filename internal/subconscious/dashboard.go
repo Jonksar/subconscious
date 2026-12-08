@@ -102,10 +102,42 @@ type dashboardCacheEntry struct {
 }
 
 func (a app) dashboardHandler(host, port string) http.Handler {
+	memo := dashboardTranscriptMemo{}
+	return a.dashboardHandlerWithValidator(host, port, func() cachedEstimate { return a.cachedEstimateWith(memo.readSteps) })
+}
+
+func (a app) dashboardHandlerWithValidator(host, port string, validate func() cachedEstimate) http.Handler {
 	var mu sync.Mutex
 	cache := map[dashboardFilter]dashboardCacheEntry{}
 	var snapshot, estimateSources string
 	var estimate cachedEstimate
+	var validating bool
+	checkEstimate := func(sources string) cachedEstimate {
+		if sources == estimateSources && estimate.Cache != "" && !(estimate.Cache == "current" && estimate.Report != nil && estimate.Report.expired(dashboardTime(a.clock()))) {
+			return estimate
+		}
+		if !validating {
+			validating = true
+			go func(sources string) {
+				for {
+					result := validate()
+					latest := a.dashboardEstimateSources()
+					mu.Lock()
+					estimate, estimateSources = result, sources
+					if latest == sources {
+						validating = false
+						mu.Unlock()
+						return
+					}
+					sources = latest
+					mu.Unlock()
+				}
+			}(sources)
+		}
+		pending := a.storedEstimate().stale("checking the estimate against current inputs")
+		pending.Cache = "checking"
+		return pending
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -140,14 +172,10 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 				mu.Lock()
 				defer mu.Unlock()
 				sources := a.dashboardEstimateSources()
-				if sources != estimateSources || estimate.Cache == "" || estimate.Cache == "current" && estimate.Report != nil && estimate.Report.expired(dashboardTime(a.clock())) {
-					estimate = a.cachedEstimate()
-					estimateSources = sources
-				}
-				sourceOnly := true
-				for attempt := range 3 {
+				currentEstimate := checkEstimate(sources)
+				for range 3 {
 					now := time.Now()
-					current, err := a.dashboardSnapshot(now, estimate)
+					current, err := a.dashboardSnapshot(now, currentEstimate)
 					if err != nil {
 						return dashboardCacheEntry{}, err
 					}
@@ -158,7 +186,7 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 					entry, ok := cache[filter]
 					after := current
 					if !ok {
-						data, err := a.dashboardData(filter, now, estimate)
+						data, err := a.dashboardData(filter, now, currentEstimate)
 						if err != nil {
 							return dashboardCacheEntry{}, err
 						}
@@ -166,38 +194,27 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 						if err != nil {
 							return dashboardCacheEntry{}, err
 						}
-						after, err = a.dashboardSnapshot(time.Now(), estimate)
+						after, err = a.dashboardSnapshot(time.Now(), currentEstimate)
 						if err != nil {
 							return dashboardCacheEntry{}, err
 						}
 						entry = dashboardCacheEntry{body: body, etag: `"` + contentID([]any{current, filter}) + `"`}
 					}
-					sourceOnly = sourceOnly && after == current
-					if latest := a.dashboardEstimateSources(); latest != sources {
-						clear(cache)
-						if attempt == 2 && sourceOnly {
-							var data dashboardPayload
-							if err := json.Unmarshal(entry.body, &data); err != nil {
-								return dashboardCacheEntry{}, err
-							}
-							// A dashboard response carries the trust of a validation completed during that request.
-							// Inputs that change after that validation are picked up by the next poll (5 s); the response is not cached.
-							// This is the accepted limit: a read-only page cannot be atomic with a ledger other processes append to.
-							data.Estimate = a.cachedEstimate()
-							entry.body, err = json.Marshal(data)
-							if err != nil {
-								return dashboardCacheEntry{}, err
-							}
-							entry.etag = `"` + contentID(entry.body) + `"`
-							return entry, nil
-						}
-						sources = latest
-						estimate = a.cachedEstimate()
-						estimateSources = sources
-						continue
-					}
 					if after != current {
 						continue
+					}
+					if latest := a.dashboardEstimateSources(); latest != sources {
+						var data dashboardPayload
+						if err := json.Unmarshal(entry.body, &data); err != nil {
+							return dashboardCacheEntry{}, err
+						}
+						data.Estimate = checkEstimate(latest)
+						entry.body, err = json.Marshal(data)
+						if err != nil {
+							return dashboardCacheEntry{}, err
+						}
+						entry.etag = `"` + contentID(entry.body) + `"`
+						return entry, nil
 					}
 					if !ok {
 						if len(cache) >= 64 {

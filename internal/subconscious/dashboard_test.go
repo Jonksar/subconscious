@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -291,8 +290,7 @@ func TestDashboardLegacyUsageStaysUnpricedWithMatchingCard(t *testing.T) {
 
 func dashboardJSON(t *testing.T, a app, query string) dashboardPayload {
 	t.Helper()
-	w := httptest.NewRecorder()
-	a.dashboardHandler("127.0.0.1", "7843").ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:7843/data.json?"+query, nil))
+	w := dashboardHTTPRequest(a.dashboardHandler("127.0.0.1", "7843"), "GET", "/data.json?"+query, "127.0.0.1:7843", "")
 	var data dashboardPayload
 	if w.Code != 200 {
 		t.Fatalf("GET data = %d, %s", w.Code, w.Body)

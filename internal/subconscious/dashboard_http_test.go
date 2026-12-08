@@ -8,16 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-func dashboardHTTPRequest(handler http.Handler, method, target, host, etag string) *httptest.ResponseRecorder {
+func dashboardImmediateHTTPRequest(handler http.Handler, method, target, host, etag string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, target, nil)
 	request.Host = host
 	if etag != "" {
@@ -26,6 +24,19 @@ func dashboardHTTPRequest(handler http.Handler, method, target, host, etag strin
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+// Most HTTP assertions exercise the settled view; latency tests use the immediate request.
+func dashboardHTTPRequest(handler http.Handler, method, target, host, etag string) *httptest.ResponseRecorder {
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		response := dashboardImmediateHTTPRequest(handler, method, target, host, etag)
+		var body dashboardPayload
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Cache != "checking" || time.Now().After(deadline) {
+			return response
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestDashboardRejectsUnboundHostsAndWrites(t *testing.T) {
@@ -569,153 +580,6 @@ func TestDashboardInvalidatesEstimateBodyForExternalInputsAndExpiry(t *testing.T
 	}
 }
 
-func TestDashboardRevalidatesEstimateAfterInputsChangeDuringRequest(t *testing.T) {
-	for _, target := range []string{"/data.json", "/data.json?days=7"} {
-		t.Run(target, func(t *testing.T) {
-			testAgentsDir(t)
-			a := reportState(t, nil, 1.7e9)
-			original := stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)
-			root := stepsRoot(t, []string{original}, nil)
-			rep, err := a.buildEstimate(quickReportOptions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			rep.System.Status, rep.System.N.Status = statusTrusted, statusTrusted
-			if err := writeJSON(a.estimatePath(), rep); err != nil {
-				t.Fatal(err)
-			}
-			var changes []string
-			a.now = func() float64 {
-				if len(changes) > 0 {
-					contractFile(t, filepath.Join(root, "p", "s1.jsonl"), changes[0])
-					changes = changes[1:]
-				}
-				return 1.7e9
-			}
-			handler := a.dashboardHandler("127.0.0.1", "7843")
-			first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
-			var body dashboardPayload
-			if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" ||
-				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusTrusted {
-				t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
-			}
-			outside := original + "\n" + stepLine("outside", "m", time.Unix(1_700_000_060, 0), nil) + "\n"
-			changes = []string{outside, outside + stepLine("changed", "other", time.Unix(1_699_999_999, 0), nil) + "\n"}
-			second := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", first.Header().Get("ETag"))
-			if len(changes) != 0 {
-				t.Fatal("request did not reach both input mutations")
-			}
-			if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
-				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
-				t.Fatalf("changed inputs retained cached trust: %d %s", second.Code, second.Body)
-			}
-			third := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", first.Header().Get("ETag"))
-			if third.Code != http.StatusOK || json.Unmarshal(third.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
-				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
-				t.Fatalf("later poll retained cached trust: %d %s", third.Code, third.Body)
-			}
-			if fourth := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", third.Header().Get("ETag")); fourth.Code != http.StatusNotModified {
-				t.Fatalf("stable stale report was not cached: %d %s", fourth.Code, fourth.Body)
-			}
-		})
-	}
-}
-
-func TestDashboardServesEstimateDuringContinuousSourceChanges(t *testing.T) {
-	for _, target := range []string{"/data.json", "/data.json?days=7"} {
-		t.Run(target, func(t *testing.T) {
-			testAgentsDir(t)
-			a := reportState(t, nil, 1.7e9)
-			original := stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)
-			root := stepsRoot(t, []string{original}, nil)
-			rep, err := a.buildEstimate(quickReportOptions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			mean, lo, hi := 1.25, .25, 2.25
-			number := reportNumber{Mean: &mean, Lo: &lo, Hi: &hi, Status: statusTrusted,
-				BlockedBy: []string{"quantity blocker"}, Reason: "quantity reason"}
-			rep.System = reportSystem{N: number, Gross: number, HoldoutMean: number, NonHoldoutMean: number, Spend: number,
-				Status: statusTrusted, BlockedBy: []string{"system blocker"}}
-			rep.Rules = []reportRule{{Rule: "mind/prompt", G: number, C: number, U: number, Learning: number, UtilityPerWake: number,
-				Status: statusTrusted, BlockedBy: []string{"rule blocker"}, Reason: "rule reason"}}
-			rep.System.Spend.Status, rep.Rules[0].Learning.Status = statusUnknown, statusUnknown
-			rep.Checks = []checkResult{{Name: "audit", Status: checkPass, Blocks: []string{allDecisions}}}
-			if err := writeJSON(a.estimatePath(), rep); err != nil {
-				t.Fatal(err)
-			}
-			before, err := os.ReadFile(a.estimatePath())
-			if err != nil {
-				t.Fatal(err)
-			}
-			active, appends := false, 0
-			transcript := original + "\n"
-			a.now = func() float64 {
-				if active {
-					appends++
-					at := time.Unix(1_700_000_060, 0)
-					if appends == 3 {
-						at = time.Unix(1_699_999_999, 0)
-					}
-					transcript += stepLine(fmt.Sprintf("append-%d", appends), "m", at, nil) + "\n"
-					contractFile(t, filepath.Join(root, "p", "s1.jsonl"), transcript)
-				}
-				return 1.7e9
-			}
-			handler := a.dashboardHandler("127.0.0.1", "7843")
-			first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
-			var body dashboardPayload
-			if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" ||
-				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusTrusted {
-				t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
-			}
-			active = true
-			second := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", first.Header().Get("ETag"))
-			if appends != 3 {
-				t.Fatalf("source changes did not reach final in-window mutation: %d", appends)
-			}
-			if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
-				body.Estimate.Reason != "report inputs changed since this estimate was generated" || body.Estimate.Report == nil || len(body.Estimate.Report.Rules) != 1 ||
-				second.Header().Get("ETag") == first.Header().Get("ETag") {
-				t.Fatalf("active transcripts retained response trust: %d %s", second.Code, second.Body)
-			}
-			got := body.Estimate.Report
-			blocker := "estimate cache is stale: report inputs changed since this estimate was generated"
-			for _, n := range []reportNumber{got.System.N, got.System.Gross, got.System.HoldoutMean, got.System.NonHoldoutMean, got.System.Spend,
-				got.Rules[0].G, got.Rules[0].C, got.Rules[0].U, got.Rules[0].Learning, got.Rules[0].UtilityPerWake} {
-				if n.Status != statusUnknown || n.Reason != "quantity reason" || !slices.Equal(n.BlockedBy, []string{"quantity blocker", blocker}) ||
-					n.Mean == nil || *n.Mean != mean || n.Lo == nil || *n.Lo != lo || n.Hi == nil || *n.Hi != hi {
-					t.Errorf("churn response lost historical quantity or retained trust: %+v", n)
-				}
-			}
-			if got.System.Status != statusUnknown || got.Rules[0].Status != statusUnknown || got.Rules[0].Reason != "rule reason" ||
-				!slices.Equal(got.System.BlockedBy, []string{"system blocker", blocker}) || !slices.Equal(got.Rules[0].BlockedBy, []string{"rule blocker", blocker}) {
-				t.Fatalf("churn response lost summary reasons or retained trust: system %+v, rule %+v", got.System, got.Rules[0])
-			}
-			active = false
-			third := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", second.Header().Get("ETag"))
-			if third.Code != http.StatusOK || json.Unmarshal(third.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
-				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
-				t.Fatalf("active transcript response retained cached trust: %d %s", third.Code, third.Body)
-			}
-			contractFile(t, filepath.Join(root, "p", "s1.jsonl"), original+"\n")
-			fourth := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", third.Header().Get("ETag"))
-			if fourth.Code != http.StatusOK || json.Unmarshal(fourth.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" ||
-				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusTrusted || body.Estimate.Report.Rules[0].U.Status != statusTrusted ||
-				!slices.Equal(body.Estimate.Report.System.N.BlockedBy, []string{"quantity blocker"}) {
-				t.Fatalf("stable inputs retained churn demotion: %d %s", fourth.Code, fourth.Body)
-			}
-			if fifth := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", fourth.Header().Get("ETag")); fifth.Code != http.StatusNotModified {
-				t.Fatalf("stable estimate was not cached: %d %s", fifth.Code, fifth.Body)
-			}
-			after, err := os.ReadFile(a.estimatePath())
-			if err != nil || !bytes.Equal(before, after) {
-				t.Fatalf("churn response changed persisted estimate: %v", err)
-			}
-		})
-	}
-}
-
 func TestDashboardInvalidatesEstimateBodyForPersistedWakeCount(t *testing.T) {
 	testAgentsDir(t)
 	f := newSettleFixture(t)
@@ -769,144 +633,17 @@ func TestDashboardInvalidatesEstimateBodyForPersistedWakeCount(t *testing.T) {
 	}
 }
 
-func TestDashboardServesEstimateDuringOutsideWindowTranscriptAppends(t *testing.T) {
-	testAgentsDir(t)
-	a := reportState(t, nil, 1.7e9)
-	root := stepsRoot(t, []string{stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)}, nil)
-	if _, err := a.refreshEstimate(quickReportOptions()); err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.OpenFile(filepath.Join(root, "p", "s1.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	appends := 0
-	a.now = func() float64 {
-		appends++
-		if _, err := file.WriteString(stepLine(fmt.Sprintf("append-%d", appends), "m", time.Unix(1_700_000_060, 0), nil) + "\n"); err != nil {
-			t.Fatal(err)
-		}
-		return 1.7e9
-	}
-	handler := a.dashboardHandler("127.0.0.1", "7843")
-	first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
-	var body dashboardPayload
-	if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" || body.Estimate.Reason != "" {
-		t.Fatalf("active outside-window transcript prevented response: %d %s", first.Code, first.Body)
-	}
-	for _, added := range []string{filepath.Join(root, "p", "later.jsonl"), filepath.Join(root, "p", "s1", "subagents", "agent-later.jsonl")} {
-		contractFile(t, added, stepLine(added, "m", time.Unix(1_700_000_060, 0), nil)+"\n")
-	}
-	second := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", first.Header().Get("ETag"))
-	if second.Code != http.StatusNotModified {
-		t.Fatalf("active transcript cache = %d, appends %d", second.Code, appends)
-	}
-}
-
-func TestDashboardPreservesStaleEstimateReasonDuringSourceChanges(t *testing.T) {
-	testAgentsDir(t)
-	a := reportState(t, nil, 1.7e9)
-	original := stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)
-	root := stepsRoot(t, []string{original}, nil)
-	rep, err := a.buildEstimate(quickReportOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestDashboardPreservesStaleEstimateReasonAfterValidation(t *testing.T) {
+	a, _ := dashboardValidationFixture(t)
+	rep := a.storedEstimate().Report
 	rep.Generated = rep.Generated.Add(-rep.Window[1].Sub(rep.Window[0]))
 	if err := writeJSON(a.estimatePath(), rep); err != nil {
 		t.Fatal(err)
 	}
-	appends := 0
-	transcript := original + "\n"
-	a.now = func() float64 {
-		appends++
-		transcript += stepLine(fmt.Sprintf("append-%d", appends), "m", time.Unix(1_700_000_060, 0), nil) + "\n"
-		contractFile(t, filepath.Join(root, "p", "s1.jsonl"), transcript)
-		return 1.7e9
-	}
-	response := dashboardHTTPRequest(a.dashboardHandler("127.0.0.1", "7843"), "GET", "/data.json", "localhost:7843", "")
-	if appends < 3 {
-		t.Fatalf("source changes did not reach repeated validation: %d", appends)
-	}
-	var body dashboardPayload
-	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
-		body.Estimate.Reason != "estimate generation falls outside the report window" || body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
-		t.Fatalf("source churn replaced specific stale reason: %d %s", response.Code, response.Body)
-	}
-}
-
-func TestDashboardReadsEstimateTranscriptsOnceAndReusesUnchangedPolls(t *testing.T) {
-	mkfifo, err := exec.LookPath("mkfifo")
-	if err != nil {
-		t.Skip("mkfifo unavailable")
-	}
-	testAgentsDir(t)
-	a := reportState(t, nil, 1.7e9)
-	line := stepLine("main", "m", time.Unix(1_699_999_999, 0), nil) + "\n"
-	root := stepsRoot(t, []string{strings.TrimSpace(line)}, nil)
-	if _, err := a.refreshEstimate(quickReportOptions()); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(root, "p", "s1.jsonl")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command(mkfifo, "-m", "600", path).CombinedOutput(); err != nil {
-		t.Fatalf("mkfifo: %v: %s", err, out)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if file, err := os.OpenFile(path, os.O_RDWR, 0); err == nil {
-			_ = file.Close()
-		}
-	})
-	written := make(chan error, 1)
-	go func() {
-		file, err := os.OpenFile(path, os.O_WRONLY, 0)
-		if err == nil {
-			_, err = file.WriteString(line)
-			if err == nil {
-				err = os.Chtimes(path, info.ModTime(), info.ModTime())
-			}
-			_ = file.Close()
-		}
-		written <- err
-	}()
 	handler := a.dashboardHandler("127.0.0.1", "7843")
-	request := func(target, etag string) *httptest.ResponseRecorder {
-		t.Helper()
-		done := make(chan *httptest.ResponseRecorder, 1)
-		go func() { done <- dashboardHTTPRequest(handler, "GET", target, "localhost:7843", etag) }()
-		select {
-		case response := <-done:
-			return response
-		case <-time.After(2 * time.Second):
-			t.Fatalf("dashboard request %s (conditional %t) reopened the transcript after its single supplied read", target, etag != "")
-			return nil
-		}
-	}
-	first := request("/data.json", "")
-	if err := <-written; err != nil {
-		t.Fatal(err)
-	}
-	after, err := os.Stat(path)
-	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) || after.Mode() != info.Mode() {
-		t.Fatalf("FIFO fixture changed source metadata: before %v, after %v, error %v", info, after, err)
-	}
-	var body dashboardPayload
-	if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
-		t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
-	}
-	if second := request("/data.json", first.Header().Get("ETag")); second.Code != http.StatusNotModified {
-		t.Fatalf("unchanged poll = %d: %s", second.Code, second.Body)
-	}
-	other := request("/data.json?days=7", "")
-	if other.Code != http.StatusOK || json.Unmarshal(other.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
-		t.Fatalf("new filter reread estimate inputs: %d %s", other.Code, other.Body)
+	got := dashboardAwaitValidation(t, handler, "stale")
+	if got.Reason != "estimate generation falls outside the report window" || got.Report.System.N.Status != statusUnknown {
+		t.Fatalf("validation replaced specific stale reason: %+v", got)
 	}
 }
 

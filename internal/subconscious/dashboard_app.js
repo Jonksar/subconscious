@@ -268,7 +268,7 @@
       "system-clusters-detail",
       system ? "Complete · censored · missing; " + number(system.clusters_per_arm.holdout) + " holdout, " + number(system.clusters_per_arm["non-holdout"]) + " non-holdout" : "Complete, censored, missing",
     );
-    const waiting = rep?.waiting;
+    const waiting = cached.cache === "checking" ? null : rep?.waiting;
     $("estimate-empty").hidden = !waiting;
     if (waiting)
       write(

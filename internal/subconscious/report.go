@@ -692,11 +692,11 @@ func (a app) refreshEstimate(opts reportOptions) (estimateReport, error) {
 // cachedEstimate serves stored estimates without fitting in the request.
 type cachedEstimate struct {
 	Report *estimateReport `json:"report"`
-	Cache  string          `json:"cache"` // missing, unreadable, stale, current
+	Cache  string          `json:"cache"` // missing, unreadable, stale, checking, current
 	Reason string          `json:"reason,omitempty"`
 }
 
-func (a app) cachedEstimate() cachedEstimate {
+func (a app) storedEstimate() cachedEstimate {
 	var rep estimateReport
 	if err := readJSON(a.estimatePath(), &rep); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -724,7 +724,19 @@ func (a app) cachedEstimate() cachedEstimate {
 			}
 		}
 	}
-	c := cachedEstimate{Report: &rep, Cache: "current"}
+	return cachedEstimate{Report: &rep, Cache: "current"}
+}
+
+func (a app) cachedEstimate() cachedEstimate {
+	return a.cachedEstimateWith(readStepsWith)
+}
+
+func (a app) cachedEstimateWith(readSteps func(string, time.Time, time.Time, priceBook) ([]mainStep, stepCoverage)) cachedEstimate {
+	c := a.storedEstimate()
+	if c.Report == nil {
+		return c
+	}
+	rep := c.Report
 	exp, err := a.readExperiment()
 	if err != nil {
 		c.Reason = "cannot read current estimate inputs: " + err.Error()
@@ -732,7 +744,7 @@ func (a app) cachedEstimate() cachedEstimate {
 		c.Reason = "cannot read current estimate inputs: " + err.Error()
 	} else {
 		book, bookErr := readPrices()
-		steps, coverage := readStepsWith(transcriptRoot(), rep.Window[0], rep.Window[1].Truncate(time.Second).Add(time.Second), book)
+		steps, coverage := readSteps(transcriptRoot(), rep.Window[0], rep.Window[1].Truncate(time.Second).Add(time.Second), book)
 		x := newSettleIndex(settleInput{rows: rows, set: exp.clusterSettings(), now: seconds(rep.Window[1]), state: a.state, book: book, steps: steps, coverage: &coverage})
 		recon, reconErr := reconcile(x, seconds(rep.Window[0]), seconds(rep.Window[1]))
 		if a.reportInputs(exp, x, coverage, recon, rep.Window, bookErr, reconErr) != rep.Inputs {
@@ -742,7 +754,14 @@ func (a app) cachedEstimate() cachedEstimate {
 		}
 	}
 	if c.Reason != "" {
-		c.Cache = "stale"
+		return c.stale(c.Reason)
+	}
+	return c
+}
+
+func (c cachedEstimate) stale(reason string) cachedEstimate {
+	c.Cache, c.Reason = "stale", reason
+	if rep := c.Report; rep != nil {
 		untrust := func(status *string, blockedBy *[]string) {
 			if *status == statusTrusted {
 				*status = statusUnknown

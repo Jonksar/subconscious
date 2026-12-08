@@ -573,6 +573,7 @@ func (x *settleIndex) attributeSteps() {
 		base, ok := bases[repo]
 		if !ok {
 			base = defaultBranch(repo)
+			bases[repo] = base
 		}
 		x.stepTask[i] = x.attributed(taskOfBranch(st.session, repo, branch, base))
 	}

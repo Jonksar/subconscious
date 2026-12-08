@@ -307,6 +307,10 @@ func discoverTranscripts(root string, coverage *stepCoverage) ([]string, map[str
 }
 
 func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep, stepCoverage) {
+	return readStepsFrom(root, from, to, book, readTranscriptFile)
+}
+
+func readStepsFrom(root string, from, to time.Time, book priceBook, read func(string) transcriptFile) ([]mainStep, stepCoverage) {
 	coverage := stepCoverage{Unreadable: []string{}, from: from, to: to}
 	mains, subagents := discoverTranscripts(root, &coverage)
 	coverage.mainPaths = mains
@@ -323,43 +327,84 @@ func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep,
 	var steps []mainStep
 	for _, path := range mains {
 		session := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		steps = readStepFile(path, path, session, false, from, to, book, seenIn(path), &coverage, steps)
+		steps = appendStepFile(read(path), path, path, session, false, from, to, book, seenIn(path), &coverage, steps)
 	}
 	transcripts := slices.Sorted(maps.Keys(subagents))
 	for _, transcript := range transcripts {
 		session := strings.TrimSuffix(filepath.Base(transcript), ".jsonl")
 		for _, path := range subagents[transcript] {
 			coverage.SubagentFiles++
-			steps = readStepFile(path, transcript, session, true, from, to, book, seenIn(transcript), &coverage, steps)
+			steps = appendStepFile(read(path), path, transcript, session, true, from, to, book, seenIn(transcript), &coverage, steps)
 		}
 	}
 	slices.SortStableFunc(steps, func(x, y mainStep) int { return x.at.Compare(y.at) })
 	return steps, coverage
 }
 
-// readStepFile appends one transcript's steps. A main transcript's sidechain
-// lines are skipped: subagent steps are read from their own files.
-func readStepFile(path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]int, coverage *stepCoverage, steps []mainStep) []mainStep {
+// A transcript is decoded before pricing so dashboard validation can reuse it
+// when the price card changes without reopening unchanged transcript files.
+type transcriptRecord struct {
+	line     transcriptLine
+	bad      bool
+	toolUses []string
+	usage    *stepUsage
+	noUsage  bool
+}
+
+type transcriptFile struct {
+	records []transcriptRecord
+	err     error
+}
+
+func readTranscriptFile(path string) transcriptFile {
 	file, err := os.Open(path)
 	if err != nil {
-		coverage.Unreadable = append(coverage.Unreadable, path)
-		coverage.gaps = append(coverage.gaps, stepGap{session: session, reason: "unreadable transcript"})
-		return steps
+		return transcriptFile{err: err}
 	}
 	defer file.Close()
+	var data transcriptFile
 	reader := bufio.NewReaderSize(file, 1<<20)
-	bounded := !from.IsZero() || !to.IsZero()
 	for {
 		line, err := reader.ReadBytes('\n')
-		var l transcriptLine
-		if len(bytes.TrimSpace(line)) > 0 && json.Unmarshal(line, &l) != nil {
-			coverage.BadLines++
-			var stamp struct {
-				Timestamp time.Time `json:"timestamp"`
+		if len(bytes.TrimSpace(line)) > 0 {
+			var record transcriptRecord
+			record.bad = json.Unmarshal(line, &record.line) != nil
+			if record.bad {
+				var stamp struct {
+					Timestamp time.Time `json:"timestamp"`
+				}
+				_ = json.Unmarshal(line, &stamp)
+				record.line.Timestamp = stamp.Timestamp
 			}
-			_ = json.Unmarshal(line, &stamp)
-			coverage.gaps = append(coverage.gaps, stepGap{session: session, at: stamp.Timestamp, reason: "unparsed transcript call"})
-		} else if len(bytes.TrimSpace(line)) > 0 {
+			if !record.bad && record.line.Type == "assistant" && !record.line.IsMeta && record.line.Message.ID != "" && record.line.Message.Model != "<synthetic>" {
+				record.toolUses = toolUseIDs(record.line.Message.Content)
+				usage := bytes.TrimSpace(record.line.Message.Usage)
+				record.noUsage = len(usage) == 0 || string(usage) == "null"
+				record.usage = decodeStepUsage(usage)
+			}
+			record.line.Message.Content, record.line.Message.Usage = nil, nil
+			if record.bad || record.line.Type == "assistant" || record.line.Type == "system" && record.line.Subtype == "compact_boundary" {
+				data.records = append(data.records, record)
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				data.err = err
+			}
+			return data
+		}
+	}
+}
+
+// appendStepFile skips main-file sidechains: subagent steps use their own files.
+func appendStepFile(data transcriptFile, path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]int, coverage *stepCoverage, steps []mainStep) []mainStep {
+	bounded := !from.IsZero() || !to.IsZero()
+	for _, record := range data.records {
+		l := record.line
+		if record.bad {
+			coverage.BadLines++
+			coverage.gaps = append(coverage.gaps, stepGap{session: session, at: l.Timestamp, reason: "unparsed transcript call"})
+		} else {
 			st := mainStep{session: session, transcript: transcript, cwd: l.Cwd, branch: l.GitBranch, at: l.Timestamp}
 			if subagent {
 				st.agentID = l.AgentID
@@ -387,7 +432,7 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 				case seen[l.Message.ID] != 0: // the host writes one line per content block
 					skip.RepeatedID++
 					if i := seen[l.Message.ID] - 1; i >= 0 {
-						steps[i].toolUses = append(steps[i].toolUses, toolUseIDs(l.Message.Content)...)
+						steps[i].toolUses = append(steps[i].toolUses, record.toolUses...)
 					}
 				case bounded && st.at.IsZero():
 					seen[l.Message.ID] = -1
@@ -398,27 +443,25 @@ func readStepFile(path, transcript, session string, subagent bool, from, to time
 					skip.OutsideWindow++
 				default:
 					seen[l.Message.ID] = len(steps) + 1
-					st.toolUses = toolUseIDs(l.Message.Content)
-					if usage := bytes.TrimSpace(l.Message.Usage); len(usage) == 0 || string(usage) == "null" {
+					st.toolUses = slices.Clone(record.toolUses)
+					if record.noUsage {
 						coverage.NoUsage++
 					}
 					st.id, st.model = l.Message.ID, l.Message.Model
-					st.cost, st.read, st.write, st.parts = priceStep(l.Message.Model, l.Timestamp, l.Message.Usage, book)
+					st.cost, st.read, st.write, st.parts = priceStepUsage(l.Message.Model, l.Timestamp, record.usage, book)
 					coverage.Steps++
 					steps = append(steps, st)
 				}
 			}
 		}
-		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				coverage.Unreadable = append(coverage.Unreadable, path)
-				coverage.gaps = append(coverage.gaps, stepGap{session: session, reason: "unreadable transcript"})
-			} else {
-				coverage.readFiles++
-			}
-			return steps
-		}
 	}
+	if data.err != nil {
+		coverage.Unreadable = append(coverage.Unreadable, path)
+		coverage.gaps = append(coverage.gaps, stepGap{session: session, reason: "unreadable transcript"})
+	} else {
+		coverage.readFiles++
+	}
+	return steps
 }
 
 // modelSpend is one row of the estimate report's per-model table. A step counts

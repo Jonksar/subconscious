@@ -86,17 +86,30 @@ type stepPart struct {
 	cost  apiCost
 }
 
+type stepUsage struct {
+	tokenCounts
+	Iterations []usageIteration `json:"iterations"`
+}
+
+func decodeStepUsage(raw json.RawMessage) *stepUsage {
+	var usage stepUsage
+	if len(raw) == 0 || json.Unmarshal(raw, &usage) != nil {
+		return nil
+	}
+	return &usage
+}
+
 // priceStep prices one message from its own usage, or returns unknown when any
 // part of the price cannot be established. When the usage lists iterations,
 // the cost is the sum over them, each at its own model; the "message"
 // iterations must add up to the top-level usage. read and write stay the
 // step's own model's rates, from the top-level usage.
 func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) (apiCost, apiCost, apiCost, []stepPart) {
-	var u struct {
-		tokenCounts
-		Iterations []usageIteration `json:"iterations"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil {
+	return priceStepUsage(model, at, decodeStepUsage(raw), book)
+}
+
+func priceStepUsage(model string, at time.Time, u *stepUsage, book priceBook) (apiCost, apiCost, apiCost, []stepPart) {
+	if u == nil {
 		return apiCost{}, apiCost{}, apiCost{}, []stepPart{{model: model}}
 	}
 	cost, read, write := priceTokens(model, at, u.tokenCounts, book)
