@@ -243,7 +243,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 		rep.Checks = runChecks(outcomes, rows, cs)
 	}
 	rep.System = reportSystemOf(outcomes, fit, rep.Checks, rep.Model.Error, exp.Settings.HoldoutP)
-	rep.Rules = reportRulesOf(outcomes, rows, x, fit, rep.Checks, rep.Model.Error, mo.Seed)
+	rep.Rules = reportRulesOf(outcomes, rows, x, fit, rep.Checks, rep.Model.Error, mo.Seed, mo.TargetPeriod)
 	if len(outcomes) == 0 {
 		rep.Waiting = waitingFor(rows, in.set)
 	}
@@ -345,10 +345,21 @@ func reportSystemOf(outcomes []clusterOutcome, fit *modelFit, checks []checkResu
 	return s
 }
 
-func reportWakeCounts(rows []settleRow, x *settleIndex) map[string]int {
+func reportTargetPeriod(outcomes []clusterOutcome, target int) int {
+	if target != 0 || len(outcomes) == 0 {
+		return target
+	}
+	target = outcomes[0].Period
+	for _, o := range outcomes {
+		target = max(target, o.Period)
+	}
+	return target
+}
+
+func reportWakeCounts(rows []settleRow, x *settleIndex, target int) map[string]int {
 	windows := map[string]map[string][2]float64{}
 	for _, row := range rows {
-		if row.Event != "outcome_settled" || row.Kind != "rule_cost" || len(row.extra.Window) != 2 || row.extra.Window[1] <= row.extra.Window[0] {
+		if row.Event != "outcome_settled" || row.Kind != "rule_cost" || row.Period != target || len(row.extra.Window) != 2 || row.extra.Window[1] <= row.extra.Window[0] {
 			continue
 		}
 		rule := row.Agent + "\x00" + row.Stimulus
@@ -370,7 +381,8 @@ func reportWakeCounts(rows []settleRow, x *settleIndex) map[string]int {
 // reportRulesOf lists every rule with a settled outcome or an eligibility. G,
 // C and the learning cost carry the rule's guards (G/<rule>); U and utility
 // per wake carry the keep checks too (U/<rule>).
-func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, fit *modelFit, checks []checkResult, fitErr string, seed uint64) []reportRule {
+func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, fit *modelFit, checks []checkResult, fitErr string, seed uint64, target int) []reportRule {
+	target = reportTargetPeriod(outcomes, target)
 	type ruleRows struct {
 		agent, stimulus string
 		clusters        map[string]int
@@ -391,7 +403,9 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 			continue
 		}
 		r := get(o.Agent, o.Stimulus)
-		r.clusters[o.Arm]++
+		if o.Period == target {
+			r.clusters[o.Arm]++
+		}
 		r.settled[o.Cluster] = true
 	}
 	for _, row := range rows {
@@ -415,7 +429,7 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 	if why == "" {
 		why = reasonNoFit
 	}
-	wakes := reportWakeCounts(rows, x)
+	wakes := reportWakeCounts(rows, x, target)
 	out := []reportRule{}
 	for _, name := range sortedKeys(byRule) {
 		r := byRule[name]
@@ -433,7 +447,7 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 			learning = append(learning, r.learning[cluster])
 		}
 		rule.Learning = bootstrapMean(learning, checks, "G/"+name, reasonNoSettled, seed)
-		rule.UtilityPerWake = perWake(rule.U, rule.Wakes, len(r.settled))
+		rule.UtilityPerWake = perWake(rule.U, rule.Wakes, r.clusters[armDelivered]+r.clusters[armWithheld])
 		rule.Status, rule.BlockedBy = rule.U.Status, rule.U.BlockedBy
 		out = append(out, rule)
 	}
@@ -447,7 +461,7 @@ func perWake(u reportNumber, wakes, clusters int) reportNumber {
 	if u.Mean == nil {
 		return n
 	}
-	if wakes == 0 {
+	if wakes == 0 || clusters == 0 {
 		n.Mean, n.Lo, n.Hi, n.Status, n.Reason = nil, nil, nil, statusUnknown, "no wakes in its settled clusters"
 		return n
 	}
@@ -617,7 +631,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 			_ = enc.Encode(json.RawMessage(row.raw))
 		}
 	}
-	_ = enc.Encode(reportWakeCounts(rows, x))
+	_ = enc.Encode(reportWakeCounts(rows, x, reportTargetPeriod(settledOutcomes(rows), exp.Period)))
 	_ = enc.Encode(recon)
 	_ = enc.Encode(modelTable(x.in.steps))
 	used, missing := priceRowsInUse(x.in.steps, x.in.book)

@@ -162,7 +162,7 @@ func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) 
 		case "outcome_settled":
 			if r.Kind == "system_cost" || r.Kind == "rule_cost" {
 				_ = json.Unmarshal(r.raw, &raw)
-				if raw.Reason == "unknown task start" {
+				if raw.Reason == "unknown task start" || strings.HasPrefix(raw.Reason, "unattributed step") {
 					raw.Later = nil
 				}
 				extras[key(r.Cluster, r.Agent, r.Stimulus)] = raw.outcomeExtra

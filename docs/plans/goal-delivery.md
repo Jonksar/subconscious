@@ -456,6 +456,11 @@ Each has the answer this plan proceeds on.
    `SUBCONSCIOUS_VARY` is dropped.
 6. **Old estimator during stage 1.** It keeps printing until S9 and drives nothing after S4.
 7. **Note `action` field and judge sampling** stay as they are until stage 2 and the follow-up tasks.
+8. **Fix-up work on an accepted task.** The triggering task always belongs to its rule's cohort,
+   exactly once, alongside the other open admitted tasks; the cohort is never empty. Acceptance
+   before rule eligibility still counts as accepted at the rule window's end, in both arms. Cost
+   after eligibility remains part of the rule outcome even when the triggering task was accepted
+   earlier.
 
 ## Later stages
 

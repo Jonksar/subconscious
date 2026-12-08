@@ -146,6 +146,7 @@ type settleIndex struct {
 type settleBinding struct {
 	waker string // the job whose worker ran the binder
 	cost  apiCost
+	at    float64
 	rules []string
 	line  int
 }
@@ -269,6 +270,7 @@ type settleAttempt struct {
 	cost       apiCost
 	finished   bool
 	at         float64
+	priceAt    float64
 	line       int
 }
 
@@ -341,7 +343,7 @@ func (x *settleIndex) readJobs() {
 			j.judging = append(j.judging, at.cost)
 		} else {
 			j.binding = append(j.binding, at.cost)
-			x.bindings = append(x.bindings, settleBinding{waker: at.job, cost: at.cost, line: at.line})
+			x.bindings = append(x.bindings, settleBinding{waker: at.job, cost: at.cost, at: at.at, line: at.line})
 		}
 	}
 	a := app{state: x.in.state}
@@ -433,15 +435,18 @@ func (x *settleIndex) readAttempts() {
 		key := row.Phase + "\x00" + row.Job + "\x00" + id
 		at := attempts[key]
 		if at == nil {
-			at = &settleAttempt{phase: row.Phase, job: row.Job, line: row.line}
+			at = &settleAttempt{phase: row.Phase, job: row.Job, at: row.At, line: row.line}
 			if j := x.jobs[row.Job]; j != nil {
-				at.at = j.at
+				at.priceAt = j.at
+				if at.at <= 0 {
+					at.at = j.at
+				}
 			}
 			attempts[key] = at
 		}
 		if !at.finished {
 			if row.Event == "utility_attempt_started" && row.At > 0 {
-				at.at = row.At
+				at.at, at.priceAt = row.At, row.At
 			}
 			at.calls, at.finished, at.line = row.Calls, row.Event == "utility_attempt_finished", row.line
 		}
@@ -454,8 +459,8 @@ func (x *settleIndex) readAttempts() {
 				log = filepath.Join(x.in.state, "runs", at.job, "binding", "codex.log")
 			}
 			stamp := time.Time{}
-			if at.at > 0 {
-				stamp = dashboardTime(at.at)
+			if at.priceAt > 0 {
+				stamp = dashboardTime(at.priceAt)
 			}
 			at.cost = known(at.calls, x.in.book, stamp, log)
 		}
@@ -670,7 +675,7 @@ func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to flo
 		if st.boundary || at < from || at >= to || x.clusterAt(st.session, at) != c.ID {
 			continue
 		}
-		if x.stepTask[i].unknownStart || x.unknownStarts[x.stepTask[i].task] != "" {
+		if x.stepTask[i].task == "" || x.stepTask[i].unknownStart || x.unknownStarts[x.stepTask[i].task] != "" {
 			return nil
 		}
 	}
@@ -694,15 +699,15 @@ func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to flo
 // research and binding, and judging whenever it happened. With rule set, only
 // that rule's jobs and its share of each binding.
 type spendSplit struct {
-	research, binding, judging apiCost
-	lines                      []int
+	research, binding, learning apiCost
+	lines                       []int
 }
 
 func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spendSplit {
-	s := spendSplit{research: sumCosts(), binding: sumCosts(), judging: sumCosts()}
+	s := spendSplit{research: sumCosts(), binding: sumCosts(), learning: sumCosts()}
 	for _, row := range x.orphanJobs {
 		if (row.Session == "" || slices.Contains(c.Sessions, row.Session)) && (row.At <= 0 || row.At >= from) {
-			s.research, s.binding, s.judging = apiCost{}, apiCost{}, apiCost{}
+			s.research, s.binding, s.learning = apiCost{}, apiCost{}, apiCost{}
 			s.lines = append(s.lines, row.line)
 		}
 	}
@@ -716,9 +721,9 @@ func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spe
 		if rule == "" || j.rule == rule {
 			s.lines = append(s.lines, j.lines...)
 			s.research = sumCosts(append([]apiCost{s.research}, j.research...)...)
-			s.judging = sumCosts(append([]apiCost{s.judging}, j.judging...)...)
+			s.learning = sumCosts(append([]apiCost{s.learning}, j.judging...)...)
 			if j.pausedJudge {
-				s.judging = apiCost{}
+				s.learning = apiCost{}
 			}
 		}
 	}
@@ -726,18 +731,24 @@ func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spe
 		if !in[b.waker] {
 			continue
 		}
-		switch {
-		case rule == "":
-			s.binding = sumCosts(s.binding, b.cost)
-		case slices.Contains(b.rules, rule):
-			s.binding = sumCosts(s.binding, b.cost.scale(1/float64(len(b.rules))))
+		cost := b.cost
+		if rule != "" {
+			if !slices.Contains(b.rules, rule) {
+				continue
+			}
+			cost = cost.scale(1 / float64(len(b.rules)))
 			s.lines = append(s.lines, b.line)
+		}
+		if b.at >= to {
+			s.learning = sumCosts(s.learning, cost)
+		} else {
+			s.binding = sumCosts(s.binding, cost)
 		}
 	}
 	return s
 }
 
-// acceptance counts the cohort's tasks accepted in [from, to). A task whose
+// acceptance counts the cohort's tasks accepted before to. A task whose
 // checks leave part of the window unreported is missing, as is every
 // unaccepted task of a truncated window and every context task.
 func (x *settleIndex) acceptance(cohort []string, from, to float64, censored bool) (accepted, missing int, lines []int) {
@@ -758,10 +769,8 @@ func (x *settleIndex) acceptance(cohort []string, from, to float64, censored boo
 			switch {
 			case !check.acceptedFlag():
 				covered = append(covered, [2]float64{*cf, *ct})
-			case check.extra.AcceptedAt != nil && *check.extra.AcceptedAt >= from && *check.extra.AcceptedAt < to:
+			case check.extra.AcceptedAt != nil && *check.extra.AcceptedAt < to:
 				done = true
-			case check.extra.AcceptedAt != nil && *check.extra.AcceptedAt < from:
-				covered = append(covered, [2]float64{from, to})
 			case check.extra.AcceptedAt != nil:
 				covered = append(covered, [2]float64{*cf, min(*ct, *check.extra.AcceptedAt)})
 			}
@@ -844,7 +853,7 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 			row["spend_usd"] = 0.0
 		} else {
 			s := x.spend(c, "", from, to)
-			row["spend_usd"] = sumCosts(s.research, s.binding, s.judging).pointer()
+			row["spend_usd"] = sumCosts(s.research, s.binding, s.learning).pointer()
 			lines = append(lines, s.lines...)
 		}
 		return x.finish(row, lines, w.steps)
@@ -876,10 +885,10 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 			row["watching_usd"] = 0.0
 			if rule.withheld() {
 				row["operating_usd"] = evaluation.pointer()
-				row["learning_usd"] = sumCosts(s.judging, s.research, s.binding).pointer()
+				row["learning_usd"] = sumCosts(s.learning, s.research, s.binding).pointer()
 			} else {
 				row["operating_usd"] = sumCosts(evaluation, s.research, s.binding).pointer()
-				row["learning_usd"] = s.judging.pointer()
+				row["learning_usd"] = s.learning.pointer()
 			}
 			lines := append(append(slices.Clone(c.lines), rule.line), s.lines...)
 			return x.finish(row, lines, append(w.steps, pre.steps...))

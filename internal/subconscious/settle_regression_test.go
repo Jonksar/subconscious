@@ -144,13 +144,13 @@ func TestSettleStaleResearchReservationDoesNotBlock(t *testing.T) {
 	}
 }
 
-func TestSettleAcceptanceCountsOnlyWithinWindow(t *testing.T) {
+func TestSettleAcceptanceCountsByWindowEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		at   *float64
 		want float64
 	}{
-		{"prior", floatPointer(settleT), 0},
+		{"prior", floatPointer(settleT), 1},
 		{"at-start", floatPointer(settleT + 10), 1},
 		{"inside", floatPointer(settleT + day), 1},
 		{"at-end", floatPointer(settleT + week + 10), 0},

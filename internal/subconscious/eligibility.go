@@ -65,9 +65,9 @@ func (r *contextAssignment) stimulus(agent, stimulus string, now float64) {
 	r.c.eligible(agent, stimulus, ruleArm{Withheld: withheld, EligibleAt: now, Period: r.exp.Period, WithholdP: p, Draw: u},
 		r.exp.clusterSettings().Horizon)
 	r.store.putCluster(r.c)
-	cohort := []string{}
+	cohort := []string{r.task}
 	for _, t := range r.c.Tasks {
-		if t.Group != "late" && !r.store.task(t.Task).Accepted {
+		if t.Task != r.task && t.Group != "late" && !r.store.task(t.Task).Accepted {
 			cohort = append(cohort, t.Task)
 		}
 	}

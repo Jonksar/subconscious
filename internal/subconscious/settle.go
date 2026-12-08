@@ -693,7 +693,7 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 	for _, id := range x.jobOrder {
 		j := x.jobs[id]
 		if !j.finished && j.at >= from && j.at < to {
-			items = append(items, spendItem{x.jobBucket(j, "research"), apiCost{}})
+			items = append(items, spendItem{x.jobBucket(j, "research", j.at), apiCost{}})
 		}
 	}
 	for _, at := range x.attempts {
@@ -706,15 +706,15 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 			bucket = "no cluster: " + at.phase
 		}
 		if j := x.jobs[at.job]; j != nil && (at.phase == "binding" || at.phase == "judge") {
-			bucket = x.jobBucket(j, at.phase)
+			bucket = x.jobBucket(j, at.phase, at.at)
 		}
 		if !at.finished {
 			items = append(items, spendItem{bucket, apiCost{}})
 			continue
 		}
 		stamp := time.Time{}
-		if at.at > 0 {
-			stamp = dashboardTime(at.at)
+		if at.priceAt > 0 {
+			stamp = dashboardTime(at.priceAt)
 		}
 		log := ""
 		if at.phase == "binding" && at.job != "" && at.job == safeSession(at.job) {
@@ -736,7 +736,7 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 				addCalls("no cluster: research of an unknown job", row.Calls, dashboardTime(row.At), "")
 				continue
 			}
-			bucket := x.jobBucket(j, "research")
+			bucket := x.jobBucket(j, "research", j.at)
 			if len(row.Calls) == 0 {
 				items = append(items, spendItem{bucket, x.researchCost(row, j)})
 				continue
@@ -760,7 +760,7 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 	return items
 }
 
-func (x *settleIndex) jobBucket(j *settleJob, phase string) string {
+func (x *settleIndex) jobBucket(j *settleJob, phase string, at float64) string {
 	c := x.byID[j.cluster]
 	switch {
 	case c == nil:
@@ -770,10 +770,17 @@ func (x *settleIndex) jobBucket(j *settleJob, phase string) string {
 	case phase == "judge":
 		return "learning"
 	}
+	from := c.Started
 	for _, rule := range c.rules {
-		if rule.Agent+"\x00"+rule.Stimulus == j.rule && rule.At <= j.at && rule.withheld() {
-			return "learning"
+		if rule.Agent+"\x00"+rule.Stimulus == j.rule && rule.At <= j.at {
+			if rule.withheld() {
+				return "learning"
+			}
+			from = rule.At
 		}
+	}
+	if to, _ := x.window(c, from); phase == "binding" && at >= to {
+		return "learning"
 	}
 	return "operating"
 }
