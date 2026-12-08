@@ -307,6 +307,9 @@ func TestLegacyLedgerWithoutRetirementCacheStillWakes(t *testing.T) {
 
 func TestRetirementCacheFailureStillDeliversAndFollowsUp(t *testing.T) {
 	h := newHookHarness(t)
+	// Follow-ups run only while learning is on; the test package turns it off
+	// by default (cost_test.go init) since the learning switch landed.
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	h.a.spawnFollowup = func(string) (int, error) { return os.Getpid(), nil }
 	if err := os.WriteFile(filepath.Join(h.a.state, "retired.json"), []byte(`{`), 0600); err != nil {
 		t.Fatal(err)
