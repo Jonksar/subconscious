@@ -530,11 +530,11 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 		if err != nil {
 			return repResult{err: err}
 		}
-		o := testModelOptions(uint64(rep) + 1)
-		if slowModelTests() {
-			o = defaultModelOptions()
-			o.Seed = uint64(rep) + 1
-		}
+		// Production chains in both sizes: shorter chains reject fits whose
+		// scale terms mix slowly, and a rejection that depends on the truth
+		// would bias the calibration of the fits kept.
+		o := defaultModelOptions()
+		o.Seed = uint64(rep) + 1
 		o.Holdout = p.Holdout
 		o.NeutralOnly = true
 		fit, err := fitModel(rows, o)

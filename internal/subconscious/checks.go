@@ -926,7 +926,6 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 			}
 		}
 	}
-	a = d.arms(selected, nil)
 	model := d.s.Model
 	model.Seed = d.s.Fit.Seed
 	if model.Chains*model.Draws != len(baseline) {
@@ -939,48 +938,41 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 	if model.TargetPeriod != 0 {
 		design.predict(model.TargetPeriod)
 	}
-	var spendShift [2][]float64
-	for arm := range 2 {
-		shiftedFit := *d.s.Fit
-		shiftedFit.Draws = make(map[string][]float64, len(d.s.Fit.Draws))
-		for name, draws := range d.s.Fit.Draws {
-			shiftedFit.Draws[name] = draws
+	// Under a shift of dA·unit (withheld or held out) and dB·unit (delivered)
+	// on each arm's incomplete outcomes, an arm's mean cost moves by its shift
+	// times its incomplete share, so the gross contrast moves by
+	// scale·unit·(dA·share_A − dB·share_B). The spend is re-evaluated at each
+	// candidate shift (spendTerms): truncated rows' completed cost and spend
+	// both grow, which moves the spend rate, and the treated mean the rate
+	// multiplies moves with the delivered shift.
+	child, gross, _ := scopeQuantities(sc)
+	grossDraws := d.s.Fit.Draws[gross]
+	terms, why := comparisonSpend(d.outcomes, design, model, d.s.Fit, child, unit)
+	if why != "" || len(grossDraws) != len(baseline) {
+		if why == "" {
+			why = "no reporting gross saving"
 		}
-		shiftedFit.Unknown = make(map[string]string, len(d.s.Fit.Unknown))
-		for name, reason := range d.s.Fit.Unknown {
-			shiftedFit.Unknown[name] = reason
-		}
-		shiftedFit.completion = make(map[int][]float64, len(d.s.Fit.completion))
-		for i, draws := range d.s.Fit.completion {
-			shiftedFit.completion[i] = draws
-		}
-		for _, i := range a[arm] {
-			if d.outcomes[i].Status == statusCensored && !model.IgnoreSpendCensoring {
-				factors := slices.Clone(d.s.Fit.completion[i])
-				if len(factors) != len(baseline) {
-					return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "no censored cost completion draws"}})
-				}
-				for j := range factors {
-					factors[j] += unit / d.outcomes[i].USD
-				}
-				shiftedFit.completion[i] = factors
-			}
-		}
-		addSpend(d.outcomes, design, model, &shiftedFit)
-		spendShift[arm] = make([]float64, len(baseline))
-		for j, value := range shiftedFit.Draws[key] {
-			spendShift[arm][j] = baseline[j] - value
-		}
+		return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, why}})
 	}
 	scale := 1.0
 	if sc.system {
 		scale = 1 - d.s.Model.Holdout
 	}
-	utility := make([]float64, len(baseline))
-	callAt := func(dA, dB float64) int {
-		for j, base := range baseline {
-			utility[j] = base + dA*(unit*scale*shifted[0][j]-spendShift[0][j]) - dB*(unit*scale*shifted[1][j]+spendShift[1][j])
+	utilityAt := func(dA, dB float64, utility []float64) {
+		for j := range utility {
+			treatedShift := dB * unit * shifted[1][j]
+			utility[j] = grossDraws[j] + scale*unit*(dA*shifted[0][j]-dB*shifted[1][j]) - terms.at(j, dA, dB, treatedShift)
 		}
+	}
+	utility := make([]float64, len(baseline))
+	utilityAt(0, 0, utility)
+	for j, base := range baseline {
+		if math.Abs(utility[j]-base) > 1e-9*max(1, math.Abs(base)) {
+			return result("sensitivity", sc.name, sc.quantities, ev, []part{{verdictNotShown, "unshifted spend differs from the reporting fit"}})
+		}
+	}
+	callAt := func(dA, dB float64) int {
+		utilityAt(dA, dB, utility)
 		return int(decide(utility, d.s.Keep, d.s.Retire))
 	}
 	made := callAt(0, 0)

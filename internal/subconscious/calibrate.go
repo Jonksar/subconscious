@@ -17,7 +17,9 @@ package subconscious
 //     would run, stopping at its first call. Over replicates this gives the
 //     rates of wrong keeps (kept while the true utility is not above zero) and
 //     wrong retirements (retired while it is), and the coverage of the central
-//     posterior interval of the contrast on all blocks.
+//     posterior intervals of the contrast and of the utility on all blocks,
+//     each against its replayed truth. The fitter may predict a block absent
+//     from the rows it is given (the next period), as the live check does.
 //   - Simulation-based calibration ranks (Talts et al. 2018, "Validating
 //     Bayesian Inference Algorithms with Simulation-Based Calibration"; the R
 //     SBC package): the rank of the true value among posterior draws, uniform
@@ -222,8 +224,10 @@ type ocResult struct {
 	Keeps, Retires           int
 	WrongKeeps, WrongRetires int
 	Covered, Intervals       int
+	UtilityCovered           int // utility intervals covering the true utility, of Intervals
 	WrongKeep, WrongRetire   float64 // shares of replicates
 	Coverage                 float64
+	UtilityCoverage          float64
 	MeanTruth                float64 // mean true utility over replicates
 }
 
@@ -346,7 +350,7 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 			order = append(order, b)
 		}
 		slices.Sort(order)
-		var last []float64
+		var last, lastUtility []float64
 		lastBlock, finalBlock := 0, 0
 		haveFinal := false
 		utilityTruth := 0.0
@@ -385,7 +389,7 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 				res.FailedFits++
 				continue
 			}
-			last, lastBlock = draws, b
+			last, lastUtility, lastBlock = draws, fitted.Utility, b
 			if decision = decide(fitted.Utility, s.Keep, s.Retire); decision != callNone {
 				_, utilityTruth, _ = truthAt(b)
 				break
@@ -418,7 +422,7 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 				}
 				res.Fits++
 				if len(fitted.Contrast) > 0 && len(fitted.Utility) == len(fitted.Contrast) {
-					last, lastBlock = fitted.Contrast, finalBlock
+					last, lastUtility, lastBlock = fitted.Contrast, fitted.Utility, finalBlock
 				} else {
 					res.FailedFits++
 				}
@@ -426,9 +430,12 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 		}
 		if last != nil && lastBlock == finalBlock {
 			res.Intervals++
-			truth, _, _ := truthAt(finalBlock)
+			truth, utility, _ := truthAt(finalBlock)
 			if lo, hi := centralInterval(last, s.Interval); lo <= truth && truth <= hi {
 				res.Covered++
+			}
+			if lo, hi := centralInterval(lastUtility, s.Interval); lo <= utility && utility <= hi {
+				res.UtilityCovered++
 			}
 		}
 	}
@@ -440,13 +447,15 @@ func operatingCharacteristics(rows []obsRow, fit contrastFitter, inj injection, 
 	}
 	if res.Intervals > 0 {
 		res.Coverage = float64(res.Covered) / float64(res.Intervals)
+		res.UtilityCoverage = float64(res.UtilityCovered) / float64(res.Intervals)
 	}
 	return res, nil
 }
 
 // ocVerdict judges a replay: not shown below minReplicates attempted
 // replicates or evaluated intervals; failed when a wrong-call rate is above target at the one-sided 1%
-// level, or interval coverage differs from nominal at the two-sided 1% level;
+// level, or the coverage of the contrast or the utility interval differs from
+// nominal at the two-sided 1% level;
 // passed when both rates are at most target and coverage is consistent with
 // nominal; not shown otherwise (a rate above target that the replicates
 // cannot yet tell from it).
@@ -457,7 +466,8 @@ func ocVerdict(r ocResult, target, nominal float64, minReplicates int) standing 
 	above := func(k int) bool {
 		return distuv.Binomial{N: float64(r.Replicates), P: target}.Survival(float64(k)-0.5) < 0.01
 	}
-	if above(r.WrongKeeps) || above(r.WrongRetires) || binomialTwoSided(r.Covered, r.Intervals, nominal) < 0.01 {
+	if above(r.WrongKeeps) || above(r.WrongRetires) || binomialTwoSided(r.Covered, r.Intervals, nominal) < 0.01 ||
+		binomialTwoSided(r.UtilityCovered, r.Intervals, nominal) < 0.01 {
 		return verdictFailed
 	}
 	if r.WrongKeep <= target && r.WrongRetire <= target {

@@ -874,6 +874,12 @@ func TestChecksSensitivityIncludesCensoredSpendShift(t *testing.T) {
 			}
 		}
 	}
+	// Every delivered row costs 1 completed by the factor of its draw, so the
+	// treated mean is that factor, the spend rate is 0.2 and C = 0.2·f.
+	fit.treated = map[string][]float64{"m/s": make([]float64, n)}
+	for j := range n {
+		fit.treated["m/s"][j] = 1.5 + 0.1*float64(j)/float64(n)
+	}
 	design, err := newModelDesign(d.outcomes)
 	if err != nil {
 		t.Fatal(err)
@@ -884,6 +890,11 @@ func TestChecksSensitivityIncludesCensoredSpendShift(t *testing.T) {
 	if got.Status != checkFail || got.Evidence["call"] != float64(callKeep) {
 		t.Fatalf("censored spending shift did not withdraw fragile keep: %+v", got)
 	}
+	// Withheld rows are complete and every delivered row is censored, so a
+	// delivered shift dB moves G by −dB and C by 0.2·dB (the rate stays 0.2
+	// and the treated mean grows by dB): U = 0.4 − 0.2·f − 1.2·dB. The keep
+	// needs 360 of 400 draws positive, f_359 = 1.58975, so it flips at
+	// dB = (0.4 − 0.2·1.58975)/1.2 = 0.068375.
 	if math.Abs(got.Evidence["tipping shift"]-0.068375) > 1e-4 {
 		t.Errorf("tipping point %.6f, independent paired-cost reference 0.068375", got.Evidence["tipping shift"])
 	}
@@ -1220,6 +1231,7 @@ func TestSensitivityUsesExplicitEarlierPeriodWithoutCensoring(t *testing.T) {
 		t.Fatal(err)
 	}
 	design.predict(1)
+	setTreated(fit, o.Draws, map[string]float64{"m/s": 1})
 	addSpend(d.outcomes, design, o, fit)
 	d.s.Model, d.s.Fit = o, fit
 	got := d.sensitivity(d.scopes[1])
@@ -1254,6 +1266,7 @@ func TestPredictiveSensitivityHandlesSparseCompleteSourceArms(t *testing.T) {
 	for j := range o.Draws {
 		fit.Draws["G/m/s"][j] = 0.1
 	}
+	setTreated(fit, o.Draws, map[string]float64{"m/s": 1})
 	addSpend(rows, design, o, fit)
 	s := quickCheckSettings()
 	s.Model, s.Fit = o, fit
@@ -1275,7 +1288,10 @@ func TestPredictiveSensitivityPreservesPerPeriodMissingness(t *testing.T) {
 			if i%2 == 1 {
 				row.Arm = armWithheld
 			} else if period == 2 {
-				row.Status, row.USD = statusMissing, 0
+				// Every current delivered outcome is incomplete. Truncated
+				// rather than missing: a period whose delivered costs are all
+				// unobserved has no spend rate.
+				row.Status = statusCensored
 			}
 			rows = append(rows, row)
 		}
@@ -1287,10 +1303,20 @@ func TestPredictiveSensitivityPreservesPerPeriodMissingness(t *testing.T) {
 		t.Fatal(err)
 	}
 	design.predict(3)
-	fit := &modelFit{Seed: o.Seed, drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws)}}, Unknown: map[string]string{}}
+	fit := &modelFit{Seed: o.Seed, drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws)}}, Unknown: map[string]string{},
+		completion: map[int][]float64{}}
 	for j := range o.Draws {
 		fit.Draws["G/m/s"][j] = 0.05
 	}
+	for i, row := range rows {
+		if row.Status == statusCensored {
+			fit.completion[i] = make([]float64, o.Draws)
+			for j := range o.Draws {
+				fit.completion[i][j] = 2
+			}
+		}
+	}
+	setTreated(fit, o.Draws, map[string]float64{"m/s": 1})
 	addSpend(rows, design, o, fit)
 	s := quickCheckSettings()
 	s.Model, s.Fit = o, fit
