@@ -1389,11 +1389,12 @@ func (d *checkData) calibration(sc checkScope) checkResult {
 		}
 		r.Evidence[inj.Name+" wrong keep"], r.Evidence[inj.Name+" wrong retire"] = oc.WrongKeep, oc.WrongRetire
 		r.Evidence[inj.Name+" coverage"], r.Evidence[inj.Name+" fits"], r.Evidence[inj.Name+" failed fits"] = oc.Coverage, float64(oc.Fits), float64(oc.FailedFits)
+		r.Evidence[inj.Name+" utility coverage"] = oc.UtilityCoverage
 		r.Evidence[inj.Name+" skipped looks without predictive support"] = float64(oc.SkippedLooks)
 		r.Evidence[inj.Name+" evaluated intervals"], r.Evidence[inj.Name+" attempted replicates"] = float64(oc.Intervals), float64(oc.Replicates)
 		v := ocVerdict(oc, d.s.WrongCallTarget, d.s.Interval, d.s.MinReplicates)
-		parts = append(parts, part{v, fmt.Sprintf("%s: wrong keep %.3f, wrong retire %.3f, coverage %.3f over %d complete-outcome replicates",
-			inj.Name, oc.WrongKeep, oc.WrongRetire, oc.Coverage, oc.Replicates)})
+		parts = append(parts, part{v, fmt.Sprintf("%s: wrong keep %.3f, wrong retire %.3f, coverage %.3f (utility %.3f) over %d complete-outcome replicates",
+			inj.Name, oc.WrongKeep, oc.WrongRetire, oc.Coverage, oc.UtilityCoverage, oc.Replicates)})
 	}
 	out := result("calibration", sc.name, r.Blocks, r.Evidence, parts)
 	out.Seed, out.InputsHash, out.Settings = r.Seed, r.InputsHash, r.Settings

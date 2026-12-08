@@ -252,12 +252,16 @@ closed clusters, and three are checked by hand against the transcripts.
   and scale. These dollar means determine $G_r$, $U_r$ and $N$. Acceptance is a hierarchical
   logistic model with the neutral and sceptical priors. Rule and system acceptance effects
   vary by period around their long-run effects, with half-normal(0.2) priors on their standard deviations.
-  Observed-period operating and system spend use only that period's Bayesian-bootstrap
-  means. For an unsettled target, spending is an empirical posterior prediction over at
-  least two earlier periods: each draw selects one completed period mean, retaining
-  between-period variation and exact zeros. Rule watching and delivered active spend keep
-  their separate denominators and shared weights; system spending predicts the conditional
-  non-holdout mean and applies the target holdout share. Unknown source spend stays unknown.
+  Sub-mind spend accrues in proportion to main-agent cost, so a comparison's active spend is
+  its mean spend rate (spend per dollar of the outcome's cost, a Bayesian bootstrap over the
+  treated rows with an observed cost, from that period only) times the cost model's treated
+  arm mean in the same draw; a bootstrap of mean spend, or of total spend over total cost,
+  under-covers the cost's heavy tail (about 55% for a nominal 90%). For an unsettled target,
+  each draw selects one earlier period's rate (at least two periods), retaining
+  between-period variation and exact zeros, and applies it to the predicted treated mean.
+  Rule watching keeps its own denominator (all of the rule's rows) and shares the weights;
+  system spending is the non-holdout rate times the treated mean times the configured
+  non-holdout share. Unknown source spend stays unknown.
   This exchangeable-period model predicts from observed support rather than extrapolating
   a trend or inventing unseen positive costs; sequential replay checks its coverage.
 - `sampler.go`: Hamiltonian Monte Carlo with hand-written gradients on `gonum`, seeded, with the
@@ -265,10 +269,17 @@ closed clusters, and three are checked by hand against the transcripts.
 - `simulate.go`: generates clusters, arms, heavy-tailed costs, censoring and missingness from known
   parameters. S8's calibration reuses it.
 
-Acceptance tests: simulation-based calibration (rank statistics uniform) for every reported
-quantity; recovery of a known effect in the tail and as a shift; 90% intervals cover between 86%
-and 94% over 500 simulated data sets; the same seed gives the same draws; divergence and R-hat
-limits fail the fit loudly, and a failed fit is unknown.
+Acceptance tests: every reported quantity is validated by the test that fits how it is estimated.
+Simulation-based calibration (rank statistics uniform) applies to the quantities with a prior in
+the fitted model whose truth is drawn from that prior: $G_r$, the modelled gross part of $N$, and
+the rule and system acceptance effects under the neutral prior and, on data drawn from it, the
+sceptical prior. $C_r$ and $S$ come from a Bayesian bootstrap with no prior, so rank uniformity
+is the wrong test for them; they, and hence $U_r = G_r - C_r$ and $N$, are validated by
+frequentist coverage of the true population mean. For every quantity, 90% intervals cover
+between 86% and 94% over 500 simulated data sets, and fewer than 2% of fits are rejected.
+Recovery of a known effect in the tail and as a shift; the same seed gives the same draws;
+divergence, R-hat and effective-sample-size limits on every sampled parameter and quantity
+derived from it fail the fit loudly, and a failed fit is unknown.
 
 Live check: fit the simulated week sized like this machine's (about 500 clusters, 38 rules) in
 under 5 minutes; report the smallest detectable $G_r$ and $N$ at that size.

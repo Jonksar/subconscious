@@ -845,13 +845,19 @@ func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The same posterior, spend taken as observed.
-	ignored := &modelFit{drawSet: drawSet{Draws: map[string][]float64{}}, Unknown: map[string]string{}}
+	ignored := &modelFit{drawSet: drawSet{Draws: map[string][]float64{}}, Unknown: map[string]string{},
+		completion: fit.completion, treated: fit.treated}
 	for _, k := range []string{"G/" + p.ruleNames()[0], "N/gross"} {
 		ignored.Draws[k] = fit.Draws[k]
 	}
 	oi := o
 	oi.IgnoreSpendCensoring = true
 	addSpend(rows, d, oi, ignored)
+	for _, k := range []string{"C/" + p.ruleNames()[0], "S", "U/" + p.ruleNames()[0], "N"} {
+		if len(ignored.Draws[k]) == 0 {
+			t.Fatalf("taken as observed, %s is unknown: %q", k, ignored.Unknown[k])
+		}
+	}
 
 	name := p.ruleNames()[0]
 	gains := p.trueGains(d)

@@ -8,20 +8,22 @@ import (
 
 // Spend: the operating cost C_r of a rule and the system's sub-mind spend S.
 //
-// Sub-mind spend accrues in proportion to main-agent cost (see estimate.go), so
-// a comparison's mean active spend is its spend rate times the cost model's
-// treated arm mean, in the same posterior draw. Spend inherits the cost's heavy
-// right tail, and a bootstrap of mean spend under-covers that tail badly (about
-// 55% for a nominal 90% on prior-drawn data). The rate is light-tailed: it is a
-// Bayesian-bootstrap ratio of total completed spend over total completed cost
-// of the treated rows with an observed cost, one weight vector per posterior
-// draw, and the cost model carries the tail. A truncated row enters both totals
-// completed by the same factor. Missing outcomes, whose cost is unobserved, are
-// left out of the rate under the missing-data assumption. A rule's watching
-// spend, which does not follow its cost, stays a bootstrap mean over all of its
-// rows with the same weights. The system's spend is the rate over non-holdout
-// rows times the treated mean, scaled by the non-holdout share 1 − h as the
-// gross saving is.
+// Sub-mind spend accrues in proportion to main-agent cost at a rate unrelated
+// to the cost (see estimate.go), so a comparison's mean active spend is its
+// mean spend rate times the cost model's treated arm mean, in the same
+// posterior draw. Spend inherits the cost's heavy right tail: a bootstrap of
+// mean spend covered the true C and S in about 55% of prior-drawn data sets
+// for a nominal 90%, and so did a ratio of total spend to total cost, which a
+// few expensive rows dominate. Each row's rate, its spend per dollar of its
+// cost, is light-tailed, so the rate is the Bayesian-bootstrap mean of the
+// rows' rates, one weight vector per posterior draw, and the cost model
+// carries the tail. A truncated row's spend and cost stop at the same moment,
+// so its observed rate is its full rate. Missing outcomes, whose cost is
+// unobserved, are left out of the rate under the missing-data assumption. A
+// rule's watching spend, which does not follow its cost, stays a bootstrap
+// mean over all of its rows, completed for truncated rows, with the same
+// weights. The system's spend is the rate over non-holdout rows times the
+// treated mean, scaled by the non-holdout share 1 − h as the gross saving is.
 //
 // An unsettled target period has no rows: each draw then takes the rate and
 // watching mean of one earlier period at random, which keeps between-period
@@ -36,22 +38,22 @@ import (
 // spendTerms gives a comparison's spend in every draw under a delta
 // adjustment ("sensitivity"): the incomplete outcomes of the untreated arm
 // shifted by dA·unit dollars and of the treated arm by dB·unit. A truncated
-// row's completed cost grows by its shift and its spend by the same fraction,
-// so in draw j
+// row's completed cost, and with it its completed watching spend, grows by its
+// shift's share of its cost; its rate is unchanged, since its spend grows in
+// the same proportion. In draw j
 //
-//	spend = scale·(W0 + dA·WA + dB·WB + (A + dB·B)/(C + dB·D)·(T + shift))
+//	spend = scale·(W0 + dA·WA + dB·WB + R·(T + shift))
 //
 // where W0, WA and WB are the watching mean and its change per unit shift of
-// each arm, A and C the weighted totals of treated completed spend and cost,
-// B and D their change per unit shift, T the treated mean and shift the
-// caller's change of the treated mean. With no shift it is the reported spend.
+// each arm, R the mean rate, T the treated mean and shift the caller's change
+// of the treated mean. With no shift it is the reported spend.
 type spendTerms struct {
-	scale                     float64
-	W0, WA, WB, A, B, C, D, T []float64
+	scale            float64
+	W0, WA, WB, R, T []float64
 }
 
 func (s spendTerms) at(j int, dA, dB, shift float64) float64 {
-	return s.scale * (s.W0[j] + dA*s.WA[j] + dB*s.WB[j] + (s.A[j]+dB*s.B[j])/(s.C[j]+dB*s.D[j])*(s.T[j]+shift))
+	return s.scale * (s.W0[j] + dA*s.WA[j] + dB*s.WB[j] + s.R[j]*(s.T[j]+shift))
 }
 
 func (s spendTerms) draws() []float64 {
@@ -184,10 +186,9 @@ func comparisonSpend(rows []clusterOutcome, d *design, o modelOptions, fit *mode
 			}
 			entries[i] = e
 		}
-		t := spendTerms{scale: 1, W0: make([]float64, n), WA: make([]float64, n), WB: make([]float64, n),
-			A: make([]float64, n), B: make([]float64, n), C: make([]float64, n), D: make([]float64, n)}
+		t := spendTerms{scale: 1, W0: make([]float64, n), WA: make([]float64, n), WB: make([]float64, n), R: make([]float64, n)}
 		for j := range n {
-			total := 0.0
+			total, rated := 0.0, 0.0
 			for _, e := range entries {
 				w := rng.ExpFloat64()
 				total += w
@@ -197,7 +198,7 @@ func comparisonSpend(rows []clusterOutcome, d *design, o modelOptions, fit *mode
 				}
 				spendFactor, spendShift := f, 0.0
 				if o.IgnoreSpendCensoring {
-					spendFactor = 1
+					spendFactor = 1 // recorded spend taken as complete, so a shift does not move it
 				} else if censored {
 					spendShift = unit / e.cost
 				}
@@ -208,14 +209,11 @@ func comparisonSpend(rows []clusterOutcome, d *design, o modelOptions, fit *mode
 					t.WA[j] += w * spendShift * e.watch
 				}
 				if e.rated {
-					t.A[j] += w * spendFactor * e.spend
-					t.B[j] += w * spendShift * e.spend
-					t.C[j] += w * f * e.cost
-					if censored {
-						t.D[j] += w * unit
-					}
+					rated += w
+					t.R[j] += w * spendFactor * e.spend / (f * e.cost)
 				}
 			}
+			t.R[j] /= rated
 			if system {
 				t.W0[j], t.WA[j], t.WB[j] = 0, 0, 0
 			} else {
@@ -226,8 +224,7 @@ func comparisonSpend(rows []clusterOutcome, d *design, o modelOptions, fit *mode
 		}
 		sources = append(sources, t)
 	}
-	out := spendTerms{scale: 1, T: fit.treated[child], W0: make([]float64, n), WA: make([]float64, n), WB: make([]float64, n),
-		A: make([]float64, n), B: make([]float64, n), C: make([]float64, n), D: make([]float64, n)}
+	out := spendTerms{scale: 1, T: fit.treated[child], W0: make([]float64, n), WA: make([]float64, n), WB: make([]float64, n), R: make([]float64, n)}
 	if system {
 		out.scale = 1 - o.Holdout
 	}
@@ -236,8 +233,7 @@ func comparisonSpend(rows []clusterOutcome, d *design, o modelOptions, fit *mode
 		if predict {
 			p = sources[rng.IntN(len(sources))]
 		}
-		out.W0[j], out.WA[j], out.WB[j] = p.W0[j], p.WA[j], p.WB[j]
-		out.A[j], out.B[j], out.C[j], out.D[j] = p.A[j], p.B[j], p.C[j], p.D[j]
+		out.W0[j], out.WA[j], out.WB[j], out.R[j] = p.W0[j], p.WA[j], p.WB[j], p.R[j]
 	}
 	return out, ""
 }

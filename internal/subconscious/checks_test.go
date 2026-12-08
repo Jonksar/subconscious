@@ -303,7 +303,8 @@ func TestChecksSensitivityFragileCall(t *testing.T) {
 	dep.sim.Missing = [2]float64{0.03, 0.3}
 	dep.sim.Cost.Effect = []float64{0.1, 0.1}
 	outs, rows := dep.rows(t)
-	o := testModelOptions(3)
+	o := defaultModelOptions() // shorter chains leave completion factors short of the gate
+	o.Seed = 3
 	o.SkipAcceptance = true
 	fit, err := fitModel(outs, o)
 	if err != nil {

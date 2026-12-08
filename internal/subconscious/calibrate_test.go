@@ -234,9 +234,15 @@ func TestCalibrationNeedsEnoughEvaluatedIntervals(t *testing.T) {
 	if got := ocVerdict(partial, 0.05, 0.9, 100); got != verdictNotShown {
 		t.Errorf("one evaluated interval out of 100 attempts: %s", got)
 	}
-	complete := ocResult{Replicates: 100, Intervals: 100, Covered: 90}
+	complete := ocResult{Replicates: 100, Intervals: 100, Covered: 90, UtilityCovered: 90}
 	if got := ocVerdict(complete, 0.05, 0.9, 100); got != verdictPassed {
 		t.Errorf("100 evaluated calibrated intervals: %s", got)
+	}
+	// A calibrated contrast does not vouch for an under-covering utility.
+	utility := complete
+	utility.UtilityCovered = 70
+	if got := ocVerdict(utility, 0.05, 0.9, 100); got != verdictFailed {
+		t.Errorf("utility intervals covering 70 of 100: %s", got)
 	}
 }
 
