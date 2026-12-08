@@ -317,13 +317,14 @@ func TestFitGateFailsOnLowEffectiveSampleSize(t *testing.T) {
 
 func TestModelSameSeedSameDraws(t *testing.T) {
 	t.Parallel()
-	p := fixedSim(60, 2, testRules(3, 0.7), 0.1)
+	p := fixedSim(40, 2, testRules(2, 0.7), 0.1)
 	p.Censor = [2]float64{0.1, 0.1}
 	rows := simulate(p, 5)
 	if !reflect.DeepEqual(rows, simulate(p, 5)) {
 		t.Fatal("simulate is not deterministic")
 	}
 	o := testModelOptions(42)
+	o.NeutralOnly = true // determinism of every sampler stream; one acceptance prior suffices
 	a, err := fitModel(rows, o)
 	if err != nil {
 		t.Fatal(err)
@@ -430,11 +431,20 @@ func recoveryCheck(t *testing.T, p simParams, seed uint64) {
 
 func TestModelRecoversShiftEffect(t *testing.T) {
 	t.Parallel()
-	p := fixedSim(600, 2, testRules(2, 0.9), 0.3)
+	clusters := 400 // make test; the full size, 600, under SUBCONSCIOUS_SLOW_TESTS=1
+	if slowModelTests() {
+		clusters = 600
+	}
+	p := fixedSim(clusters, 2, testRules(2, 0.9), 0.3)
 	recoveryCheck(t, p, 31)
 }
 
+// TestModelRecoversTopDecileEffect needs 1200 clusters to be sure of an
+// effect confined to the top decile, so it runs only in the full run.
 func TestModelRecoversTopDecileEffect(t *testing.T) {
+	if !slowModelTests() {
+		t.Skip("set SUBCONSCIOUS_SLOW_TESTS=1")
+	}
 	t.Parallel()
 	p := fixedSim(1200, 2, testRules(2, 0.9), 0)
 	p.TailOnly, p.TailCut, p.TailFactor = true, 0.9, 0.3
@@ -443,8 +453,8 @@ func TestModelRecoversTopDecileEffect(t *testing.T) {
 
 func TestModelCensoringIsModelledNotDropped(t *testing.T) {
 	t.Parallel()
-	p := fixedSim(1000, 2, testRules(1, 1), 0.2)
-	p.Censor = [2]float64{0.4, 0.05} // the withheld arm is cut short far more often
+	p := fixedSim(1000, 2, testRules(1, 1), 0.2) // 600 is too few to show the dropped bias
+	p.Censor = [2]float64{0.4, 0.05}             // the withheld arm is cut short far more often
 	rows := simulate(p, 41)
 	d, _ := newModelDesign(rows)
 	truth := p.trueGains(d)[p.ruleNames()[0]]
@@ -845,7 +855,11 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 // the cost model's remaining fraction recovers them.
 func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
 	t.Parallel()
-	p := fixedSim(1000, 2, testRules(1, 1), 0.2)
+	clusters := 600 // make test; the full size, 1000, under SUBCONSCIOUS_SLOW_TESTS=1
+	if slowModelTests() {
+		clusters = 1000
+	}
+	p := fixedSim(clusters, 2, testRules(1, 1), 0.2)
 	p.Censor = [2]float64{0.05, 0.4}
 	p.OperatingShare, p.SpendShare = 0.3, 0.25
 	rows := simulate(p, 51)
