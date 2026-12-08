@@ -40,7 +40,7 @@ built and tested against fixtures and simulation meanwhile.
 | Ledger | `ledger.jsonl`, `ledgerRow` (`state.go:289`) | **Change:** new events, see [Ledger events](#ledger-events). Append-only stays |
 | Assignment | Per note, `sha256(job) < 0.5 × need` (`value.go:799-816`); `withhold_p` re-read after the draw | **Replace** (S4): `assign.go`. Holdout per cluster, arm per rule per cluster, recorded seeds and probabilities |
 | Outcome, Cost Boundary, Missing Data | 30-minute discard window after a note (`session.after`, `value.go:288`); `apiCost{usd, known}` carries unknown | **Replace** (S5): `settle.go`, `outcome.go`. `apiCost` is reused |
-| Inference | IPW difference with a bootstrap, seed 1 (`value.go:322-351, 701-719`); Beta shrinkage | **Replace** (S6): `model.go`, `sampler.go` |
+| Inference | IPW difference with a bootstrap, seed 1 (`value.go:322-351, 701-719`); Beta shrinkage | **Replace** (S6): `multilevel.go`, `logistic.go`, `sampler.go` |
 | Evidence and Change | `learn` every 6 hours over 7 days (`value.go:864`) | **New** (S4): assignment periods, `period.go`. (S5): settlement started by hooks |
 | Trusting the Estimate | Nothing | **New** (S7, S8): `checks.go` |
 | Learning Policy | `learn` sets wake shares and need (`rules.json`); `mindStatuses` retires (`persistence.go:40`); `vary` runs after every refresh (`value.go:856`) | **Switch off** in S4. Rebuilt in stages 2 to 4 |
@@ -243,14 +243,14 @@ closed clusters, and three are checked by hand against the transcripts.
 
 ### S6. The model
 
-- `model.go`: the likelihood and priors of "Inference" for stage 1: log-scale location with period
-  effect, rule effect nested in sub-mind, arm effect per rule and period drawn around a long-run
+- `multilevel.go`: the cost likelihood and priors of "Inference" for stage 1: log-scale location
+  with period effect, rule effect nested in sub-mind, arm effect per rule and period drawn around a long-run
   effect, a cluster term shared by a cluster's outcomes, a workspace-period term, covariates; a
   log-normal likelihood with per-arm log-scale standard deviation $\sigma_a$; right-censoring;
   missing outcomes left out under the stated assumption. Conditional on the fitted effects and
   features at each draw, an arm's dollar mean is $\exp(\mu_a + \sigma_a^2/2)$, with finite location
-  and scale. These dollar means determine $G_r$, $U_r$ and $N$. Acceptance is a hierarchical
-  logistic model with the neutral and sceptical priors. Rule and system acceptance effects
+  and scale. These dollar means determine $G_r$, $U_r$ and $N$. Acceptance in `logistic.go` is a
+  hierarchical logistic model with the neutral and sceptical priors. Rule and system acceptance effects
   vary by period around their long-run effects, with half-normal(0.2) priors on their standard deviations.
   Sub-mind spend accrues in proportion to main-agent cost, so a comparison's active spend is
   its mean spend rate (spend per dollar of the outcome's cost, a Bayesian bootstrap over the
@@ -339,7 +339,7 @@ estimate` prints the same payload. The dashboard shows:
 - the [orchestrator acceptance](#orchestrator-acceptance) results: coverage reconciliation (A1 to
   A4) and billed-usage accuracy (B1 to B3), with their current numbers.
 
-A dashboard response carries the trust of a validation completed during that request. Inputs that change after that validation are picked up by the next poll (5 s); the response is not cached. This is the accepted limit: a read-only page cannot be atomic with a ledger other processes append to.
+Cached-report validation and trust labels follow the [dashboard runbook](../inventor-utility.md#dashboard).
 
 `value.go`'s estimator, `value.json`, `value-history.jsonl` and `subconscious value` are removed.
 `status.md`, `how-it-works.md` and `model.md` are brought up to date.
@@ -357,7 +357,8 @@ invention. A proven concept comes with known properties, known failure modes and
 implementations to validate against.
 
 The statistical code knows units, arms, outcomes and costs. It does not know rules, notes,
-sub-minds or sessions. One adapter (`settle.go` and the report) translates between the two.
+sub-minds or sessions. The adapter in `estimate.go` translates settled outcomes from `settle.go`
+for the models, and `report.go` builds the report.
 
 | Module | Established concept | Design section it serves | Generic interface |
 |---|---|---|---|

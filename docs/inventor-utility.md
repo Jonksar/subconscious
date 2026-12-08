@@ -188,8 +188,12 @@ Choose a local calendar range (including today), sub-mind, project, and billing 
 charts. Selections stay in the URL fragment. Project is the last component of the run's working
 directory, or `unknown` when absent. Activity charts have table views with their exact values.
 
-The **Estimate** tab, shown first, reads `estimate.json` and shows its age; a missing or stale cache
-is reported, and nothing is fitted while the page loads. It has a system card (N with its interval,
+The **Estimate** tab, shown first, reads `estimate.json` and shows its age. It validates the cached
+report against current inputs in the background. On first load or when source files change, it shows
+`checking` and removes trusted labels until validation finishes. Successful validation restores only
+the trust allowed by the report's checks. Changed report inputs or an expired report window leave the
+cache `stale` until it is refreshed; a missing cache is reported too. The dashboard never fits a model.
+It has a system card (N with its interval,
 status, what blocks it, holdout and non-holdout means, mean sub-mind spend and clusters by status),
 a rules table (G, C, U, learning cost and utility per wake with intervals, clusters per arm, status;
 what blocks a rule shows on hover and in a row below it), a checks table (status, evidence, what it

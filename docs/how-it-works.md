@@ -48,6 +48,9 @@ periods with their seeds, then each session's segments, distinct tasks, clusters
 draws and rules with their arms. Without a session argument, it shows the ten most recently observed
 sessions.
 
+`subconscious experiment show --audit` replays cluster formation from the ledger, reports session
+and segment coverage, and returns an error if replayed clusters differ from the recorded ones.
+
 ## Assignment
 
 A randomised experiment measures what notes are worth ([design](design/goal.md#assignment)).
@@ -249,6 +252,10 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
   file under `tuned/` and write the new one.
 - `subconscious eval FILE` runs the decision bar in a closed run with search, memory, shell and hooks
   disabled. It uses no sub-mind files or record.
+- `subconscious settle` writes outcomes whose windows have ended. `--dry-run` prints the proposed
+  rows and any waiting reasons without publishing them. `--reconcile DAYS` prints JSON coverage
+  buckets for main-agent steps and sub-mind spend over that many days, with unknown costs counted
+  separately, without writing outcomes.
 
 ### Utility and invention
 

@@ -1,27 +1,14 @@
 # S6. The model
 
-Branch `feat/model`. Plan section "S6"; design sections "Inference", "Missing Data", "Rule
-Effect", "Utility", "System", "Outcome" (acceptance guard priors). New files only: `model.go`,
-`sampler.go`, `simulate.go` and their tests. Nothing calls this code yet.
+Original worker brief for `feat/model`. The current implementation, module layout and calibration
+criteria are maintained in [S6](../goal-delivery.md#s6-the-model) and
+[Abstract modules](../goal-delivery.md#abstract-modules). Design sections "Inference", "Missing
+Data", "Rule Effect", "Utility", "System" and "Outcome" define the model and acceptance guard priors.
 
 ## Input
 
-```go
-type clusterOutcome struct { // one row per settled outcome
-    Cluster, Workspace string
-    Period    int
-    Holdout   bool
-    Agent, Stimulus string  // empty for system outcomes
-    Arm       string        // "delivered", "withheld"; empty for system outcomes
-    Status    string        // "complete", "censored" (USD is a lower bound), "missing"
-    USD       float64       // main-agent cost in the window
-    Operating, Spend apiCost // known flag false = unknown
-    Accepted, Tasks int     // acceptance outcome; Tasks 0 = missing
-    Features  []float64
-}
-```
-
-Adjust the shape as needed, but keep it one flat row per outcome so settlement (S5) can fill it.
+`clusterOutcome` in `internal/subconscious/estimate.go` is the input contract, one flat row per
+settled outcome. The adapter maps it to the domain-neutral `obsRow` in `design.go`.
 
 ## Model, stage 1
 
@@ -50,9 +37,9 @@ Adjust the shape as needed, but keep it one flat row per outcome so settlement (
 
 Hamiltonian Monte Carlo (NUTS or fixed-length with dual-averaging step size and diagonal mass
 adaptation) with hand-written gradients, on `gonum` only. Seeded: the same data and seed give
-byte-identical draws. Four chains. A fit with any divergence after warm-up, or R-hat above 1.01
-for a reported quantity, returns an error, and callers treat a failed fit as unknown. Record the
-seed and a SHA-256 of the input rows in the result.
+byte-identical draws. Production settings and diagnostic gates follow
+[S6](../goal-delivery.md#s6-the-model); callers treat a failed fit as unknown. Record the seed and
+a SHA-256 of the input rows in the result.
 
 If the Pure-Go sampler cannot meet the tests below, use Stan as a development-time reference for
 the same log-normal likelihood with censoring. Keep the same interface and do not weaken the
@@ -69,8 +56,8 @@ arm-dependent. The checks slice reuses it.
 
 - Gradients match finite differences for every parameter block.
 - Arm dollar means match $\exp(\mu_a + \sigma_a^2/2)$, including unequal arm variances.
-- Simulation-based calibration: over at least 200 prior draws, the rank of the true $G_r$, $N$ and
-  acceptance effect among posterior draws is uniform (chi-square at 1%).
+- Simulation-based calibration and coverage follow [S6](../goal-delivery.md#s6-the-model), which
+  distinguishes model-prior quantities from bootstrapped spend and utility.
 - A known effect is recovered when injected as a shift and when injected into the top decile only.
 - 90% intervals for $G_r$ cover the truth in 86% to 94% of 500 simulated data sets.
 - With zero true effect and small evidence, the posterior for $G_r$ stays centred on zero.
@@ -79,11 +66,10 @@ arm-dependent. The checks slice reuses it.
 - An unknown operating cost gives an unknown $U_r$ and a known $G_r$.
 - Same seed, same draws.
 
-Long statistical tests go behind `testing.Short()` and a build tag is not needed; `make test`
-must stay under two minutes, so run the heavy ones with reduced sizes by default and at full size
-when `SUBCONSCIOUS_SLOW_TESTS=1`. Report the full-size results.
+`make test` runs reduced statistical sizes by default; `SUBCONSCIOUS_SLOW_TESTS=1` enables the
+full-size checks. Report the full-size results.
 
 ## Live check (run by the orchestrator)
 
-A simulated deployment of 500 clusters and 38 rules fits in under five minutes on an M-series Mac;
-report the smallest $G_r$ and $N$ distinguishable from zero at that size.
+Use the deployment size and fit-time limit in [S6](../goal-delivery.md#s6-the-model); report the
+smallest $G_r$ and $N$ distinguishable from zero at that size.
