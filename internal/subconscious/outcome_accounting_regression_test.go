@@ -283,30 +283,79 @@ func TestSettleBindingCutoffPreservesLegacyPricingTime(t *testing.T) {
 // record their own times, and the call made before the cut is operating spend
 // while the one after it is learning.
 func TestSettleOrphanBindingSplitsAtCallTimes(t *testing.T) {
-	f := newSettleFixture(t)
-	midnight := time.Unix(int64(settleT), 0).UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
-	cut := float64(midnight.Unix())
-	rate := valueBook.Rates[0]
-	rate.Effective, rate.AcceptRequested, rate.Input = time.Unix(int64(settleT), 0).UTC().Format(time.DateOnly), true, 1
-	card := filepath.Join(t.TempDir(), "rates.json")
-	if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{rate}}); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name                          string
+		start, second                 float64
+		missingTime                   bool
+		operating, learning           float64
+		operatingCalls, learningCalls int
+	}{
+		{name: "orphan", second: 10, operating: 1.1, learning: 2, operatingCalls: 2, learningCalls: 1},
+		{name: "at cutoff", operating: 1.1, learning: 2, operatingCalls: 2, learningCalls: 1},
+		{name: "missing call time", second: 10, missingTime: true, operating: .1, learning: 3, operatingCalls: 1, learningCalls: 2},
+		{name: "started before cutoff", start: -40, second: 10, operating: 3.1, operatingCalls: 3},
+		{name: "started after cutoff", start: 5, second: 10, operating: .1, learning: 3, operatingCalls: 1, learningCalls: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSettleFixture(t)
+			midnight := time.Unix(int64(settleT), 0).UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+			cut := float64(midnight.Unix())
+			rate := valueBook.Rates[0]
+			rate.Effective, rate.AcceptRequested, rate.Input = time.Unix(int64(settleT), 0).UTC().Format(time.DateOnly), true, 1
+			card := filepath.Join(t.TempDir(), "rates.json")
+			if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{rate}}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+			c := clusterID("s1", 1, settleT+10)
+			f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"),
+				taskSeen(taskA, "s1", 1, settleT+10), eligible(c, "research", "prompt", false, settleT+100),
+				started("job", "research", "prompt", "", "", settleT+110),
+				map[string]any{"event": "finished", "job": "job", "priced_calls": bill(.1), "at": settleT + 120},
+				map[string]any{"event": "learning_switched", "on": false, "at": cut})
+			if tc.start != 0 {
+				f.rows(map[string]any{"event": "utility_attempt_started", "phase": "binding", "job": "job", "attempt_id": "binding", "at": cut + tc.start})
+			}
+			first := midnight.Add(-30 * time.Second)
+			if tc.missingTime {
+				first = time.Time{}
+			}
+			f.rows(map[string]any{"event": "utility_attempt_finished", "phase": "binding", "job": "job", "attempt_id": "binding", "at": cut + 20,
+				"priced_calls": []pricedCall{
+					{Requested: "m", PricedAt: first, Usage: &tokenUsage{Input: 1_000_000}},
+					{Requested: "m", PricedAt: midnight.Add(time.Duration(tc.second) * time.Second), Usage: &tokenUsage{Input: 2_000_000}},
+				}})
+			f.step("s1", "", "main", settleT+200, "feat/a", 1, "m")
+			got := outcomesBy(settlementCLI(t, f, true))
+			settleNear(t, "operating", got["rule_cost research"]["operating_usd"], tc.operating)
+			settleNear(t, "learning", got["rule_cost research"]["learning_usd"], tc.learning)
+			settleNear(t, "system caused spend", got["system_cost "]["spend_usd"], 3.1)
+			var report reconcileReport
+			if err := json.Unmarshal([]byte(hookRun(t, f.a, []string{"settle", "--reconcile", "10"}, nil)), &report); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []struct {
+				bucket string
+				calls  int
+				usd    float64
+			}{
+				{"operating", tc.operatingCalls, tc.operating},
+				{"learning", tc.learningCalls, tc.learning},
+			} {
+				bucket := report.Spend[want.bucket]
+				if want.calls == 0 {
+					if bucket != nil {
+						t.Errorf("unexpected %s bucket: %+v", want.bucket, bucket)
+					}
+					continue
+				}
+				if bucket == nil || bucket.Calls != want.calls || bucket.UnknownCalls != 0 || !near(bucket.USD, want.usd) {
+					t.Errorf("%s reconciliation = %+v, want %d calls and $%v", want.bucket, bucket, want.calls, want.usd)
+				}
+			}
+			if total := report.SpendTotal; total.Calls != 3 || total.UnknownCalls != 0 || !near(total.USD, 3.1) {
+				t.Errorf("reconciled spend = %+v, want three known calls and $3.1", total)
+			}
+		})
 	}
-	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
-	c := clusterID("s1", 1, settleT+10)
-	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"),
-		taskSeen(taskA, "s1", 1, settleT+10), eligible(c, "research", "prompt", false, settleT+100),
-		started("job", "research", "prompt", "", "", settleT+110),
-		map[string]any{"event": "finished", "job": "job", "priced_calls": bill(.1), "at": settleT + 120},
-		map[string]any{"event": "learning_switched", "on": false, "at": cut},
-		map[string]any{"event": "utility_attempt_finished", "phase": "binding", "job": "job", "attempt_id": "binding", "at": cut + 20,
-			"priced_calls": []pricedCall{
-				{Requested: "m", PricedAt: midnight.Add(-30 * time.Second), Usage: &tokenUsage{Input: 1_000_000}},
-				{Requested: "m", PricedAt: midnight.Add(10 * time.Second), Usage: &tokenUsage{Input: 2_000_000}},
-			}})
-	f.step("s1", "", "main", settleT+200, "feat/a", 1, "m")
-	got := outcomesBy(settlementCLI(t, f, true))
-	settleNear(t, "operating", got["rule_cost research"]["operating_usd"], 1.1)
-	settleNear(t, "learning", got["rule_cost research"]["learning_usd"], 2)
-	settleNear(t, "system caused spend", got["system_cost "]["spend_usd"], 3.1)
 }

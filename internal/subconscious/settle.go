@@ -706,6 +706,12 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 			bucket = "no cluster: " + at.phase
 		}
 		if j := x.jobs[at.job]; j != nil && (at.phase == "binding" || at.phase == "judge") {
+			if len(at.parts) > 0 {
+				for _, part := range at.parts {
+					items = append(items, spendItem{x.jobBucket(j, at.phase, part.at), part.cost})
+				}
+				continue
+			}
 			bucket = x.jobBucket(j, at.phase, at.at)
 		}
 		if !at.finished {
