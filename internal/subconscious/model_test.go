@@ -500,7 +500,7 @@ type calibrationResult struct {
 	// insufficient counts, per ranked family, fits left with fewer than
 	// calibrationDraws draws after thinning to the effective sample size.
 	insufficient map[string]int
-	elapsed   time.Duration
+	elapsed      time.Duration
 }
 
 const calibrationDraws = 99
