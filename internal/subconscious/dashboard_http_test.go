@@ -584,6 +584,8 @@ func TestDashboardInvalidatesEstimateBodyForPersistedWakeCount(t *testing.T) {
 	}
 	mean := 12.0
 	rep.Rules[0].UtilityPerWake = reportNumber{Mean: &mean, Status: statusTrusted}
+	// The hand-set utility stands for a report whose spend support passed.
+	rep.Checks = []checkResult{{Name: "audit", Status: checkPass, Blocks: []string{allDecisions}}}
 	if err := writeJSON(f.a.estimatePath(), rep); err != nil {
 		t.Fatal(err)
 	}

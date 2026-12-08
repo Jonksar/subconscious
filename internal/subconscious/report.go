@@ -279,7 +279,11 @@ func withTrust(n reportNumber, checks []checkResult, quantity string) reportNumb
 	for _, check := range checks {
 		if check.Name == "spend support" && check.Status != checkPass &&
 			(slices.Contains(check.Blocks, quantity) || slices.Contains(check.Blocks, allDecisions)) {
-			n.Mean, n.Lo, n.Hi, n.Status, n.Reason = nil, nil, nil, statusUnknown, check.Reason
+			// A number already unknown keeps its own, more specific reason.
+			if n.Mean != nil || n.Reason == "" {
+				n.Reason = check.Reason
+			}
+			n.Mean, n.Lo, n.Hi, n.Status = nil, nil, nil, statusUnknown
 		}
 	}
 	if ok && n.Mean != nil {

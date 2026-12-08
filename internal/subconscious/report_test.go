@@ -1256,6 +1256,7 @@ func TestEstimateCacheTracksUtilityPerWakeInputs(t *testing.T) {
 				t.Fatal(err)
 			}
 			rep.Rules = []reportRule{rule()}
+			rep.Checks = checks // the hand-set utility stands for a report whose spend support passed
 			if rep.Rules[0].Wakes != 1 || rep.Rules[0].UtilityPerWake.Mean == nil || *rep.Rules[0].UtilityPerWake.Mean != 12 || rep.Rules[0].UtilityPerWake.Status != statusTrusted {
 				t.Fatalf("initial per-wake utility = %+v", rep.Rules[0])
 			}
