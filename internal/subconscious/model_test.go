@@ -56,10 +56,12 @@ func fixedSim(clusters, periods int, rules []simRule, effect float64) simParams 
 		Withhold: 0.3, Features: 2, Cost: ct, Accept: at, TailCut: 0.9, TailFactor: 1, TasksMean: 2}
 }
 
+// testModelOptions are the production settings with a seed. The fit gate
+// covers the model's scale terms and completion factors, which shorter chains
+// (300 warm-up, 500 draws) left short of it in several fixtures.
 func testModelOptions(seed uint64) modelOptions {
 	o := defaultModelOptions()
 	o.Seed = seed
-	o.Warmup, o.Draws = 300, 500
 	return o
 }
 
@@ -447,7 +449,6 @@ func TestModelCensoringIsModelledNotDropped(t *testing.T) {
 	d, _ := newModelDesign(rows)
 	truth := p.trueGains(d)[p.ruleNames()[0]]
 	o := testModelOptions(41)
-	o.Warmup, o.Draws = 1000, 2000
 	o.SkipAcceptance = true
 	modelled, err := fitModel(rows, o)
 	if err != nil {
@@ -838,7 +839,6 @@ func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
 	trueC := sampleMean(func(r clusterOutcome) float64 { return r.Operating.usd }, func(r clusterOutcome) bool { return !r.system() && r.Arm == armDelivered })
 	trueS := sampleMean(func(r clusterOutcome) float64 { return r.Spend.usd }, clusterOutcome.system)
 	o := testModelOptions(51)
-	o.Warmup, o.Draws = 1000, 2000
 	o.SkipAcceptance = true
 	fit, err := fitModel(rows, o)
 	if err != nil {
