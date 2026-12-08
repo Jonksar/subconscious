@@ -765,7 +765,9 @@ func (x *settleIndex) spendRows(from, to float64) []spendItem {
 			continue
 		}
 		bucket := "no cluster: " + strings.TrimPrefix(row.Event, "utility_attempt_")
-		if row.Phase != "" {
+		if row.Stage != "" {
+			bucket = "no cluster: " + row.Stage
+		} else if row.Phase != "" {
 			bucket = "no cluster: " + row.Phase
 		}
 		addCalls(bucket, row.Calls, dashboardTime(row.At), "")
