@@ -735,7 +735,9 @@ func TestValueUsesObservedCacheDurationForAttention(t *testing.T) {
 					continue
 				}
 				if tc.known {
-					if r.Attention == nil || math.Abs(*r.Attention-tc.attention) > 1e-12 || r.Utility == nil || r.BreakEven == nil || r.Call != "retire" || r.Need != 0 || a.policy()["cache/prompt"].Wake != wakeFloor {
+					// No discard follows any note here, so G is unknown and the
+					// rule stays undecided even though its attention is priced.
+					if r.Attention == nil || math.Abs(*r.Attention-tc.attention) > 1e-12 || r.Utility != nil || r.BreakEven == nil || r.Call != "explore" || r.Need != 1 {
 						t.Fatalf("observed duration attention = %+v, want %v", r, tc.attention)
 					}
 				} else if r.Attention != nil || r.Utility != nil || r.BreakEven != nil || r.Call != "explore" || r.Need != 1 || a.policy()["cache/prompt"].Wake != 1 {
@@ -1868,5 +1870,34 @@ func TestValueRepricingRejectsUnreadableLog(t *testing.T) {
 	var report valueReport
 	if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.Rules) != 1 || report.Rules[0].Research != nil {
 		t.Fatalf("unreadable log was valued: %s, error = %v", &out, err)
+	}
+}
+
+// With no discarded work after any note, either arm, the data says nothing
+// about what a note is worth. G must be unknown, not a certain $0 that turns
+// every rule's utility negative and retires it.
+func TestValueLeavesNoteValueUnknownWithoutOutcomeEvents(t *testing.T) {
+	a := valueFixture(t, .001)
+	for _, name := range []string{"missed0", "missed1"} { // the only discards in the fixture
+		var tr transcript
+		tr.human("do the task").step("m").step("m").step("m").step("m")
+		if err := os.WriteFile(filepath.Join(os.Getenv("SUBCONSCIOUS_TRANSCRIPTS"), "p", name+".jsonl"), []byte(tr.text()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := a.measureValue(7, valueT0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := report.NoteValue; g.Mean != nil || g.Lo != nil || g.Hi != nil || report.AfterMissed.N != 2 || report.AfterUsed.N != 10 {
+		t.Fatalf("note value = %+v (missed %+v, used %+v)", g, report.AfterMissed, report.AfterUsed)
+	}
+	if !slices_contains(report.Unknown, "no discarded work followed any note") {
+		t.Fatalf("unknown = %v", report.Unknown)
+	}
+	for _, r := range report.Rules {
+		if r.Utility != nil || r.Call != "explore" || r.Need != 1 {
+			t.Fatalf("rule %s was decided without a note value: %+v", r.Agent, r)
+		}
 	}
 }
