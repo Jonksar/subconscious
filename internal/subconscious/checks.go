@@ -154,6 +154,7 @@ func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) 
 	for _, r := range rows {
 		var raw struct {
 			outcomeExtra
+			Reason    string   `json:"reason"`
 			HoldoutP  *float64 `json:"holdout_p"`
 			WithholdP *float64 `json:"withhold_p"`
 		}
@@ -161,6 +162,9 @@ func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) 
 		case "outcome_settled":
 			if r.Kind == "system_cost" || r.Kind == "rule_cost" {
 				_ = json.Unmarshal(r.raw, &raw)
+				if raw.Reason == "unknown task start" {
+					raw.Later = nil
+				}
 				extras[key(r.Cluster, r.Agent, r.Stimulus)] = raw.outcomeExtra
 			}
 			if r.Kind == "system_acceptance" || r.Kind == "rule_acceptance" {
@@ -766,7 +770,7 @@ func (d *checkData) armBalance(sc checkScope) checkResult {
 // (treated − untreated)/untreated mean, by the Bayesian bootstrap per arm.
 func (d *checkData) laterDraws(sc checkScope) ([]float64, [2][]int) {
 	sc.rows = d.evidenceRows(sc, 2)
-	a := d.arms(sc.rows, func(i int) bool { return d.extra[i].Later != nil && d.observed(i) })
+	a := d.arms(sc.rows, func(i int) bool { return d.extra[i].Later != nil })
 	if !enough(a, d.s.MinPerArm) {
 		return nil, a
 	}

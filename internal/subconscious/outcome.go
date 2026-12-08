@@ -659,15 +659,35 @@ func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []st
 }
 
 // laterTasks counts the cluster's tasks outside cohort whose start falls in [from, to).
-func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to float64) int {
-	n := 0
+func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to float64) *float64 {
+	for _, task := range cohort {
+		if _, ok := x.started[task]; !ok || x.unknownStarts[task] != "" {
+			return nil
+		}
+	}
+	for i, st := range x.in.steps {
+		at := seconds(st.at)
+		if st.boundary || at < from || at >= to || x.clusterAt(st.session, at) != c.ID {
+			continue
+		}
+		if x.stepTask[i].unknownStart || x.unknownStarts[x.stepTask[i].task] != "" {
+			return nil
+		}
+	}
+	n := 0.0
 	for _, member := range c.Tasks {
 		row, ok := x.started[member.Task]
-		if ok && !slices.Contains(cohort, member.Task) && row.At >= from && row.At < to {
+		if !ok {
+			return nil
+		}
+		if !slices.Contains(cohort, member.Task) && row.At >= from && row.At < to {
+			if x.unknownStarts[member.Task] != "" {
+				return nil
+			}
 			n++
 		}
 	}
-	return n
+	return &n
 }
 
 // spend is the sub-mind spend of the cluster's jobs started in [from, to):

@@ -236,7 +236,7 @@ func TestSettleCompleteSystemAndRuleWindows(t *testing.T) {
 	settleNear(t, "system usd", sys["usd"], 4.00)
 	settleNear(t, "system cohort", sys["cohort_usd"], 3.75)
 	settleNear(t, "system spend", sys["spend_usd"], .39)
-	settleNear(t, "system later", float64(sys["later_tasks"].(int)), 1)
+	settleNear(t, "system later", sys["later_tasks"], 1)
 	// Rule window [T+100, T+7d+100): m2 2 + m3 .25 + m4 .75 + m5 3 = 6.00; cohort 5.75;
 	// before eligibility m1 = 1.00.
 	for _, agent := range []string{"research", "other", "third"} {
@@ -245,7 +245,7 @@ func TestSettleCompleteSystemAndRuleWindows(t *testing.T) {
 		settleNear(t, agent+" cohort", rule["cohort_usd"], 5.75)
 		settleNear(t, agent+" pre", rule["pre_usd"], 1.00)
 		settleNear(t, agent+" watching", rule["watching_usd"], 0)
-		settleNear(t, agent+" later", float64(rule["later_tasks"].(int)), 1)
+		settleNear(t, agent+" later", rule["later_tasks"], 1)
 	}
 	// research/prompt, delivered: research .10 + .05, binding g1 .04 alone and half of g2's .06
 	// (g2 handled research and third; other's note was withheld) = .22; judging .02 is learning.
@@ -355,7 +355,7 @@ func TestSettleSubagentStepCountsUnderItsOwnTask(t *testing.T) {
 	// 4.00 + the subagent's 0.50; the cohort (A) is unchanged at 3.75; B and C started later.
 	settleNear(t, "usd", sys["usd"], 4.50)
 	settleNear(t, "cohort", sys["cohort_usd"], 3.75)
-	settleNear(t, "later", float64(sys["later_tasks"].(int)), 2)
+	settleNear(t, "later", sys["later_tasks"], 2)
 	rows, _ := f.a.settleLedger()
 	in, err := f.a.settleInput(rows, f.clock)
 	if err != nil {
