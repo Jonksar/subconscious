@@ -1083,11 +1083,10 @@ func (d *checkData) power(sc checkScope) checkResult {
 	if d.unsupportedCost(sc) {
 		return result("power", sc.name, sc.keep, nil, []part{{verdictNotShown, zeroCostReason}})
 	}
-	for _, i := range sc.rows {
-		if d.outcomes[i].Status == statusCensored {
-			return result("power", sc.name, sc.keep, nil, []part{{verdictNotShown, "cost power cannot be estimated from censored outcomes"}})
-		}
-	}
+	// Censored rows enter as the cost model takes them: a log cost at least
+	// the recorded bound (censoredNormalVariance). Dropping them would remove
+	// the long windows from the tail and overstate power; taking their bounds
+	// as exact would understate the spread.
 	a := d.arms(sc.rows, d.observed)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {
@@ -1096,15 +1095,21 @@ func (d *checkData) power(sc checkScope) checkResult {
 	if !enough(a, 2) {
 		return result("power", sc.name, sc.keep, ev, []part{{verdictNotShown, "power needs two observed outcomes per arm to estimate scale"}})
 	}
-	meanVariance := 0.0
+	meanVariance, censoredRows := 0.0, 0
 	for _, rows := range a {
-		logs := make([]float64, len(rows))
+		logs, censored := make([]float64, len(rows)), make([]bool, len(rows))
 		for j, i := range rows {
-			logs[j] = math.Log(d.outcomes[i].USD)
+			logs[j], censored[j] = math.Log(d.outcomes[i].USD), d.outcomes[i].Status == statusCensored
+			censoredRows += boolInt01(censored[j])
 		}
-		n, v := float64(len(rows)), stat.Variance(logs, nil)
+		v, ok := censoredNormalVariance(logs, censored)
+		if !ok {
+			return result("power", sc.name, sc.keep, ev, []part{{verdictNotShown, "the arm's log-cost scale is not identified from its complete and censored outcomes"}})
+		}
+		n := float64(len(rows))
 		meanVariance += v/n + v*v/(2*(n-1))
 	}
+	ev["censored outcomes"] = float64(censoredRows)
 	z := distuv.UnitNormal.Quantile
 	relative := math.Expm1((z(1-d.s.PowerAlpha/2) + z(d.s.Power)) * math.Sqrt(meanVariance))
 	if math.IsNaN(relative) || math.IsInf(relative, 0) {

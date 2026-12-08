@@ -4,8 +4,13 @@ import (
 	"fmt"
 	"math"
 	"testing"
+
+	"gonum.org/v1/gonum/stat"
 )
 
+// TestPowerDoesNotTreatCensoredBoundsAsExactCosts: censored bounds next to
+// complete costs that are all equal leave the log-cost scale unidentified, so
+// power is not shown rather than read from the bounds.
 func TestPowerDoesNotTreatCensoredBoundsAsExactCosts(t *testing.T) {
 	for _, system := range []bool{false, true} {
 		for _, censoredArm := range []int{0, 1, 2} {
@@ -95,5 +100,56 @@ func TestPowerCensoringUsesSelectedEvidencePeriods(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestCensoredNormalVarianceMatchesGridMaximum: the Tobit variance equals the
+// maximum of the censored log likelihood found by a fine grid, is wider than
+// the variance of the bounds taken as exact, and with no censoring is the
+// sample variance.
+func TestCensoredNormalVarianceMatchesGridMaximum(t *testing.T) {
+	var values []float64
+	var censored []bool
+	for i := range 60 {
+		z := -2.2 + 4.4*float64(i)/59
+		values, censored = append(values, z), append(censored, false)
+		if i >= 45 && i%2 == 0 {
+			values[i], censored[i] = z-0.7, true // a long window cut short: a bound below the value
+		}
+	}
+	got, ok := censoredNormalVariance(values, censored)
+	if !ok {
+		t.Fatal("no variance")
+	}
+	nll := func(mu, s float64) float64 {
+		total := 0.0
+		for i, v := range values {
+			z := (v - mu) / s
+			if censored[i] {
+				total -= math.Log(0.5 * math.Erfc(z/math.Sqrt2))
+			} else {
+				total += 0.5*z*z + math.Log(s)
+			}
+		}
+		return total
+	}
+	best, bestS := math.Inf(1), 0.0
+	for mu := -0.5; mu <= 0.5; mu += 0.001 {
+		for s := 0.8; s <= 2.0; s += 0.0005 {
+			if v := nll(mu, s); v < best {
+				best, bestS = v, s
+			}
+		}
+	}
+	want := bestS * bestS * 60 / 59
+	if math.Abs(got-want) > 0.003 {
+		t.Errorf("Tobit variance %.5f, grid maximum %.5f", got, want)
+	}
+	exact := make([]bool, len(values))
+	if asBounds, _ := censoredNormalVariance(values, exact); !(got > asBounds) {
+		t.Errorf("Tobit variance %.5f not above bounds taken as exact %.5f", got, asBounds)
+	}
+	if v, _ := censoredNormalVariance(values[:5], exact[:5]); math.Abs(v-stat.Variance(values[:5], nil)) > 1e-12 {
+		t.Errorf("uncensored variance %.6f", v)
 	}
 }
