@@ -445,7 +445,7 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 			ruleWhy, rule.Reason = reasonNoSettled, reasonNoSettled
 		}
 		rule.G = reportQuantity(fit, "G/"+name, checks, "G/"+name, ruleWhy)
-		rule.C = reportQuantity(fit, "C/"+name, checks, "G/"+name, ruleWhy)
+		rule.C = reportQuantity(fit, "C/"+name, checks, "U/"+name, ruleWhy) // C is trusted with U, which includes spend support
 		rule.U = reportQuantity(fit, "U/"+name, checks, "U/"+name, ruleWhy)
 		learning := make([]apiCost, 0, len(r.settled))
 		for _, cluster := range sortedKeys(r.settled) {

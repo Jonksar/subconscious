@@ -1362,3 +1362,25 @@ func TestAcceptanceForecastGuardRequiresRecentEvidence(t *testing.T) {
 		t.Fatalf("missing sensitivity used another evidence window: %v", missing)
 	}
 }
+
+// TestSpendSupportNeedsEnoughRatedOutcomes: C, U, S and N are shown only when
+// every source period has minSpendRows treated outcomes with an observed cost;
+// with fewer the check is not shown and blocks U.
+func TestSpendSupportNeedsEnoughRatedOutcomes(t *testing.T) {
+	for _, observed := range []int{minSpendRows - 1, minSpendRows} {
+		d := balanceFixture(t, 40, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
+			if arm == 1 && cluster >= observed {
+				row.Status, row.USD = statusMissing, 0
+			}
+		})
+		got := d.spendSupport(d.scopes[1])
+		want := checkPass
+		if observed < minSpendRows {
+			want = checkNotShown
+		}
+		if got.Status != want || got.Evidence["treated outcomes with an observed cost"] != float64(observed) ||
+			got.Evidence["minimum"] != minSpendRows || !slices.Contains(got.Blocks, "U/m/s") {
+			t.Errorf("%d rated outcomes: %+v, want %s", observed, got, want)
+		}
+	}
+}

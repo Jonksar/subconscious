@@ -281,6 +281,28 @@ Recovery of a known effect in the tail and as a shift; the same seed gives the s
 divergence, R-hat and effective-sample-size limits on every sampled parameter and quantity
 derived from it fail the fit loudly, and a failed fit is unknown.
 
+Spend support (2026-12-08). The spend rate is a bootstrap over the treated outcomes with an
+observed cost, so its interval under-covers when they are few. Coverage of 90% intervals over
+400 prior-drawn data sets (100 each of 30, 60, 120 and 240 clusters), by the number of such
+outcomes in the target period (rule rows for C and U, non-holdout system rows for S and N):
+
+| Outcomes | C | U | S | N |
+|---|---|---|---|---|
+| under 5 | 101/119 (84.9%) | 106/119 (89.1%) | 1/1 | 1/1 |
+| 5-9 | 82/97 (84.5%) | 83/97 (85.6%) | 45/49 (91.8%) | 43/49 (87.8%) |
+| 10-14 | 56/67 (83.6%) | 59/67 (88.1%) | 51/57 (89.5%) | 52/57 (91.2%) |
+| 15-19 | 42/46 (91.3%) | 42/46 (91.3%) | 51/55 (92.7%) | 50/55 (90.9%) |
+| 20-29 | 53/63 (84.1%) | 56/63 (88.9%) | 31/36 (86.1%) | 31/36 (86.1%) |
+| 30-39 | 3/4 | 3/4 | 60/66 (90.9%) | 56/66 (84.8%) |
+| 40-59 | | | 31/33 (93.9%) | 31/33 (93.9%) |
+| 60 and more | | | 85/99 (85.9%) | 84/99 (84.8%) |
+
+Pooled, C covers 84.5% below 15 outcomes and 86.7% from 15 (U 87.6% and 89.4%); S covers
+89.6% from 10. The `spend support` check therefore shows C, U, S and N only when every
+source period has at least 15 treated outcomes with an observed cost, and reports the count
+and the minimum as evidence. The buckets hold 30-120 data sets each, so their own
+differences are mostly noise; C sits at the lower edge of the band even above the minimum.
+
 Live check: fit the simulated week sized like this machine's (about 500 clusters, 38 rules) in
 under 5 minutes; report the smallest detectable $G_r$ and $N$ at that size.
 

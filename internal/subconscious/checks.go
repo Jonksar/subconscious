@@ -65,6 +65,10 @@ type checkSettings struct {
 	CohortMargin      float64 // share of mean cluster cost, 0.10
 	SensitivityMargin float64 // share of mean cluster cost, 0.10
 	MinPerArm         int     // minimum cohorts per arm, 30
+	// MinSpendRows is the fewest treated outcomes with an observed cost a
+	// source period needs before C, U, S and N are shown: below it their
+	// intervals under-cover in simulation (docs/plans/goal-delivery.md, S6).
+	MinSpendRows int
 	MinClusters       int     // clusters before cluster size is judged, 30
 	CensoredCap       float64 // 0.20
 	MissingCap        float64 // 0.10
@@ -97,7 +101,7 @@ type checkSettings struct {
 
 func defaultCheckSettings() checkSettings {
 	return checkSettings{Seed: 1, Model: defaultModelOptions(), GuardProb: 0.95, AcceptMargin: 0.05, LaterMargin: 0.10, CohortMargin: 0.10,
-		SensitivityMargin: 0.10, MinPerArm: 30, MinClusters: 30, CensoredCap: 0.20, MissingCap: 0.10,
+		SensitivityMargin: 0.10, MinPerArm: 30, MinSpendRows: minSpendRows, MinClusters: 30, CensoredCap: 0.20, MissingCap: 0.10,
 		UnmeasuredCap: 0.15, TopClusterCap: 0.05, EffectiveShare: 0.5, MinWorkspaces: 5, MaxWorkspaceShare: 0.5,
 		ResidualICC: 0.05, WrongCallTarget: 0.05, Interval: 0.90, Keep: 0.90, Retire: 0.95, BalanceSplits: 200,
 		AuditAlpha: 0.001, Replicates: 200, MinReplicates: 100,
@@ -214,9 +218,49 @@ func runChecks(outcomes []clusterOutcome, rows []settleRow, s checkSettings) []c
 			out = append(out, d.placebo(sc))
 		}
 		out = append(out, d.balance(sc), d.calibration(sc), d.shares(sc), d.armBalance(sc), d.laterWork(sc), d.cohortAgreement(sc),
-			d.sensitivity(sc), d.acceptance(sc), d.power(sc))
+			d.sensitivity(sc), d.acceptance(sc), d.power(sc), d.spendSupport(sc))
 	}
 	return out
+}
+
+// minSpendRows: see checkSettings.MinSpendRows.
+const minSpendRows = 15
+
+// spendSupport shows the spend quantities only when every source period of
+// the spend rate has at least MinSpendRows treated outcomes with an observed
+// cost (estimate_spend.go): with fewer, the bootstrapped rate's interval, and
+// with it those of C, U, S and N, cover the truth less often than nominal.
+func (d *checkData) spendSupport(sc checkScope) checkResult {
+	blocks := []string{"U/" + sc.name} // the report trusts C with U, and S with N
+	if sc.system {
+		blocks = []string{"N"}
+	}
+	target := d.s.Model.TargetPeriod
+	if target == 0 {
+		for _, row := range d.outcomes {
+			target = max(target, row.Period)
+		}
+	}
+	periods, _ := spendSupport(d.outcomes, sc.rows, target)
+	fewest := -1
+	for _, rows := range periods {
+		n := 0
+		for _, i := range rows {
+			o := d.outcomes[i]
+			if o.treated() && o.Status != statusMissing {
+				n++
+			}
+		}
+		if fewest < 0 || n < fewest {
+			fewest = n
+		}
+	}
+	ev := map[string]float64{"treated outcomes with an observed cost": float64(max(fewest, 0)), "minimum": float64(d.s.MinSpendRows)}
+	if fewest < d.s.MinSpendRows {
+		return result("spend support", sc.name, blocks, ev, []part{{verdictNotShown, fmt.Sprintf(
+			"%d treated outcomes with an observed cost in a source period; spend intervals reach nominal coverage from %d", max(fewest, 0), d.s.MinSpendRows)}})
+	}
+	return result("spend support", sc.name, blocks, ev, []part{{s: verdictPassed}})
 }
 
 // trusted reports whether every check that blocks quantity passed, and the
