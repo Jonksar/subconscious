@@ -304,7 +304,10 @@ and the minimum as evidence. The buckets hold 30-120 data sets each, so their ow
 differences are mostly noise; C sits at the lower edge of the band even above the minimum.
 
 Live check: fit the simulated week sized like this machine's (about 500 clusters, 38 rules) in
-under 5 minutes; report the smallest detectable $G_r$ and $N$ at that size.
+under 8 minutes; report the smallest detectable $G_r$ and $N$ at that size. The limit was 5
+minutes with four chains. Production samples eight, because four rejected 3.8% of calibration fits
+once every raw parameter was gated; eight reject 0.07% and take 5 min 56 s here. The fit runs in
+the detached worker, never in a hook.
 
 ### S7. Checks observed directly
 
