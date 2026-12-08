@@ -497,6 +497,9 @@ type calibrationResult struct {
 	intervals map[string]int
 	fits      int
 	failures  int
+	// insufficient counts, per ranked family, fits left with fewer than
+	// calibrationDraws draws after thinning to the effective sample size.
+	insufficient map[string]int
 	elapsed   time.Duration
 }
 
@@ -511,13 +514,14 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 	t.Helper()
 	pr := defaultModelPriors()
 	rules := testRules(4, 0.5)
-	res := calibrationResult{ranks: map[string][]int{}, covered: map[string]int{}, intervals: map[string]int{}}
+	res := calibrationResult{ranks: map[string][]int{}, covered: map[string]int{}, intervals: map[string]int{}, insufficient: map[string]int{}}
 	start := time.Now()
 	type repResult struct {
-		err       error
-		ranks     map[string]int
-		covered   map[string]bool
-		intervals map[string]bool
+		err          error
+		ranks        map[string]int
+		covered      map[string]bool
+		intervals    map[string]bool
+		insufficient []string // ranked families with fewer than calibrationDraws draws after thinning
 	}
 	results := make([]repResult, n)
 	one := func(rep int) repResult {
@@ -549,13 +553,12 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 				return fmt.Errorf("%s has %d draws or nonfinite truth %g", key, len(all), truth)
 			}
 			if slices.Contains(calibrationRanked, family) {
-				stride, rank := len(all)/calibrationDraws, 0
-				for i := range calibrationDraws {
-					if all[i*stride] < truth {
-						rank++
-					}
+				thinned, ok := sbcThin(all, o.Chains, calibrationDraws)
+				if !ok {
+					out.insufficient = append(out.insufficient, family)
+				} else {
+					out.ranks[family] = sbcRank(truth, thinned)
 				}
-				out.ranks[family] = rank
 			}
 			lo, hi := centralInterval(all, .9)
 			out.intervals[family], out.covered[family] = true, lo <= truth && truth <= hi
@@ -636,6 +639,9 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 			continue
 		}
 		res.fits++
+		for _, q := range r.insufficient {
+			res.insufficient[q]++
+		}
 		for q, rank := range r.ranks {
 			res.ranks[q] = append(res.ranks[q], rank)
 		}
@@ -702,6 +708,9 @@ func TestModelSimulationBasedCalibration(t *testing.T) {
 			t.Errorf("%s has no calibrated ranks", q)
 			continue
 		}
+		if k := res.insufficient[q]; k*50 >= n {
+			t.Errorf("%s: %d fits too short after thinning to the effective sample size", q, k)
+		}
 		p := chiSquareUniformP(res.ranks[q])
 		var bins [10]int
 		mean := 0.0
@@ -710,7 +719,8 @@ func TestModelSimulationBasedCalibration(t *testing.T) {
 			mean += float64(rank)
 		}
 		mean /= float64(len(res.ranks[q]))
-		t.Logf("%s rank uniformity p = %.4g over %d ranks; mean %.2f; bins %v", q, p, len(res.ranks[q]), mean, bins)
+		t.Logf("%s rank uniformity p = %.4g over %d ranks (%d fits too short after thinning); mean %.2f; bins %v",
+			q, p, len(res.ranks[q]), res.insufficient[q], mean, bins)
 		if p < 0.01 {
 			t.Errorf("%s ranks are not uniform: chi-square p = %.4f", q, p)
 		}
@@ -1118,4 +1128,36 @@ func TestModelAllZeroCostsWithoutAcceptanceRemainUnknown(t *testing.T) {
 	if fit.Unknown["N/gross"] != zeroCostReason || len(fit.Draws["N/gross"]) != 0 || fit.Variance.Draws != 0 {
 		t.Fatalf("no supported cost data produced an estimate: %+v", fit)
 	}
+}
+
+// sbcThin follows Talts et al. (2018, §5.1) and the R SBC package: draws that
+// are autocorrelated give a U-shaped rank histogram even from a correct
+// posterior, so each chain is thinned to about the quantity's effective
+// sample size (every k-th draw, k = ceil(N / bulk ESS) over all N draws), the
+// chains are pooled round-robin, and the first L draws are kept, so every fit
+// ranks the truth among the same number of near-independent draws. ok is
+// false when fewer than L draws remain. draws holds chains concatenated in
+// order, each of equal length.
+func sbcThin(draws []float64, chains, L int) ([]float64, bool) {
+	per := len(draws) / chains
+	split := make([][]float64, chains)
+	for c := range split {
+		split[c] = draws[c*per : (c+1)*per]
+	}
+	ess := bulkESS(split)
+	k := 1
+	if ess > 0 && !math.IsNaN(ess) {
+		k = max(1, int(math.Ceil(float64(len(draws))/ess)))
+	} else {
+		return nil, false
+	}
+	var out []float64
+	for i := 0; i < per && len(out) < L; i += k {
+		for c := range split {
+			if len(out) < L {
+				out = append(out, split[c][i])
+			}
+		}
+	}
+	return out, len(out) == L
 }
