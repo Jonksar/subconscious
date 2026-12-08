@@ -180,7 +180,10 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 							if err := json.Unmarshal(entry.body, &data); err != nil {
 								return dashboardCacheEntry{}, err
 							}
-							data.Estimate.markStale("estimate inputs changing")
+							// A dashboard response carries the trust of a validation completed during that request.
+							// Inputs that change after that validation are picked up by the next poll (5 s); the response is not cached.
+							// This is the accepted limit: a read-only page cannot be atomic with a ledger other processes append to.
+							data.Estimate = a.cachedEstimate()
 							entry.body, err = json.Marshal(data)
 							if err != nil {
 								return dashboardCacheEntry{}, err

@@ -339,6 +339,8 @@ estimate` prints the same payload. The dashboard shows:
 - the [orchestrator acceptance](#orchestrator-acceptance) results: coverage reconciliation (A1 to
   A4) and billed-usage accuracy (B1 to B3), with their current numbers.
 
+A dashboard response carries the trust of a validation completed during that request. Inputs that change after that validation are picked up by the next poll (5 s); the response is not cached. This is the accepted limit: a read-only page cannot be atomic with a ledger other processes append to.
+
 `value.go`'s estimator, `value.json`, `value-history.jsonl` and `subconscious value` are removed.
 `status.md`, `how-it-works.md` and `model.md` are brought up to date.
 
