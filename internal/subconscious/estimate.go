@@ -164,9 +164,14 @@ type modelOptions struct {
 	IgnoreSpendCensoring bool
 }
 
+// defaultModelOptions are the production sampler settings. The hierarchical
+// scale terms (unit and cell sds) mix slowly; with 500 warm-up and 500 draws
+// per chain at a target acceptance of 0.95, 5 of 40 prior-drawn calibration
+// data sets failed the gate (tail ESS of the sds, one divergence). 1000 and
+// 1000 at 0.99 rejected none of 80 (2026-12-08).
 func defaultModelOptions() modelOptions {
 	return modelOptions{Priors: defaultModelPriors(), Holdout: 0.10, Seed: 1,
-		Chains: 4, Warmup: 500, Draws: 500, TargetAccept: 0.95, MaxDepth: 10}
+		Chains: 4, Warmup: 1000, Draws: 1000, TargetAccept: 0.99, MaxDepth: 10}
 }
 
 func (o modelOptions) sampler(stream uint64) samplerOptions {
