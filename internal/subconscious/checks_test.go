@@ -449,30 +449,36 @@ func TestCalibrationWithTheModel(t *testing.T) {
 	outs, rows := dep.rows(t)
 	cs := quickCheckSettings()
 	d := newCheckData(outs, rows, cs)
-	pool, source, _ := d.replayPool(d.scopes[0])
 	o := defaultModelOptions()
 	o.Chains, o.Warmup, o.Draws = 4, 300, 400
 	treated := func(int) float64 { return 0.9 }
-	probability, _, known := d.replayProbabilities(pool, source)
-	if !known {
-		t.Fatal("fixture lacks assignment probabilities")
-	}
-	s := ocSettings{Replicates: reps, Seed: 2026, Keep: 0.90, Retire: 0.95, MinUnits: 30, MinBlocks: 2, Interval: 0.9,
-		Treated: treated, Truth: replayTruth(source, treated, ""), Assign: replayAssignment(probability)}
-	for _, inj := range []injection{{"no effect", 1, 0}, {"shift", 0.8, 0}, {"tail", 0.5, 0.9}} {
-		start := time.Now()
-		res, err := operatingCharacteristics(pool, modelReplay(o, source, treated, ""), inj, s)
-		if err != nil {
-			t.Fatal(err)
+	// Each look fits the settled periods and predicts the next one, a period
+	// absent from the fitted rows; the contrast and the utility (N for the
+	// system, U for the rule) must both cover their replayed truths.
+	for _, scope := range d.scopes {
+		child, _, _ := scopeQuantities(scope)
+		pool, source, _ := d.replayPool(scope)
+		probability, _, known := d.replayProbabilities(pool, source)
+		if !known {
+			t.Fatal("fixture lacks assignment probabilities")
 		}
-		t.Logf("%s (seed %d, %d replicates, %d fits, %d failed, %s): keeps %d retires %d, wrong keep %.3f, wrong retire %.3f, 90%% coverage %.3f over %d, mean true utility %.4f",
-			inj.Name, s.Seed, res.Replicates, res.Fits, res.FailedFits, time.Since(start).Round(time.Second),
-			res.Keeps, res.Retires, res.WrongKeep, res.WrongRetire, res.Coverage, res.Intervals, res.MeanTruth)
-		if res.Intervals == 0 || res.Fits == 0 {
-			t.Errorf("model replay evaluated no predictive intervals: %+v", res)
-		}
-		if verdict := ocVerdict(res, 0.05, 0.9, 100); verdict != verdictPassed {
-			t.Errorf("%s: %s (%+v)", inj.Name, verdict, res)
+		s := ocSettings{Replicates: reps, Seed: 2026, Keep: 0.90, Retire: 0.95, MinUnits: 30, MinBlocks: 2, Interval: 0.9,
+			Treated: treated, Child: child, Truth: replayTruth(source, treated, child), Assign: replayAssignment(probability)}
+		for _, inj := range []injection{{"no effect", 1, 0}, {"shift", 0.8, 0}, {"tail", 0.5, 0.9}} {
+			start := time.Now()
+			res, err := operatingCharacteristics(pool, modelReplay(o, source, treated, child), inj, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s %s (seed %d, %d replicates, %d fits, %d failed, %s): keeps %d retires %d, wrong keep %.3f, wrong retire %.3f, 90%% coverage contrast %.3f utility %.3f over %d, mean true utility %.4f",
+				scope.name, inj.Name, s.Seed, res.Replicates, res.Fits, res.FailedFits, time.Since(start).Round(time.Second),
+				res.Keeps, res.Retires, res.WrongKeep, res.WrongRetire, res.Coverage, res.UtilityCoverage, res.Intervals, res.MeanTruth)
+			if res.Intervals == 0 || res.Fits == 0 {
+				t.Errorf("%s: model replay evaluated no predictive intervals: %+v", scope.name, res)
+			}
+			if verdict := ocVerdict(res, 0.05, 0.9, 100); verdict != verdictPassed {
+				t.Errorf("%s %s: %s (%+v)", scope.name, inj.Name, verdict, res)
+			}
 		}
 	}
 }
