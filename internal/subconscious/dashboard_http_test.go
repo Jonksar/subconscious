@@ -568,6 +568,48 @@ func TestDashboardInvalidatesEstimateBodyForExternalInputsAndExpiry(t *testing.T
 	}
 }
 
+func TestDashboardRevalidatesEstimateAfterInputsChangeDuringRequest(t *testing.T) {
+	for _, target := range []string{"/data.json", "/data.json?days=7"} {
+		t.Run(target, func(t *testing.T) {
+			testAgentsDir(t)
+			a := reportState(t, nil, 1.7e9)
+			root := stepsRoot(t, []string{stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)}, nil)
+			rep, err := a.buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep.System.Status, rep.System.N.Status = statusTrusted, statusTrusted
+			if err := writeJSON(a.estimatePath(), rep); err != nil {
+				t.Fatal(err)
+			}
+			change := false
+			a.now = func() float64 {
+				if change {
+					change = false
+					contractFile(t, filepath.Join(root, "p", "s1.jsonl"), stepLine("changed", "other", time.Unix(1_699_999_999, 0), nil)+"\n")
+				}
+				return 1.7e9
+			}
+			handler := a.dashboardHandler("127.0.0.1", "7843")
+			first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+			var body dashboardPayload
+			if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" ||
+				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusTrusted {
+				t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
+			}
+			change = true
+			second := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", first.Header().Get("ETag"))
+			if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
+				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
+				t.Fatalf("changed inputs retained cached trust: %d %s", second.Code, second.Body)
+			}
+			if third := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", second.Header().Get("ETag")); third.Code != http.StatusNotModified {
+				t.Fatalf("stable stale report was not cached: %d %s", third.Code, third.Body)
+			}
+		})
+	}
+}
+
 func TestDashboardInvalidatesEstimateBodyForPersistedWakeCount(t *testing.T) {
 	testAgentsDir(t)
 	f := newSettleFixture(t)

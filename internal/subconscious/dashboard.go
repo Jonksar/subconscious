@@ -154,29 +154,36 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 						clear(cache)
 						snapshot = current
 					}
-					if entry, ok := cache[filter]; ok {
-						return entry, nil
+					entry, ok := cache[filter]
+					after := current
+					if !ok {
+						data, err := a.dashboardData(filter, now, estimate)
+						if err != nil {
+							return dashboardCacheEntry{}, err
+						}
+						body, err := json.Marshal(data)
+						if err != nil {
+							return dashboardCacheEntry{}, err
+						}
+						after, err = a.dashboardSnapshot(time.Now(), estimate)
+						if err != nil {
+							return dashboardCacheEntry{}, err
+						}
+						entry = dashboardCacheEntry{body: body, etag: `"` + contentID([]any{current, filter}) + `"`}
 					}
-					data, err := a.dashboardData(filter, now, estimate)
-					if err != nil {
-						return dashboardCacheEntry{}, err
-					}
-					body, err := json.Marshal(data)
-					if err != nil {
-						return dashboardCacheEntry{}, err
-					}
-					after, err := a.dashboardSnapshot(time.Now(), estimate)
-					if err != nil {
-						return dashboardCacheEntry{}, err
+					if a.dashboardEstimateSources() != sources {
+						estimate = a.cachedEstimate()
+						sources = a.dashboardEstimateSources()
+						estimateSources = sources
+						continue
 					}
 					if after != current {
 						continue
 					}
-					entry := dashboardCacheEntry{body: body, etag: `"` + contentID([]any{current, filter}) + `"`}
-					if len(cache) >= 64 {
-						clear(cache)
-					}
-					if a.dashboardEstimateSources() == sources {
+					if !ok {
+						if len(cache) >= 64 {
+							clear(cache)
+						}
 						cache[filter] = entry
 					}
 					return entry, nil
