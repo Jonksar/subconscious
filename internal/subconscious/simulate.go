@@ -79,6 +79,13 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 		wpTerm[i] = ct.CellSD * rng.NormFloat64()
 	}
 	cut := distuv.UnitNormal.Quantile(p.TailCut)
+	// lastComplete holds, per comparison (system first, then each rule) and
+	// arm, the log cost of the latest complete outcome: the source of the next
+	// censoring point (see drawCost).
+	lastComplete := make([]float64, 2*(len(p.Rules)+1))
+	for i := range lastComplete {
+		lastComplete[i] = math.NaN()
+	}
 	var rows []clusterOutcome
 	for c := range p.Clusters {
 		period := c * P / p.Clusters
@@ -105,7 +112,7 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 		if !holdout {
 			arm, effect, lam = 1, ct.OverallEffect[period], ct.LambdaOverall
 		}
-		observed, full := p.drawCost(rng, &sys, arm, loc, scale, effect, lam, cut)
+		observed, full := p.drawCost(rng, &sys, arm, loc, scale, effect, lam, cut, &lastComplete[arm])
 		p.drawAcceptance(rng, &sys, arm, at.InterceptOverall+at.Block[period]+v+xa, at.OverallEffect[period])
 		sys.Operating = apiCost{known: true}
 		sys.Spend = apiCost{known: true}
@@ -134,7 +141,7 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 			if arm == 1 {
 				effect, lam = ct.Effect[r*P+period], ct.Lambda[r]
 			}
-			observed, full := p.drawCost(rng, &o, arm, ct.Alpha+ct.Base[r]+common, ct.Sigma, effect, lam, cut)
+			observed, full := p.drawCost(rng, &o, arm, ct.Alpha+ct.Base[r]+common, ct.Sigma, effect, lam, cut, &lastComplete[2*(r+1)+arm])
 			effA := 0.0
 			if arm == 1 {
 				effA = at.Effect[r*P+period]
@@ -158,7 +165,15 @@ func simulate(p simParams, seed uint64) []clusterOutcome {
 // treated. It returns the share of the window's spend that is observed (the
 // observed over the full cost for a censored outcome, 1 otherwise) and the full
 // cost.
-func (p simParams) drawCost(rng *rand.Rand, o *clusterOutcome, arm int, loc, scale, effect, lam, cut float64) (float64, float64) {
+//
+// Censoring is uninformative and ignorable: the censoring point depends on no
+// parameter, only on outcomes already observed. It is the log cost of the
+// latest complete outcome of the same comparison and arm (last), jittered by a
+// fixed amount, so a flagged outcome is truncated about half the time in every
+// arm whatever the parameters. A censoring point drawn from the arm's own
+// cost distribution would depend on the parameters, which the censored
+// likelihood ignores, and would break simulation-based calibration.
+func (p simParams) drawCost(rng *rand.Rand, o *clusterOutcome, arm int, loc, scale, effect, lam, cut float64, last *float64) (float64, float64) {
 	z := rng.NormFloat64()
 	var logY, cLoc, cScale float64
 	if p.TailOnly {
@@ -171,12 +186,10 @@ func (p simParams) drawCost(rng *rand.Rand, o *clusterOutcome, arm int, loc, sca
 		logY = cLoc + cScale*z
 	}
 	o.Status, o.USD = statusComplete, math.Exp(logY)
-	// Censoring independent of the cost given the parameters: a censoring point
-	// from the same distribution falls below the cost half the time.
 	censorDraw, missingDraw := rng.Float64(), rng.Float64()
-	censorAt := cLoc + cScale*rng.NormFloat64()
+	censorAt := *last + 0.5*rng.NormFloat64()
 	observed := 1.0
-	if censorDraw < 2*p.Censor[arm] && censorAt < logY {
+	if censorDraw < 2*p.Censor[arm] && censorAt < logY { // false while last is NaN
 		o.Status, o.USD = statusCensored, math.Exp(censorAt)
 		if !p.UncensoredSpend {
 			observed = math.Exp(censorAt - logY)
@@ -184,6 +197,9 @@ func (p simParams) drawCost(rng *rand.Rand, o *clusterOutcome, arm int, loc, sca
 	}
 	if missingDraw < p.Missing[arm] {
 		o.Status, o.USD, observed = statusMissing, 0, 1
+	}
+	if o.Status == statusComplete {
+		*last = logY
 	}
 	return observed, math.Exp(logY)
 }

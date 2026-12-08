@@ -487,13 +487,24 @@ func (t *multilevelTarget) truth(q []float64) multilevelTruth {
 // selected block: arm means of the fitted log-normal averaged over the rows'
 // covariates, with the unit and cell terms integrated out.
 func armMeanContrasts(d *design, t multilevelTruth) map[string]float64 {
+	out := map[string]float64{}
+	for name, m := range armMeans(d, t) {
+		out[name] = m[0] - m[1]
+	}
+	return out
+}
+
+// armMeans gives the untreated and treated arm means, in that order, of every
+// child of d with rows and of the overall comparison under key "", defined as
+// in armMeanContrasts.
+func armMeans(d *design, t multilevelTruth) map[string][2]float64 {
 	cur := slices.Index(t.Blocks, d.blocks[d.current()])
 	if cur < 0 {
 		return nil
 	}
 	B := len(t.Blocks)
 	v := 0.5 * (t.UnitSD*t.UnitSD + t.CellSD*t.CellSD)
-	out := map[string]float64{}
+	out := map[string][2]float64{}
 	for c, name := range d.children {
 		tc := slices.Index(t.Children, name)
 		if tc < 0 || len(d.byChild[c]) == 0 || d.unsupported[name] != "" {
@@ -501,16 +512,14 @@ func armMeanContrasts(d *design, t multilevelTruth) map[string]float64 {
 		}
 		s, sd := t.Sigma, t.Sigma*math.Exp(t.Lambda[tc])
 		level := t.Alpha + t.Block[cur] + t.Base[tc] + v
-		w := math.Exp(level + s*s/2)
-		dl := math.Exp(level - t.Effect[tc*B+cur] + sd*sd/2)
-		out[name] = (w - dl) * meanExpCovariates(d, d.predictionRows(d.byChild[c]), t.Beta)
+		x := meanExpCovariates(d, d.predictionRows(d.byChild[c]), t.Beta)
+		out[name] = [2]float64{math.Exp(level+s*s/2) * x, math.Exp(level-t.Effect[tc*B+cur]+sd*sd/2) * x}
 	}
 	if len(d.overall) > 0 && d.unsupported[""] == "" {
 		s, sd := t.SigmaOverall, t.SigmaOverall*math.Exp(t.LambdaOverall)
 		level := t.AlphaOverall + t.Block[cur] + v
-		w := math.Exp(level + s*s/2)
-		dl := math.Exp(level - t.OverallEffect[cur] + sd*sd/2)
-		out[""] = (w - dl) * meanExpCovariates(d, d.predictionRows(d.overall), t.Beta)
+		x := meanExpCovariates(d, d.predictionRows(d.overall), t.Beta)
+		out[""] = [2]float64{math.Exp(level+s*s/2) * x, math.Exp(level-t.OverallEffect[cur]+sd*sd/2) * x}
 	}
 	return out
 }
@@ -595,8 +604,9 @@ func (t *multilevelTarget) quantities(q []float64, key func(child string) string
 		"variance/sigma": truth.Sigma, "variance/sigmaOverall": truth.SigmaOverall,
 		"variance/unitSD": truth.UnitSD, "variance/cellSD": truth.CellSD,
 	}
-	for name, c := range armMeanContrasts(t.d, truth) {
-		named[key(name)] = c
+	for name, m := range armMeans(t.d, truth) {
+		named[key(name)] = m[0] - m[1]
+		named["treated/"+name] = m[1]
 	}
 	for i, w := range t.w {
 		named["variance/cell/"+strconv.Itoa(i)] = w
@@ -613,9 +623,12 @@ func (t *multilevelTarget) quantities(q []float64, key func(child string) string
 
 // multilevelOutput is what a fit returns beside the contrast draws: per
 // censored design row, the completion factor of every draw in the order of the
-// draws, and the posterior means of the variance terms.
+// draws, the treated arm mean of each child (and of the overall comparison
+// under "") in every draw, and the posterior means of the variance terms. The
+// treated means are sampled quantities, so the fit gate covers them.
 type multilevelOutput struct {
 	Completion map[int][]float64
+	Treated    map[string][]float64
 	Variance   varianceTerms
 }
 
@@ -623,7 +636,7 @@ type multilevelOutput struct {
 // named key(child), key("") for the overall comparison.
 func fitMultilevel(d *design, pr multilevelPriors, ignoreCensoring bool, so samplerOptions,
 	key func(child string) string, ds *drawSet) (multilevelOutput, error) {
-	out := multilevelOutput{Completion: map[int][]float64{}}
+	out := multilevelOutput{Completion: map[int][]float64{}, Treated: map[string][]float64{}}
 	supported, original, err := d.supportedCosts()
 	if err != nil || supported == nil {
 		return out, err
@@ -663,6 +676,11 @@ func fitMultilevel(d *design, pr multilevelPriors, ignoreCensoring bool, so samp
 			r = original[r]
 		}
 		out.Completion[r] = take("completion/" + strconv.Itoa(r))
+	}
+	for name := range sampled.Draws {
+		if child, ok := strings.CutPrefix(name, "treated/"); ok {
+			out.Treated[child] = take(name)
+		}
 	}
 	for name, draws := range sampled.Draws {
 		ds.Draws[name] = append(ds.Draws[name], draws...)
