@@ -714,13 +714,13 @@ func (a app) measureValue(days int, now time.Time) (valueReport, error) {
 	g := estimate{N: min(before.N, after.N)}
 	// A window with no discarded work is an absent outcome, not a measured $0:
 	// when no window in either arm saw any, the contrast is unknown.
-	if !slices.ContainsFunc(outcomes, func(v float64) bool { return v != 0 }) {
+	if before.Lo == nil || after.Lo == nil {
+		report.Unknown = append(report.Unknown, "used-note value: needs at least two missed and two used notes in priced sessions")
+	} else if !slices.ContainsFunc(outcomes, func(v float64) bool { return v != 0 }) {
 		report.Unknown = append(report.Unknown, fmt.Sprintf("used-note value: no discarded work followed any note (%d notes observed), so the outcome is unmeasured", len(outcomes)))
-	} else if before.Lo != nil && after.Lo != nil {
+	} else {
 		m, lo, hi := *before.Mean-*after.Mean, *before.Lo-*after.Hi, *before.Hi-*after.Lo
 		g.Mean, g.Lo, g.Hi = &m, &lo, &hi
-	} else {
-		report.Unknown = append(report.Unknown, "used-note value: needs at least two missed and two used notes in priced sessions")
 	}
 	report.NoteValue = g
 	// 4. Per-rule utility and the call.
