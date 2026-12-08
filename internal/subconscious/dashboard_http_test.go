@@ -573,7 +573,8 @@ func TestDashboardRevalidatesEstimateAfterInputsChangeDuringRequest(t *testing.T
 		t.Run(target, func(t *testing.T) {
 			testAgentsDir(t)
 			a := reportState(t, nil, 1.7e9)
-			root := stepsRoot(t, []string{stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)}, nil)
+			original := stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)
+			root := stepsRoot(t, []string{original}, nil)
 			rep, err := a.buildEstimate(quickReportOptions())
 			if err != nil {
 				t.Fatal(err)
@@ -582,11 +583,11 @@ func TestDashboardRevalidatesEstimateAfterInputsChangeDuringRequest(t *testing.T
 			if err := writeJSON(a.estimatePath(), rep); err != nil {
 				t.Fatal(err)
 			}
-			change := false
+			var changes []string
 			a.now = func() float64 {
-				if change {
-					change = false
-					contractFile(t, filepath.Join(root, "p", "s1.jsonl"), stepLine("changed", "other", time.Unix(1_699_999_999, 0), nil)+"\n")
+				if len(changes) > 0 {
+					contractFile(t, filepath.Join(root, "p", "s1.jsonl"), changes[0])
+					changes = changes[1:]
 				}
 				return 1.7e9
 			}
@@ -597,14 +598,73 @@ func TestDashboardRevalidatesEstimateAfterInputsChangeDuringRequest(t *testing.T
 				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusTrusted {
 				t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
 			}
-			change = true
+			outside := original + "\n" + stepLine("outside", "m", time.Unix(1_700_000_060, 0), nil) + "\n"
+			changes = []string{outside, outside + stepLine("changed", "other", time.Unix(1_699_999_999, 0), nil) + "\n"}
 			second := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", first.Header().Get("ETag"))
+			if len(changes) != 0 {
+				t.Fatal("request did not reach both input mutations")
+			}
 			if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
 				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
 				t.Fatalf("changed inputs retained cached trust: %d %s", second.Code, second.Body)
 			}
-			if third := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", second.Header().Get("ETag")); third.Code != http.StatusNotModified {
-				t.Fatalf("stable stale report was not cached: %d %s", third.Code, third.Body)
+			third := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", first.Header().Get("ETag"))
+			if third.Code != http.StatusOK || json.Unmarshal(third.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
+				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
+				t.Fatalf("later poll retained cached trust: %d %s", third.Code, third.Body)
+			}
+			if fourth := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", third.Header().Get("ETag")); fourth.Code != http.StatusNotModified {
+				t.Fatalf("stable stale report was not cached: %d %s", fourth.Code, fourth.Body)
+			}
+		})
+	}
+}
+
+func TestDashboardServesEstimateDuringContinuousSourceChanges(t *testing.T) {
+	for _, target := range []string{"/data.json", "/data.json?days=7"} {
+		t.Run(target, func(t *testing.T) {
+			testAgentsDir(t)
+			a := reportState(t, nil, 1.7e9)
+			original := stepLine("main", "m", time.Unix(1_699_999_999, 0), nil)
+			root := stepsRoot(t, []string{original}, nil)
+			rep, err := a.buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep.System.Status, rep.System.N.Status = statusTrusted, statusTrusted
+			if err := writeJSON(a.estimatePath(), rep); err != nil {
+				t.Fatal(err)
+			}
+			active, appends := false, 0
+			transcript := original + "\n"
+			a.now = func() float64 {
+				if active {
+					appends++
+					transcript += stepLine(fmt.Sprintf("append-%d", appends), "m", time.Unix(1_700_000_060, 0), nil) + "\n"
+					contractFile(t, filepath.Join(root, "p", "s1.jsonl"), transcript)
+				}
+				return 1.7e9
+			}
+			handler := a.dashboardHandler("127.0.0.1", "7843")
+			first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+			if first.Code != http.StatusOK {
+				t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
+			}
+			active = true
+			second := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", "")
+			if appends < 3 {
+				t.Fatalf("source changes did not reach repeated validation: %d", appends)
+			}
+			var body dashboardPayload
+			if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
+				t.Fatalf("active transcripts prevented response: %d %s", second.Code, second.Body)
+			}
+			active = false
+			contractFile(t, filepath.Join(root, "p", "s1.jsonl"), transcript+stepLine("changed", "other", time.Unix(1_699_999_999, 0), nil)+"\n")
+			third := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", second.Header().Get("ETag"))
+			if third.Code != http.StatusOK || json.Unmarshal(third.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
+				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
+				t.Fatalf("active transcript response retained cached trust: %d %s", third.Code, third.Body)
 			}
 		})
 	}

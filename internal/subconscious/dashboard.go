@@ -144,7 +144,8 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 					estimate = a.cachedEstimate()
 					estimateSources = sources
 				}
-				for range 3 {
+				sourceOnly := true
+				for attempt := range 3 {
 					now := time.Now()
 					current, err := a.dashboardSnapshot(now, estimate)
 					if err != nil {
@@ -171,9 +172,14 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 						}
 						entry = dashboardCacheEntry{body: body, etag: `"` + contentID([]any{current, filter}) + `"`}
 					}
-					if a.dashboardEstimateSources() != sources {
+					sourceOnly = sourceOnly && after == current
+					if latest := a.dashboardEstimateSources(); latest != sources {
+						clear(cache)
+						if attempt == 2 && sourceOnly {
+							return entry, nil
+						}
+						sources = latest
 						estimate = a.cachedEstimate()
-						sources = a.dashboardEstimateSources()
 						estimateSources = sources
 						continue
 					}
