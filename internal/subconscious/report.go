@@ -742,26 +742,37 @@ func (a app) cachedEstimate() cachedEstimate {
 		}
 	}
 	if c.Reason != "" {
-		c.Cache = "stale"
-		untrust := func(status *string, blockedBy *[]string) {
-			if *status == statusTrusted {
-				*status = statusUnknown
-			}
-			*blockedBy = append(*blockedBy, "estimate cache is stale: "+c.Reason)
-		}
-		for _, n := range []*reportNumber{&rep.System.N, &rep.System.Gross, &rep.System.HoldoutMean, &rep.System.NonHoldoutMean, &rep.System.Spend} {
-			untrust(&n.Status, &n.BlockedBy)
-		}
-		untrust(&rep.System.Status, &rep.System.BlockedBy)
-		for i := range rep.Rules {
-			rule := &rep.Rules[i]
-			for _, n := range []*reportNumber{&rule.G, &rule.C, &rule.U, &rule.Learning, &rule.UtilityPerWake} {
-				untrust(&n.Status, &n.BlockedBy)
-			}
-			untrust(&rule.Status, &rule.BlockedBy)
-		}
+		c.markStale(c.Reason)
 	}
 	return c
+}
+
+func (c *cachedEstimate) markStale(reason string) {
+	if c.Report == nil {
+		return
+	}
+	c.Cache, c.Reason = "stale", reason
+	untrust := func(status *string, blockedBy *[]string) {
+		if *status == statusTrusted {
+			*status = statusUnknown
+		}
+		blocker := "estimate cache is stale: " + reason
+		if !slices.Contains(*blockedBy, blocker) {
+			*blockedBy = append(*blockedBy, blocker)
+		}
+	}
+	rep := c.Report
+	for _, n := range []*reportNumber{&rep.System.N, &rep.System.Gross, &rep.System.HoldoutMean, &rep.System.NonHoldoutMean, &rep.System.Spend} {
+		untrust(&n.Status, &n.BlockedBy)
+	}
+	untrust(&rep.System.Status, &rep.System.BlockedBy)
+	for i := range rep.Rules {
+		rule := &rep.Rules[i]
+		for _, n := range []*reportNumber{&rule.G, &rule.C, &rule.U, &rule.Learning, &rule.UtilityPerWake} {
+			untrust(&n.Status, &n.BlockedBy)
+		}
+		untrust(&rule.Status, &rule.BlockedBy)
+	}
 }
 
 // ---- command line ----

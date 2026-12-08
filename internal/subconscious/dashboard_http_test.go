@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -631,8 +632,20 @@ func TestDashboardServesEstimateDuringContinuousSourceChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rep.System.Status, rep.System.N.Status = statusTrusted, statusTrusted
+			mean, lo, hi := 1.25, .25, 2.25
+			number := reportNumber{Mean: &mean, Lo: &lo, Hi: &hi, Status: statusTrusted,
+				BlockedBy: []string{"quantity blocker"}, Reason: "quantity reason"}
+			rep.System = reportSystem{N: number, Gross: number, HoldoutMean: number, NonHoldoutMean: number, Spend: number,
+				Status: statusTrusted, BlockedBy: []string{"system blocker"}}
+			rep.Rules = []reportRule{{Rule: "mind/prompt", G: number, C: number, U: number, Learning: number, UtilityPerWake: number,
+				Status: statusTrusted, BlockedBy: []string{"rule blocker"}, Reason: "rule reason"}}
+			rep.System.Spend.Status, rep.Rules[0].Learning.Status = statusUnknown, statusUnknown
+			rep.Checks = []checkResult{{Name: "audit", Status: checkPass, Blocks: []string{allDecisions}}}
 			if err := writeJSON(a.estimatePath(), rep); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(a.estimatePath())
+			if err != nil {
 				t.Fatal(err)
 			}
 			active, appends := false, 0
@@ -640,31 +653,64 @@ func TestDashboardServesEstimateDuringContinuousSourceChanges(t *testing.T) {
 			a.now = func() float64 {
 				if active {
 					appends++
-					transcript += stepLine(fmt.Sprintf("append-%d", appends), "m", time.Unix(1_700_000_060, 0), nil) + "\n"
+					at := time.Unix(1_700_000_060, 0)
+					if appends == 3 {
+						at = time.Unix(1_699_999_999, 0)
+					}
+					transcript += stepLine(fmt.Sprintf("append-%d", appends), "m", at, nil) + "\n"
 					contractFile(t, filepath.Join(root, "p", "s1.jsonl"), transcript)
 				}
 				return 1.7e9
 			}
 			handler := a.dashboardHandler("127.0.0.1", "7843")
 			first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
-			if first.Code != http.StatusOK {
+			var body dashboardPayload
+			if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" ||
+				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusTrusted {
 				t.Fatalf("initial estimate response = %d: %s", first.Code, first.Body)
 			}
 			active = true
-			second := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", "")
-			if appends < 3 {
-				t.Fatalf("source changes did not reach repeated validation: %d", appends)
+			second := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", first.Header().Get("ETag"))
+			if appends != 3 {
+				t.Fatalf("source changes did not reach final in-window mutation: %d", appends)
 			}
-			var body dashboardPayload
-			if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
-				t.Fatalf("active transcripts prevented response: %d %s", second.Code, second.Body)
+			if second.Code != http.StatusOK || json.Unmarshal(second.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
+				body.Estimate.Reason != "estimate inputs changing" || body.Estimate.Report == nil || len(body.Estimate.Report.Rules) != 1 ||
+				second.Header().Get("ETag") == first.Header().Get("ETag") {
+				t.Fatalf("active transcripts retained response trust: %d %s", second.Code, second.Body)
+			}
+			got := body.Estimate.Report
+			blocker := "estimate cache is stale: estimate inputs changing"
+			for _, n := range []reportNumber{got.System.N, got.System.Gross, got.System.HoldoutMean, got.System.NonHoldoutMean, got.System.Spend,
+				got.Rules[0].G, got.Rules[0].C, got.Rules[0].U, got.Rules[0].Learning, got.Rules[0].UtilityPerWake} {
+				if n.Status != statusUnknown || n.Reason != "quantity reason" || !slices.Equal(n.BlockedBy, []string{"quantity blocker", blocker}) ||
+					n.Mean == nil || *n.Mean != mean || n.Lo == nil || *n.Lo != lo || n.Hi == nil || *n.Hi != hi {
+					t.Errorf("churn response lost historical quantity or retained trust: %+v", n)
+				}
+			}
+			if got.System.Status != statusUnknown || got.Rules[0].Status != statusUnknown || got.Rules[0].Reason != "rule reason" ||
+				!slices.Equal(got.System.BlockedBy, []string{"system blocker", blocker}) || !slices.Equal(got.Rules[0].BlockedBy, []string{"rule blocker", blocker}) {
+				t.Fatalf("churn response lost summary reasons or retained trust: system %+v, rule %+v", got.System, got.Rules[0])
 			}
 			active = false
-			contractFile(t, filepath.Join(root, "p", "s1.jsonl"), transcript+stepLine("changed", "other", time.Unix(1_699_999_999, 0), nil)+"\n")
 			third := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", second.Header().Get("ETag"))
 			if third.Code != http.StatusOK || json.Unmarshal(third.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" ||
 				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
 				t.Fatalf("active transcript response retained cached trust: %d %s", third.Code, third.Body)
+			}
+			contractFile(t, filepath.Join(root, "p", "s1.jsonl"), original+"\n")
+			fourth := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", third.Header().Get("ETag"))
+			if fourth.Code != http.StatusOK || json.Unmarshal(fourth.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" ||
+				body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusTrusted || body.Estimate.Report.Rules[0].U.Status != statusTrusted ||
+				!slices.Equal(body.Estimate.Report.System.N.BlockedBy, []string{"quantity blocker"}) {
+				t.Fatalf("stable inputs retained churn demotion: %d %s", fourth.Code, fourth.Body)
+			}
+			if fifth := dashboardHTTPRequest(handler, "GET", target, "localhost:7843", fourth.Header().Get("ETag")); fifth.Code != http.StatusNotModified {
+				t.Fatalf("stable estimate was not cached: %d %s", fifth.Code, fifth.Body)
+			}
+			after, err := os.ReadFile(a.estimatePath())
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("churn response changed persisted estimate: %v", err)
 			}
 		})
 	}
@@ -746,7 +792,7 @@ func TestDashboardServesEstimateDuringOutsideWindowTranscriptAppends(t *testing.
 	handler := a.dashboardHandler("127.0.0.1", "7843")
 	first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
 	var body dashboardPayload
-	if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
+	if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" || body.Estimate.Reason != "estimate inputs changing" {
 		t.Fatalf("active outside-window transcript prevented response: %d %s", first.Code, first.Body)
 	}
 	for _, added := range []string{filepath.Join(root, "p", "later.jsonl"), filepath.Join(root, "p", "s1", "subagents", "agent-later.jsonl")} {

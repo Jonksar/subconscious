@@ -176,6 +176,16 @@ func (a app) dashboardHandler(host, port string) http.Handler {
 					if latest := a.dashboardEstimateSources(); latest != sources {
 						clear(cache)
 						if attempt == 2 && sourceOnly {
+							var data dashboardPayload
+							if err := json.Unmarshal(entry.body, &data); err != nil {
+								return dashboardCacheEntry{}, err
+							}
+							data.Estimate.markStale("estimate inputs changing")
+							entry.body, err = json.Marshal(data)
+							if err != nil {
+								return dashboardCacheEntry{}, err
+							}
+							entry.etag = `"` + contentID(entry.body) + `"`
 							return entry, nil
 						}
 						sources = latest
