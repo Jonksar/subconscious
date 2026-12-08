@@ -754,22 +754,37 @@ func TestDashboardRuleWakesUsePersistedCostWindow(t *testing.T) {
 			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Report == nil {
 				t.Fatalf("estimate response = %d: %s", response.Code, response.Body)
 			}
-			wakes := map[string]int{}
+			rules := map[string]reportRule{}
 			for _, rule := range body.Estimate.Report.Rules {
-				wakes[rule.Rule] = rule.Wakes
+				rules[rule.Rule] = rule
 			}
-			if wakes["mind/prompt"] != 2 || wakes["acceptance-only/prompt"] != 0 {
-				t.Fatalf("persisted [%v,%v) wakes = %v", from, to, wakes)
+			mind, ok := rules["mind/prompt"]
+			if !ok || rules["acceptance-only/prompt"].Wakes != 0 {
+				t.Fatalf("persisted [%v,%v) rules = %v", from, to, rules)
+			}
+			if status == statusComplete {
+				if mind.Wakes != 2 || mind.WakeRatePeriod == nil {
+					t.Fatalf("complete [%v,%v) wake rate = %+v", from, to, mind)
+				}
+			} else if mind.Wakes != 0 || mind.WakeRatePeriod != nil || mind.UtilityPerWake.Mean != nil ||
+				mind.UtilityPerWake.Lo != nil || mind.UtilityPerWake.Hi != nil || mind.UtilityPerWake.Status != statusUnknown ||
+				mind.UtilityPerWake.Reason != "no complete settled rule-cost period for wake rate" {
+				t.Fatalf("censored [%v,%v) supplied a wake rate: %+v", from, to, mind)
 			}
 			f.rows(map[string]any{"event": "started", "job": "later", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": f.clock + 10})
 			after := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
 			if after.Code != http.StatusOK || json.Unmarshal(after.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
 				t.Fatalf("outside-cost-window wake invalidated report: %d %s", after.Code, after.Body)
 			}
-			f.rows(map[string]any{"event": "started", "job": "in-window", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": from + 2})
+			f.rows(map[string]any{"event": "started", "job": "in-window", "cluster": c, "session": "s1", "agent": "mind", "stimulus": "prompt", "at": from + 2},
+				map[string]any{"event": "finished", "job": "in-window", "priced_calls": bill(0), "at": f.clock})
 			after = dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
-			if after.Code != http.StatusOK || json.Unmarshal(after.Body.Bytes(), &body) != nil || body.Estimate.Cache != "stale" {
-				t.Fatalf("in-cost-window wake retained report trust: %d %s", after.Code, after.Body)
+			wantCache := "stale"
+			if status == statusCensored {
+				wantCache = "current"
+			}
+			if after.Code != http.StatusOK || json.Unmarshal(after.Body.Bytes(), &body) != nil || body.Estimate.Cache != wantCache {
+				t.Fatalf("in-cost-window wake cache, want %s: %d %s", wantCache, after.Code, after.Body)
 			}
 		})
 	}

@@ -27,7 +27,6 @@ package subconscious
 // contributes nothing. The unit term is integrated out exactly over a unit's
 // uncensored rows; a unit with censored rows keeps it, centred on its
 // conditional posterior given the uncensored ones (see multilevelTarget.logp).
-// No reported quantity needs the terms themselves.
 //
 // A Student-t tail on the log scale would give every arm an infinite mean on
 // the natural scale, so a difference of arm means would not exist; the
@@ -45,6 +44,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"gonum.org/v1/gonum/stat"
 )
 
 // multilevelPriors holds every prior scale. "hn(s)" is a half-normal with scale
@@ -573,8 +574,7 @@ func (t *multilevelTarget) completion(q []float64) ([]int, []float64) {
 }
 
 // varianceTerms is the posterior mean of the model's scale terms and of each
-// stratum-block cell term, over every draw. They are read beside the draws and
-// never enter the sampler's gate, so the reported draws are unchanged.
+// stratum-block cell term, over every draw.
 type varianceTerms struct {
 	Sigma, SigmaOverall, UnitSD, CellSD float64
 	Cells                               []string  // stratum-block cells: stratum, "\x00", block
@@ -589,20 +589,26 @@ func (v varianceTerms) stratumBlock(i int) (string, int) {
 	return stratum, block
 }
 
-func (v *varianceTerms) add(t multilevelTruth, cell []float64) {
-	if v.Cell == nil {
-		v.Cell = make([]float64, len(cell))
+func (t *multilevelTarget) quantities(q []float64, key func(child string) string, original []int) map[string]float64 {
+	truth := t.truth(q)
+	named := map[string]float64{
+		"variance/sigma": truth.Sigma, "variance/sigmaOverall": truth.SigmaOverall,
+		"variance/unitSD": truth.UnitSD, "variance/cellSD": truth.CellSD,
 	}
-	v.Draws++
-	n := float64(v.Draws)
-	mean := func(m *float64, x float64) { *m += (x - *m) / n }
-	mean(&v.Sigma, t.Sigma)
-	mean(&v.SigmaOverall, t.SigmaOverall)
-	mean(&v.UnitSD, t.UnitSD)
-	mean(&v.CellSD, t.CellSD)
-	for i, w := range cell {
-		mean(&v.Cell[i], w)
+	for name, c := range armMeanContrasts(t.d, truth) {
+		named[key(name)] = c
 	}
+	for i, w := range t.w {
+		named["variance/cell/"+strconv.Itoa(i)] = w
+	}
+	rows, factors := t.completion(q)
+	for j, r := range rows {
+		if original != nil {
+			r = original[r]
+		}
+		named["completion/"+strconv.Itoa(r)] = factors[j]
+	}
+	return named
 }
 
 // multilevelOutput is what a fit returns beside the contrast draws: per
@@ -630,24 +636,44 @@ func fitMultilevel(d *design, pr multilevelPriors, ignoreCensoring bool, so samp
 	if !observed {
 		return out, nil
 	}
-	out.Variance.Cells = d.cells
 	quantities := func(t logDensity, q []float64) map[string]float64 {
-		target := t.(*multilevelTarget)
-		named := map[string]float64{}
-		truth := target.truth(q) // sets target.w, the cell terms of this draw
-		for name, c := range armMeanContrasts(d, truth) {
-			named[key(name)] = c
-		}
-		out.Variance.add(truth, target.w)
-		rows, factors := target.completion(q)
-		for j, r := range rows {
-			if original != nil {
-				r = original[r]
-			}
-			out.Completion[r] = append(out.Completion[r], factors[j])
-		}
-		return named
+		return t.(*multilevelTarget).quantities(q, key, original)
 	}
-	err = runTarget(func() logDensity { return newMultilevelTarget(d, pr, ignoreCensoring) }, quantities, so, ds)
-	return out, err
+	sampled := drawSet{Draws: map[string][]float64{}}
+	err = runTarget(func() logDensity { return newMultilevelTarget(d, pr, ignoreCensoring) }, quantities, so, &sampled)
+	if err != nil {
+		return out, err
+	}
+	take := func(name string) []float64 {
+		draws := sampled.Draws[name]
+		delete(sampled.Draws, name)
+		return draws
+	}
+	out.Variance = varianceTerms{Draws: len(sampled.Draws["variance/sigma"]), Cells: d.cells, Cell: make([]float64, len(d.cells)),
+		Sigma: stat.Mean(take("variance/sigma"), nil), SigmaOverall: stat.Mean(take("variance/sigmaOverall"), nil),
+		UnitSD: stat.Mean(take("variance/unitSD"), nil), CellSD: stat.Mean(take("variance/cellSD"), nil)}
+	for i := range out.Variance.Cell {
+		out.Variance.Cell[i] = stat.Mean(take("variance/cell/"+strconv.Itoa(i)), nil)
+	}
+	for r, row := range d.rows {
+		if row.missing || !row.censored || ignoreCensoring {
+			continue
+		}
+		if original != nil {
+			r = original[r]
+		}
+		out.Completion[r] = take("completion/" + strconv.Itoa(r))
+	}
+	for name, draws := range sampled.Draws {
+		ds.Draws[name] = append(ds.Draws[name], draws...)
+	}
+	ds.Divergences += sampled.Divergences
+	ds.MaxRhat = math.Max(ds.MaxRhat, sampled.MaxRhat)
+	if ds.MinBulkESS == 0 || sampled.MinBulkESS < ds.MinBulkESS {
+		ds.MinBulkESS = sampled.MinBulkESS
+	}
+	if ds.MinTailESS == 0 || sampled.MinTailESS < ds.MinTailESS {
+		ds.MinTailESS = sampled.MinTailESS
+	}
+	return out, nil
 }

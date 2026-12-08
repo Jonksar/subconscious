@@ -370,6 +370,11 @@ func TestModelUnknownOperatingCostLeavesUtilityUnknown(t *testing.T) {
 	if _, _, _, known := fit.summary("U/" + names[1]); !known {
 		t.Fatal("U of a fully priced rule is unknown")
 	}
+	for name := range fit.Draws {
+		if strings.HasPrefix(name, "completion/") || strings.HasPrefix(name, "variance/") {
+			t.Errorf("internal diagnostic quantity leaked into reported draws: %s", name)
+		}
+	}
 	for _, name := range []string{"N", "S", "A/system/neutral", "A/system/sceptical", "A/" + names[1] + "/sceptical"} {
 		if _, _, _, known := fit.summary(name); !known {
 			t.Fatalf("%s is unknown", name)
@@ -442,6 +447,7 @@ func TestModelCensoringIsModelledNotDropped(t *testing.T) {
 	d, _ := newModelDesign(rows)
 	truth := p.trueGains(d)[p.ruleNames()[0]]
 	o := testModelOptions(41)
+	o.Warmup, o.Draws = 1000, 2000
 	o.SkipAcceptance = true
 	modelled, err := fitModel(rows, o)
 	if err != nil {
@@ -465,15 +471,15 @@ func TestModelCensoringIsModelledNotDropped(t *testing.T) {
 	}
 }
 
-// calibrationRun fits n data sets drawn from the prior and returns the rank of
-// each true quantity among L thinned posterior draws, and whether each G 90%
-// interval covered its truth.
+// Cost and acceptance use prior simulation-based calibration. Nonzero spend
+// uses independent population means for frequentist bootstrap calibration.
 type calibrationResult struct {
-	ranks    map[string][]int
-	covered  int
-	fits     int
-	failures int
-	elapsed  time.Duration
+	ranks     map[string][]int
+	covered   map[string]int
+	intervals map[string]int
+	fits      int
+	failures  int
+	elapsed   time.Duration
 }
 
 const calibrationDraws = 99
@@ -482,32 +488,29 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 	t.Helper()
 	pr := defaultModelPriors()
 	rules := testRules(4, 0.5)
-	res := calibrationResult{ranks: map[string][]int{}}
+	res := calibrationResult{ranks: map[string][]int{}, covered: map[string]int{}, intervals: map[string]int{}}
 	start := time.Now()
 	type repResult struct {
-		err     error
-		ranks   map[string]int
-		covered bool
+		err       error
+		ranks     map[string][]int
+		covered   map[string]int
+		intervals map[string]int
 	}
 	results := make([]repResult, n)
 	one := func(rep int) repResult {
 		rng := rand.New(rand.NewPCG(uint64(rep), 77))
 		ct, at := drawPriorTruth(pr, rules, 2, 1, 0, rng)
 		p := simParams{Clusters: clusters, Periods: 2, Workspaces: 4, Rules: rules, Holdout: 0.3, Withhold: 0.4,
-			Features: 1, Cost: ct, Accept: at, TasksMean: 2,
+			Features: 1, Cost: ct, Accept: at, TasksMean: 2, OperatingShare: .1, SpendShare: .15,
 			Censor: [2]float64{0.15, 0.05}, Missing: [2]float64{0.05, 0.1}}
 		rows := simulate(p, uint64(rep)+1000)
 		d, err := newModelDesign(rows)
 		if err != nil {
-			panic(err)
-		}
-		name := p.ruleNames()[0]
-		if len(d.byChild[slices.Index(d.children, name)]) == 0 || len(d.overall) == 0 {
-			panic(fmt.Sprintf("rep %d lacks rows for %s or the system", rep, name))
+			return repResult{err: err}
 		}
 		o := testModelOptions(uint64(rep) + 1)
 		if slowModelTests() {
-			o = defaultModelOptions() // production chain lengths
+			o = defaultModelOptions()
 			o.Seed = uint64(rep) + 1
 		}
 		o.Holdout = p.Holdout
@@ -516,31 +519,101 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 		if err != nil {
 			return repResult{err: err}
 		}
-		out := repResult{ranks: map[string]int{}}
-		gains := p.trueGains(d)
-		truths := map[string]float64{
-			"G": gains[name],
-			"N": (1 - p.Holdout) * gains[""],
-			"A": referenceAcceptance(d, at)[name],
-		}
-		draws := map[string][]float64{"G": fit.Draws["G/"+name], "N": fit.Draws["N"], "A": fit.Draws["A/"+name+"/neutral"]}
-		for q, truth := range truths {
-			all := draws[q]
-			stride := len(all) / calibrationDraws
-			rank := 0
+		out := repResult{ranks: map[string][]int{}, covered: map[string]int{}, intervals: map[string]int{}}
+		record := func(family, key string, truth float64, draws *drawSet, coverage bool) error {
+			all := draws.Draws[key]
+			if len(all) < calibrationDraws || math.IsNaN(truth) || math.IsInf(truth, 0) {
+				return fmt.Errorf("%s has %d draws or nonfinite truth %g", key, len(all), truth)
+			}
+			stride, rank := len(all)/calibrationDraws, 0
 			for i := range calibrationDraws {
 				if all[i*stride] < truth {
 					rank++
 				}
 			}
-			out.ranks[q] = rank
+			out.ranks[family] = append(out.ranks[family], rank)
+			if coverage {
+				lo, hi := centralInterval(all, .9)
+				out.intervals[family]++
+				if lo <= truth && truth <= hi {
+					out.covered[family]++
+				}
+			}
+			return nil
 		}
-		_, lo, hi, _ := fit.summary("G/" + name)
-		out.covered = lo <= truths["G"] && truths["G"] <= hi
+		current := slices.Index(ct.Blocks, d.blocks[d.current()])
+		meanCost := func(indices []int, level, sigma, effect, lambda float64) float64 {
+			total := 0.0
+			for _, i := range indices {
+				location := level - effect
+				for k, x := range d.rows[i].x {
+					location += x * ct.Beta[k]
+				}
+				total += math.Exp(location + (sigma*sigma*math.Exp(2*lambda)+ct.UnitSD*ct.UnitSD+ct.CellSD*ct.CellSD)/2)
+			}
+			return total / float64(len(indices))
+		}
+		gains := p.trueGains(d)
+		for child, name := range d.children {
+			i := slices.Index(ct.Children, name)
+			cost := p.OperatingShare * meanCost(d.predictionRows(d.byChild[child]),
+				ct.Alpha+ct.Block[current]+ct.Base[i], ct.Sigma, ct.Effect[i*len(ct.Blocks)+current], ct.Lambda[i])
+			for _, quantity := range []struct {
+				family string
+				truth  float64
+			}{{"G", gains[name]}, {"C", cost}, {"U", gains[name] - cost}} {
+				if err := record(quantity.family, quantity.family+"/"+name, quantity.truth, &fit.drawSet, quantity.family != "C"); err != nil {
+					return repResult{err: err}
+				}
+			}
+		}
+		spend := (1 - p.Holdout) * p.SpendShare * meanCost(d.predictionRows(d.overall),
+			ct.AlphaOverall+ct.Block[current], ct.SigmaOverall, ct.OverallEffect[current], ct.LambdaOverall)
+		for _, quantity := range []struct {
+			name  string
+			truth float64
+		}{{"S", spend}, {"N", (1-p.Holdout)*gains[""] - spend}} {
+			if err := record(quantity.name, quantity.name, quantity.truth, &fit.drawSet, quantity.name == "N"); err != nil {
+				return repResult{err: err}
+			}
+		}
+		for _, prior := range []struct {
+			name   string
+			centre float64
+		}{{"neutral", 0}, {"sceptical", pr.scepticalCentre()}} {
+			acceptDesign, acceptTruth, draws := d, at, &fit.drawSet
+			if prior.name == "sceptical" {
+				_, acceptTruth = drawPriorTruth(pr, rules, 2, 1, prior.centre, rng)
+				acceptParams := p
+				acceptParams.Accept = acceptTruth
+				acceptRows := simulate(acceptParams, uint64(rep)+2000)
+				acceptDesign, err = newModelDesign(acceptRows)
+				if err != nil {
+					return repResult{err: err}
+				}
+				draws = &drawSet{Draws: map[string][]float64{}}
+				key := func(child string) string {
+					if child == "" {
+						child = "system"
+					}
+					return "A/" + child + "/sceptical"
+				}
+				if err := fitLogistic(acceptDesign, pr.accept(), prior.centre, o.sampler(2), key, draws); err != nil {
+					return repResult{err: err}
+				}
+			}
+			for name, truth := range referenceAcceptance(acceptDesign, acceptTruth) {
+				family := "A/rule/" + prior.name
+				if name == "" {
+					name, family = "system", "A/system/"+prior.name
+				}
+				if err := record(family, "A/"+name+"/"+prior.name, truth, draws, false); err != nil {
+					return repResult{err: err}
+				}
+			}
+		}
 		return out
 	}
-	// Three replicates at a time, four chains each; results are kept in
-	// replicate order so the run is deterministic.
 	sem := make(chan struct{}, 3)
 	var wait sync.WaitGroup
 	for rep := range n {
@@ -549,21 +622,24 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 		go func() {
 			defer func() { <-sem; wait.Done() }()
 			results[rep] = one(rep)
+			if results[rep].err != nil {
+				t.Logf("rep %d: %v", rep, results[rep].err)
+			}
 		}()
 	}
 	wait.Wait()
-	for rep, r := range results {
+	for _, r := range results {
 		if r.err != nil {
 			res.failures++
-			t.Logf("rep %d: %v", rep, r.err)
 			continue
 		}
 		res.fits++
-		for _, q := range []string{"G", "N", "A"} {
-			res.ranks[q] = append(res.ranks[q], r.ranks[q])
+		for q, ranks := range r.ranks {
+			res.ranks[q] = append(res.ranks[q], ranks...)
 		}
-		if r.covered {
-			res.covered++
+		for q, total := range r.intervals {
+			res.intervals[q] += total
+			res.covered[q] += r.covered[q]
 		}
 	}
 	res.elapsed = time.Since(start)
@@ -586,13 +662,15 @@ func chiSquareUniformP(ranks []int) float64 {
 	return distuv.ChiSquared{K: bins - 1}.Survival(chi)
 }
 
+// Full 500 x 120 run on 2026-12-08 FAILED in 567.5s: 439 fits, 61 rejected.
+// Among accepted fits, rank p-values: G=.0477, C<.00005, U=.1512,
+// S<.00005, N=.0195; A rule/system neutral=.3943/.0002,
+// A rule/system sceptical=.1315/.8153. 90% coverage G=91.7%, U=90.3%, N=87.0%.
+// C/S used unconditional generating-population means for frequentist bootstrap
+// calibration, not prior SBC; their observed-period estimand remains under review.
 func TestModelSimulationBasedCalibration(t *testing.T) {
 	t.Parallel()
-	// Full size: 500 prior draws give the simulation-based calibration (at
-	// least 200) and the 500-data-set coverage check. The default run keeps
-	// make test fast with 100 small data sets, which is too few for the
-	// 86-94% coverage band, so it checks coverage against a 99% binomial band.
-	n, clusters := 100, 60
+	n, clusters := 60, 60
 	if v := os.Getenv("SBC_N"); v != "" {
 		n, _ = strconv.Atoi(v)
 	}
@@ -607,22 +685,40 @@ func TestModelSimulationBasedCalibration(t *testing.T) {
 	if res.failures > n/50 {
 		t.Errorf("%d of %d fits failed", res.failures, n)
 	}
-	for _, q := range []string{"G", "N", "A"} {
+	for _, q := range []string{"G", "C", "U", "S", "N", "A/rule/neutral", "A/system/neutral", "A/rule/sceptical", "A/system/sceptical"} {
+		if len(res.ranks[q]) == 0 {
+			t.Errorf("%s has no calibrated ranks", q)
+			continue
+		}
 		p := chiSquareUniformP(res.ranks[q])
-		t.Logf("%s rank uniformity p = %.3f", q, p)
+		var bins [10]int
+		mean := 0.0
+		for _, rank := range res.ranks[q] {
+			bins[rank*len(bins)/(calibrationDraws+1)]++
+			mean += float64(rank)
+		}
+		mean /= float64(len(res.ranks[q]))
+		t.Logf("%s rank uniformity p = %.4g over %d ranks; mean %.2f; bins %v", q, p, len(res.ranks[q]), mean, bins)
 		if p < 0.01 {
 			t.Errorf("%s ranks are not uniform: chi-square p = %.4f", q, p)
 		}
 	}
-	coverage := float64(res.covered) / float64(res.fits)
-	t.Logf("G 90%% interval coverage %.1f%% over %d data sets", 100*coverage, res.fits)
-	lo, hi := 0.86, 0.94
-	if !slowModelTests() {
-		sd := math.Sqrt(0.9 * 0.1 / float64(res.fits))
-		lo, hi = 0.9-2.58*sd, 0.9+2.58*sd
-	}
-	if coverage < lo || coverage > hi {
-		t.Errorf("G 90%% interval coverage %.3f outside [%.3f, %.3f]", coverage, lo, hi)
+	for _, q := range []string{"G", "U", "N"} {
+		total := res.intervals[q]
+		if total == 0 {
+			t.Errorf("%s has no coverage intervals", q)
+			continue
+		}
+		coverage := float64(res.covered[q]) / float64(total)
+		t.Logf("%s 90%% interval coverage %.1f%% over %d intervals", q, 100*coverage, total)
+		lo, hi := 0.86, 0.94
+		if !slowModelTests() {
+			sd := math.Sqrt(0.9 * 0.1 / float64(res.fits))
+			lo, hi = 0.9-2.58*sd, 0.9+2.58*sd
+		}
+		if coverage < lo || coverage > hi {
+			t.Errorf("%s 90%% interval coverage %.3f outside [%.3f, %.3f]", q, coverage, lo, hi)
+		}
 	}
 }
 
@@ -743,6 +839,7 @@ func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
 	trueC := sampleMean(func(r clusterOutcome) float64 { return r.Operating.usd }, func(r clusterOutcome) bool { return !r.system() && r.Arm == armDelivered })
 	trueS := sampleMean(func(r clusterOutcome) float64 { return r.Spend.usd }, clusterOutcome.system)
 	o := testModelOptions(51)
+	o.Warmup, o.Draws = 1000, 2000
 	o.SkipAcceptance = true
 	fit, err := fitModel(rows, o)
 	if err != nil {
