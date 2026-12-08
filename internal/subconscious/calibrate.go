@@ -224,7 +224,7 @@ type ocResult struct {
 	Keeps, Retires           int
 	WrongKeeps, WrongRetires int
 	Covered, Intervals       int
-	UtilityCovered           int // utility intervals covering the true utility, of Intervals
+	UtilityCovered           int     // utility intervals covering the true utility, of Intervals
 	WrongKeep, WrongRetire   float64 // shares of replicates
 	Coverage                 float64
 	UtilityCoverage          float64
