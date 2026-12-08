@@ -791,10 +791,14 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Re-pinned on 2026-12-08: the simulator's censoring points no longer
+	// depend on the parameters, which changes the fixture rows, and production
+	// sampling moved to a target acceptance of 0.99. At the old 0.95 this
+	// fixture fails the gate on the cell sd, which the gate now covers.
 	want := map[string]string{
-		"G/ma/saa": "a0aa4b2b58724ab6", "G/ma/sba": "691d42bcc684ec66",
-		"G/ma/sca": "73ee9e7e42e4c900", "G/mb/sda": "b975db047b58e5d4",
-		"N/gross": "92ab5a323b52b60b",
+		"G/ma/saa": "e965c3e2d2c269f4", "G/ma/sba": "cf835db15adeaeb2",
+		"G/ma/sca": "a55e88813b8c925a", "G/mb/sda": "7caaf4e54083eb06",
+		"N/gross": "6a7b11bdad13d7a8",
 	}
 	got := map[string]string{}
 	for name, draws := range fit.Draws {
