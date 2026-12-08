@@ -942,9 +942,10 @@ func (d *checkData) sensitivity(sc checkScope) checkResult {
 	// on each arm's incomplete outcomes, an arm's mean cost moves by its shift
 	// times its incomplete share, so the gross contrast moves by
 	// scale·unit·(dA·share_A − dB·share_B). The spend is re-evaluated at each
-	// candidate shift (spendTerms): truncated rows' completed cost and spend
-	// both grow, which moves the spend rate, and the treated mean the rate
-	// multiplies moves with the delivered shift.
+	// candidate shift (spendTerms): truncated rows' completion factors grow
+	// with their shift, which moves the completed watching spend (their spend
+	// rate is unchanged, as spend grows with cost), and the treated mean the
+	// rate multiplies moves with the delivered shift.
 	child, gross, _ := scopeQuantities(sc)
 	grossDraws := d.s.Fit.Draws[gross]
 	terms, why := comparisonSpend(d.outcomes, design, model, d.s.Fit, child, unit)

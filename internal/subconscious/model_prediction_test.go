@@ -269,3 +269,26 @@ func TestModelUnobservedPeriodRetainsPredictiveSpread(t *testing.T) {
 		}
 	}
 }
+
+// TestModelInvalidSpendOnMissingOutcomeLeavesUtilityUnknown: a missing outcome
+// is left out of the spend rate, but its invalid recorded spend still makes the
+// operating cost unknown rather than dropping out.
+func TestModelInvalidSpendOnMissingOutcomeLeavesUtilityUnknown(t *testing.T) {
+	watching := apiCost{known: true, usd: 11}
+	rows := []clusterOutcome{
+		{Cluster: "a", Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusComplete, USD: 20, Operating: apiCost{known: true, usd: 10}},
+		{Cluster: "b", Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusMissing, Operating: apiCost{known: true, usd: 10}, Watching: &watching},
+	}
+	d, err := newModelDesign(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": {8}}}, Unknown: map[string]string{}}
+	o := defaultModelOptions()
+	o.Chains, o.Draws = 1, 1
+	setTreated(fit, 1, map[string]float64{"m/s": 20})
+	addSpend(rows, d, o, fit)
+	if _, _, _, known := fit.summary("U/m/s"); known || fit.Unknown["U/m/s"] != "an operating cost is unknown" {
+		t.Fatalf("invalid spend on a missing outcome was dropped: %+v", fit)
+	}
+}

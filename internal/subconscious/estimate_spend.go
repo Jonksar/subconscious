@@ -132,7 +132,9 @@ func comparisonSpend(rows []clusterOutcome, d *design, o modelOptions, fit *mode
 					return spendTerms{}, "a system spend or source-period nonholdout mean is unknown"
 				}
 			} else {
-				if !row.watching().known || !row.Operating.known {
+				// Every delivered row's active spend must be valid, rated or
+				// not: unknown stays unknown.
+				if !row.watching().known || !row.Operating.known || treatedRow(r) && !sumCosts(active(r)).known {
 					return spendTerms{}, "an operating cost is unknown"
 				}
 				watchRows = append(watchRows, r)
