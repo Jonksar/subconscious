@@ -1146,12 +1146,11 @@ func (d *checkData) power(sc checkScope) checkResult {
 			logs[j], censored[j] = math.Log(d.outcomes[i].USD), d.outcomes[i].Status == statusCensored
 			censoredRows += boolInt01(censored[j])
 		}
-		v, ok := censoredNormalVariance(logs, censored)
+		_, armMeanVariance, ok := censoredNormalVariance(logs, censored)
 		if !ok {
 			return result("power", sc.name, sc.keep, ev, []part{{verdictNotShown, "the arm's log-cost scale is not identified from its complete and censored outcomes"}})
 		}
-		n := float64(len(rows))
-		meanVariance += v/n + v*v/(2*(n-1))
+		meanVariance += armMeanVariance
 	}
 	ev["censored outcomes"] = float64(censoredRows)
 	z := distuv.UnitNormal.Quantile

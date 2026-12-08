@@ -682,18 +682,14 @@ func chiSquareUniformP(ranks []int) float64 {
 	return distuv.ChiSquared{K: bins - 1}.Survival(chi)
 }
 
-// Full run, SUBCONSCIOUS_SLOW_TESTS=1, 2026-12-08 (500 data sets of 120
-// clusters, production chains, 2669 s under shared load): 497 fits, 3 rejected
-// (0.6%; tail ESS of the unit sd), 0 fits too short after thinning. Ranks are
-// taken from draws thinned to the bulk ESS, as in Talts et al. and the R SBC
-// package; unthinned NUTS draws are autocorrelated, which made the rank
-// histogram non-uniform (system neutral p .0094 before thinning). Rank
-// uniformity p: G .7034, N/gross .3520, A rule/system neutral .4247/.1250,
-// A rule/system sceptical .8135/.7280. 90% coverage: G 90.9%, C 89.7%,
-// U 89.9%, N/gross 89.3%, S 90.3%, N 88.7%, A rule/system neutral 91.5%/90.9%,
-// sceptical 89.5%/90.7%. Every rank, coverage and rejection limit holds. The
-// acceptance fits alone on 1500 other data sets, thinned, gave system/rule
-// p .2148/.3451 (neutral) and .7881/.3896 (sceptical).
+// Full run, SUBCONSCIOUS_SLOW_TESTS=1, 2026-12-08: 500 data sets of 120
+// clusters, production chains with every raw parameter gated, 2498.4 s.
+// 481 fits, 19 rejected (3.8%), 0 fits too short after ESS thinning. Rank
+// uniformity p: G .6713, N/gross .2935, A rule/system neutral .5935/.2184,
+// A rule/system sceptical .6970/.8748. 90% coverage: G 90.6%, C 89.8%,
+// U 89.6%, N/gross 89.0%, S 90.4%, N 88.4%, A rule/system neutral 91.3%/90.6%,
+// sceptical 89.4%/90.4%. Every rank and coverage limit passes; the required
+// rejection rate under 2% FAILS.
 func TestModelSimulationBasedCalibration(t *testing.T) {
 	t.Parallel()
 	// make test runs a reduced size, 40 data sets of 60 clusters, against the

@@ -70,7 +70,7 @@ func powered(detectable, decision float64) standing {
 // ones by their survival. It is scaled by n/(n−1), so with no censored row it
 // is the sample variance. ok is false with fewer than two complete values, or
 // when the likelihood has no finite positive scale (complete values all equal).
-func censoredNormalVariance(values []float64, censored []bool) (float64, bool) {
+func censoredNormalVariance(values []float64, censored []bool) (float64, float64, bool) {
 	var complete []float64
 	for i, v := range values {
 		if !censored[i] {
@@ -79,14 +79,15 @@ func censoredNormalVariance(values []float64, censored []bool) (float64, bool) {
 	}
 	n := float64(len(values))
 	if len(complete) < 2 {
-		return 0, false
+		return 0, 0, false
 	}
 	if len(complete) == len(values) {
-		return stat.Variance(values, nil), true
+		v := stat.Variance(values, nil)
+		return v, v/n + v*v/(2*(n-1)), true
 	}
 	mean, sd := stat.MeanStdDev(complete, nil)
 	if !(sd > 0) {
-		return 0, false
+		return 0, 0, false
 	}
 	// Negative log likelihood in (mu, log sd) and its gradient, minimised by
 	// Newton steps on a finite-difference Hessian of the gradient, halved
@@ -159,7 +160,24 @@ func censoredNormalVariance(values []float64, censored []bool) (float64, bool) {
 	}
 	s := math.Exp(x[1])
 	if !(s > 1e-9) || math.IsInf(s, 0) || math.IsNaN(x[0]) {
-		return 0, false
+		return 0, 0, false
 	}
-	return s * s * n / (n - 1), true
+	problem.Grad(g, x)
+	if math.Hypot(g[0], g[1]) > 1e-6*n {
+		return 0, 0, false
+	}
+	var h [2][2]float64
+	for j := range 2 {
+		copy(xp, x)
+		xp[j] += 1e-6
+		problem.Grad(gp, xp)
+		h[0][j], h[1][j] = (gp[0]-g[0])/1e-6, (gp[1]-g[1])/1e-6
+	}
+	det := h[0][0]*h[1][1] - h[0][1]*h[1][0]
+	v := s * s * n / (n - 1)
+	meanVariance := (h[1][1] - v*(h[0][1]+h[1][0]) + v*v*h[0][0]) / det
+	if !(h[0][0] > 0) || !(det > 0) || math.IsInf(det, 0) || !(meanVariance > 0) || math.IsInf(meanVariance, 0) || math.IsInf(v, 0) {
+		return 0, 0, false
+	}
+	return v, meanVariance, true
 }

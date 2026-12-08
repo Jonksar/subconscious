@@ -639,7 +639,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/raw-parameter-gate/v1")
+	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v2")
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
 	for _, row := range rows {

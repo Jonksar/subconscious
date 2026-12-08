@@ -117,7 +117,7 @@ func TestCensoredNormalVarianceMatchesGridMaximum(t *testing.T) {
 			values[i], censored[i] = z-0.7, true // a long window cut short: a bound below the value
 		}
 	}
-	got, ok := censoredNormalVariance(values, censored)
+	got, meanVariance, ok := censoredNormalVariance(values, censored)
 	if !ok {
 		t.Fatal("no variance")
 	}
@@ -133,11 +133,11 @@ func TestCensoredNormalVarianceMatchesGridMaximum(t *testing.T) {
 		}
 		return total
 	}
-	best, bestS := math.Inf(1), 0.0
+	best, bestMu, bestS := math.Inf(1), 0.0, 0.0
 	for mu := -0.5; mu <= 0.5; mu += 0.001 {
 		for s := 0.8; s <= 2.0; s += 0.0005 {
 			if v := nll(mu, s); v < best {
-				best, bestS = v, s
+				best, bestMu, bestS = v, mu, s
 			}
 		}
 	}
@@ -145,11 +145,95 @@ func TestCensoredNormalVarianceMatchesGridMaximum(t *testing.T) {
 	if math.Abs(got-want) > 0.003 {
 		t.Errorf("Tobit variance %.5f, grid maximum %.5f", got, want)
 	}
+	eps := 1e-4
+	h00 := (nll(bestMu+eps, bestS) - 2*best + nll(bestMu-eps, bestS)) / (eps * eps)
+	h11 := (nll(bestMu, bestS*math.Exp(eps)) - 2*best + nll(bestMu, bestS*math.Exp(-eps))) / (eps * eps)
+	h01 := (nll(bestMu+eps, bestS*math.Exp(eps)) - nll(bestMu+eps, bestS*math.Exp(-eps)) -
+		nll(bestMu-eps, bestS*math.Exp(eps)) + nll(bestMu-eps, bestS*math.Exp(-eps))) / (4 * eps * eps)
+	wantMeanVariance := (h11 - 2*want*h01 + want*want*h00) / (h00*h11 - h01*h01)
+	if math.Abs(meanVariance-wantMeanVariance) > 1e-4 {
+		t.Errorf("Tobit mean variance %.6f, grid likelihood curvature %.6f", meanVariance, wantMeanVariance)
+	}
 	exact := make([]bool, len(values))
-	if asBounds, _ := censoredNormalVariance(values, exact); !(got > asBounds) {
+	if asBounds, _, _ := censoredNormalVariance(values, exact); !(got > asBounds) {
 		t.Errorf("Tobit variance %.5f not above bounds taken as exact %.5f", got, asBounds)
 	}
-	if v, _ := censoredNormalVariance(values[:5], exact[:5]); math.Abs(v-stat.Variance(values[:5], nil)) > 1e-12 {
-		t.Errorf("uncensored variance %.6f", v)
+	if v, meanVariance, _ := censoredNormalVariance(values[:5], exact[:5]); math.Abs(v-stat.Variance(values[:5], nil)) > 1e-12 || meanVariance != v/5+v*v/8 {
+		t.Errorf("uncensored variance %.6f, mean variance %.6f", v, meanVariance)
+	}
+}
+
+func TestCensoredNormalMeanVarianceIncludesJointScaleInformation(t *testing.T) {
+	hazard := math.Sqrt(2 / math.Pi)
+	var values []float64
+	var censored []bool
+	for i := range 80 {
+		value := 0.0
+		if i < 40 {
+			value = -hazard + float64(2*(i%2)-1)*math.Sqrt(1-2/math.Pi)
+		}
+		values, censored = append(values, value), append(censored, i >= 40)
+	}
+	v, meanVariance, ok := censoredNormalVariance(values, censored)
+	wantV := 80.0 / 79
+	wantMeanVariance := (2 + 2*wantV*hazard + wantV*wantV*(1+2/math.Pi)) / (40 * (2 + 2/math.Pi))
+	if !ok || math.Abs(v-80.0/79) > 1e-6 || math.Abs(meanVariance-wantMeanVariance) > 1e-6 {
+		t.Fatalf("variance %v, mean variance %v, ok %v; want %v and %v", v, meanVariance, ok, 80.0/79, wantMeanVariance)
+	}
+	for _, tc := range []struct {
+		values   []float64
+		censored []bool
+	}{
+		{[]float64{0, 1}, []bool{true, true}},
+		{[]float64{0, 1}, []bool{false, true}},
+		{[]float64{0, 0, 1}, []bool{false, false, true}},
+	} {
+		if _, _, ok := censoredNormalVariance(tc.values, tc.censored); ok {
+			t.Errorf("underidentified arm reported information: %v, %v", tc.values, tc.censored)
+		}
+	}
+}
+
+func TestPowerCensoredOutcomesCarryLessMeanInformation(t *testing.T) {
+	for _, system := range []bool{false, true} {
+		t.Run(fmt.Sprintf("system=%v", system), func(t *testing.T) {
+			hazard := math.Sqrt(2 / math.Pi)
+			var outcomes []clusterOutcome
+			for arm := range 2 {
+				for i := range 80 {
+					logCost, status := 0.0, statusCensored
+					if i < 40 {
+						logCost, status = -hazard+float64(2*(i%2)-1)*math.Sqrt(1-2/math.Pi), statusComplete
+					}
+					row := clusterOutcome{Cluster: fmt.Sprintf("%d/%d", arm, i), Period: 1, Agent: "m", Stimulus: "s",
+						Arm: armWithheld, Status: status, USD: math.Exp(logCost)}
+					if arm == 1 {
+						row.Arm = armDelivered
+					}
+					if system {
+						row.Agent, row.Stimulus, row.Holdout = "", "", arm == 0
+					}
+					outcomes = append(outcomes, row)
+				}
+			}
+			s := defaultCheckSettings()
+			s.SensitivityMargin = .8
+			d := newCheckData(outcomes, nil, s)
+			scope := d.scopes[0]
+			if !system {
+				scope = d.scopes[1]
+			}
+			got := d.power(scope)
+			v := 80.0 / 79
+			meanVariance := (2 + 2*v*hazard + v*v*(1+2/math.Pi)) / (40 * (2 + 2/math.Pi))
+			want := math.Expm1((1.959963984540054 + 0.8416212335729143) * math.Sqrt(2*meanVariance))
+			if got.Status != checkFail || math.Abs(got.Evidence["minimum detectable relative change"]-want) > 1e-5 || got.Evidence["censored outcomes"] != 80 {
+				t.Fatalf("power %+v; want fail with detectable change %v", got, want)
+			}
+			fullInformation := math.Expm1((1.959963984540054 + 0.8416212335729143) * math.Sqrt(2*(v/80+v*v/158)))
+			if fullInformation >= .8 || want <= .8 {
+				t.Fatalf("fixture does not cross the decision boundary: full information %v, censored %v", fullInformation, want)
+			}
+		})
 	}
 }
