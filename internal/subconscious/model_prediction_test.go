@@ -235,6 +235,7 @@ func TestModelInputHashDistinguishesTargetPeriod(t *testing.T) {
 }
 
 func TestModelUnobservedPeriodRetainsPredictiveSpread(t *testing.T) {
+	t.Parallel()
 	p := fixedSim(160, 1, testRules(1, 1), 0.8)
 	p.Holdout, p.Withhold, p.Features = 0.5, 0.5, 0
 	p.Cost.Sigma, p.Cost.SigmaOverall = 0.15, 0.15

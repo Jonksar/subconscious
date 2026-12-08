@@ -1019,6 +1019,7 @@ func TestModelContrastsMatchWorkedReferences(t *testing.T) {
 }
 
 func TestModelZeroCostComparisonDoesNotPoisonPositiveSiblings(t *testing.T) {
+	t.Parallel()
 	for _, system := range []bool{false, true} {
 		t.Run(fmt.Sprintf("system %v", system), func(t *testing.T) {
 			p := fixedSim(180, 1, testRules(2, 1), 0.1)
@@ -1085,6 +1086,7 @@ func TestModelZeroCostComparisonDoesNotPoisonPositiveSiblings(t *testing.T) {
 }
 
 func TestModelAllZeroCostsKeepAcceptanceUsable(t *testing.T) {
+	t.Parallel()
 	var rows []clusterOutcome
 	for cluster := range 120 {
 		treated := cluster%2 == 0

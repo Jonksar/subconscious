@@ -7,6 +7,7 @@ import (
 )
 
 func TestAcceptancePeriodEffectsPreserveHarmAndPredictiveUncertainty(t *testing.T) {
+	t.Parallel()
 	var rows []obsRow
 	for period := range 2 {
 		for cluster := range 80 {

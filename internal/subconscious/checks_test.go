@@ -261,6 +261,7 @@ func TestChecksInjectedFaults(t *testing.T) {
 // makes the acceptance guard show harm from the model's neutral fit; the same
 // deployment without harm does not fail it.
 func TestChecksAcceptanceHarm(t *testing.T) {
+	t.Parallel()
 	run := func(effect float64) checkResult {
 		dep := newDeployment(170)
 		dep.sim.Withhold = 0.5
@@ -299,6 +300,7 @@ func TestChecksAcceptanceHarm(t *testing.T) {
 // of a mean cluster more than assumed. Against a margin of half a mean cluster
 // the call is fragile (fail); against the starting margin of 0.1 it stands.
 func TestChecksSensitivityFragileCall(t *testing.T) {
+	t.Parallel()
 	dep := newDeployment(1200)
 	dep.sim.Missing = [2]float64{0.03, 0.3}
 	dep.sim.Cost.Effect = []float64{0.1, 0.1}
@@ -566,6 +568,7 @@ func workspaceZ(ws string) float64 {
 // which the model's independent workspace-period terms leave out, fails the
 // check; without it the check does not fail. With no fit it is not shown.
 func TestChecksResidualCorrelationFromFit(t *testing.T) {
+	t.Parallel()
 	run := func(sd float64) checkResult {
 		dep := newDeployment(240)
 		dep.sim.Workspaces, dep.workspaceSD = 8, sd
@@ -763,6 +766,7 @@ func TestChecksInteriorTaskMissingnessHasFiniteEvidence(t *testing.T) {
 }
 
 func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
+	t.Parallel()
 	rows := logNormalRows(240, 4, 3, 0.25, 17)
 	source := map[string]clusterOutcome{}
 	var prefix, population []obsRow
