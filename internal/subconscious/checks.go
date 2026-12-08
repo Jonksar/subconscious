@@ -68,7 +68,7 @@ type checkSettings struct {
 	// MinSpendRows is the fewest treated outcomes with an observed cost a
 	// source period needs before C, U, S and N are shown: below it their
 	// intervals under-cover in simulation (docs/plans/goal-delivery.md, S6).
-	MinSpendRows int
+	MinSpendRows      int
 	MinClusters       int     // clusters before cluster size is judged, 30
 	CensoredCap       float64 // 0.20
 	MissingCap        float64 // 0.10
