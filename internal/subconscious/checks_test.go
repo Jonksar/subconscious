@@ -130,6 +130,7 @@ func (dep deployment) rows(t *testing.T) ([]clusterOutcome, []settleRow) {
 func quickCheckSettings() checkSettings {
 	s := defaultCheckSettings()
 	s.Seed = 3
+	s.Model.Chains = testChains
 	s.Replicates, s.BalanceSplits = 0, 0
 	share := 0.05
 	s.UnmeasuredShare = &share
@@ -305,8 +306,7 @@ func TestChecksSensitivityFragileCall(t *testing.T) {
 	dep.sim.Missing = [2]float64{0.03, 0.3}
 	dep.sim.Cost.Effect = []float64{0.1, 0.1}
 	outs, rows := dep.rows(t)
-	o := defaultModelOptions() // shorter chains leave completion factors short of the gate
-	o.Seed = 3
+	o := testModelOptions(3) // shorter chains leave completion factors short of the gate
 	o.SkipAcceptance = true
 	fit, err := fitModel(outs, o)
 	if err != nil {
@@ -813,8 +813,8 @@ func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 			}
 		}
 	}
-	o := defaultModelOptions()
-	o.Seed, o.Warmup, o.Draws, o.Holdout, o.TargetPeriod, o.SkipAcceptance = 11, 600, 1000, 0.5, 2, true
+	o := testModelOptions(11)
+	o.Chains, o.Warmup, o.Draws, o.Holdout, o.TargetPeriod, o.SkipAcceptance = defaultModelOptions().Chains, 600, 1000, 0.5, 2, true
 	fit, err := fitModel(outcomes, o)
 	if err != nil {
 		t.Fatal(err)
@@ -869,8 +869,8 @@ func TestChecksSensitivityIncludesCensoredSpendShift(t *testing.T) {
 			row.Status, row.Operating.usd = statusCensored, 0.2
 		}
 	})
-	o := defaultModelOptions()
-	o.Seed, o.Draws = 17, 100
+	o := testModelOptions(17)
+	o.Draws = 100
 	n := o.Chains * o.Draws
 	fit := &modelFit{Seed: o.Seed, drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, n)}},
 		Unknown: map[string]string{}, completion: map[int][]float64{}}

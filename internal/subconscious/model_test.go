@@ -56,12 +56,19 @@ func fixedSim(clusters, periods int, rules []simRule, effect float64) simParams 
 		Withhold: 0.3, Features: 2, Cost: ct, Accept: at, TailCut: 0.9, TailFactor: 1, TasksMean: 2}
 }
 
-// testModelOptions are the production settings with a seed. The fit gate
-// covers the model's scale terms and completion factors, which shorter chains
-// (300 warm-up, 500 draws) left short of it in several fixtures.
+// testChains is the chain count of fixed-fixture tests. Production runs eight
+// chains, which keeps fits over arbitrary data inside the gate on every raw
+// parameter (the full calibration run); these fixtures pass it with four, at
+// half the test time.
+const testChains = 4
+
+// testModelOptions are the production chain lengths with testChains chains and
+// a seed. The fit gate covers the model's scale terms and completion factors,
+// which shorter chains (300 warm-up, 500 draws) left short of it in several
+// fixtures.
 func testModelOptions(seed uint64) modelOptions {
 	o := defaultModelOptions()
-	o.Seed = seed
+	o.Chains, o.Seed = testChains, seed
 	return o
 }
 
@@ -507,6 +514,7 @@ type calibrationResult struct {
 	intervals map[string]int
 	fits      int
 	failures  int
+	attempts  int // cost-model fits plus the acceptance-only fits of the full run
 	// insufficient counts, per ranked family, fits left with fewer than
 	// calibrationDraws draws after thinning to the effective sample size.
 	insufficient map[string]int
@@ -514,6 +522,10 @@ type calibrationResult struct {
 }
 
 const calibrationDraws = 99
+
+// The full run's acceptance-only data sets: their count and first replicate
+// number, clear of the cost-model replicates.
+const calibrationAcceptExtra, calibrationAcceptBase = 1000, 5000
 
 var (
 	calibrationRanked  = []string{"G", "N/gross", "A/rule/neutral", "A/system/neutral", "A/rule/sceptical", "A/system/sceptical"}
@@ -662,6 +674,88 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 			}
 		}
 	}
+	res.attempts = n
+	if slowModelTests() {
+		// The acceptance fit is cheap next to the cost fit, so the full run
+		// ranks neutral acceptance on calibrationAcceptExtra further data sets,
+		// fitted alone exactly as fitModel fits them (stream 1).
+		type extra struct {
+			err          error
+			ranks        map[string]int
+			covered      map[string]bool
+			insufficient []string
+		}
+		more := make([]extra, calibrationAcceptExtra)
+		for i := range more {
+			wait.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer func() { <-sem; wait.Done() }()
+				rep := calibrationAcceptBase + i
+				rng := rand.New(rand.NewPCG(uint64(rep), 77))
+				ct, at := drawPriorTruth(pr, rules, 2, 1, 0, rng)
+				p := simParams{Clusters: clusters, Periods: 2, Workspaces: 4, Rules: rules, Holdout: 0.3, Withhold: 0.4,
+					Features: 1, Cost: ct, Accept: at, TasksMean: 2, OperatingShare: .1, SpendShare: .15,
+					Censor: [2]float64{0.15, 0.05}, Missing: [2]float64{0.05, 0.1}}
+				d, err := newModelDesign(simulate(p, uint64(rep)+1000))
+				if err != nil {
+					more[i].err = err
+					return
+				}
+				o := defaultModelOptions()
+				o.Seed = uint64(rep) + 1
+				draws := &drawSet{Draws: map[string][]float64{}}
+				key := func(child string) string {
+					if child == "" {
+						child = "system"
+					}
+					return "A/" + child + "/neutral"
+				}
+				if err := fitLogistic(d, pr.accept(), 0, o.sampler(1), key, draws); err != nil {
+					t.Logf("acceptance rep %d: %v", rep, err)
+					more[i].err = err
+					return
+				}
+				truth := referenceAcceptance(d, at)
+				name := p.ruleNames()[rep%len(rules)]
+				more[i].ranks, more[i].covered = map[string]int{}, map[string]bool{}
+				for family, q := range map[string]struct {
+					key   string
+					truth float64
+				}{"A/rule/neutral": {"A/" + name + "/neutral", truth[name]}, "A/system/neutral": {"A/system/neutral", truth[""]}} {
+					all := draws.Draws[q.key]
+					if thinned, ok := sbcThin(all, o.Chains, calibrationDraws); ok {
+						more[i].ranks[family] = sbcRank(q.truth, thinned)
+					} else {
+						more[i].insufficient = append(more[i].insufficient, family)
+					}
+					lo, hi := centralInterval(all, .9)
+					more[i].covered[family] = lo <= q.truth && q.truth <= hi
+				}
+			}()
+		}
+		wait.Wait()
+		res.attempts += len(more)
+		for _, r := range more {
+			if r.err != nil {
+				res.failures++
+				continue
+			}
+			res.fits++
+			for _, q := range r.insufficient {
+				res.insufficient[q]++
+			}
+			for q, rank := range r.ranks {
+				res.ranks[q] = append(res.ranks[q], rank)
+			}
+			for q, covered := range r.covered {
+				res.intervals[q]++
+				if covered {
+					res.covered[q]++
+				}
+			}
+		}
+	}
 	res.elapsed = time.Since(start)
 	return res
 }
@@ -705,15 +799,15 @@ func TestModelSimulationBasedCalibration(t *testing.T) {
 	}
 	res := calibrationRun(t, n, clusters)
 	t.Logf("%d fits, %d failures, %.1fs", res.fits, res.failures, res.elapsed.Seconds())
-	if res.failures*50 >= n {
-		t.Errorf("%d of %d fits failed, limit under 2%%", res.failures, n)
+	if res.failures*50 >= res.attempts {
+		t.Errorf("%d of %d fits failed, limit under 2%%", res.failures, res.attempts)
 	}
 	for _, q := range calibrationRanked {
 		if len(res.ranks[q]) == 0 {
 			t.Errorf("%s has no calibrated ranks", q)
 			continue
 		}
-		if k := res.insufficient[q]; k*50 >= n {
+		if k := res.insufficient[q]; k*50 >= res.attempts {
 			t.Errorf("%s: %d fits too short after thinning to the effective sample size", q, k)
 		}
 		p := chiSquareUniformP(res.ranks[q])
@@ -811,9 +905,8 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 	p.OperatingUSD, p.SpendUSD = 0.03, 0.2
 	p.UncensoredSpend = true // the data as 7d2a067 simulated it
 	rows := simulate(p, 17)
-	o := defaultModelOptions()
-	o.Seed = 5
-	o.Warmup, o.Draws = 400, 600
+	o := testModelOptions(5)
+	o.Chains, o.Warmup, o.Draws = defaultModelOptions().Chains, 400, 600
 	o.IgnoreSpendCensoring = true // as 7d2a067 modelled spend
 	fit, err := fitModel(rows, o)
 	if err != nil {
@@ -823,6 +916,9 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 	// depend on the parameters, which changes the fixture rows, and production
 	// sampling moved to a target acceptance of 0.99. At the old 0.95 this
 	// fixture fails the gate on the cell sd, which the gate now covers.
+	// The pins are of the first four chains: the fit runs the production
+	// eight, which the gate on every raw parameter needs here, and a chain's
+	// draws do not depend on how many chains run beside it.
 	want := map[string]string{
 		"G/ma/saa": "e965c3e2d2c269f4", "G/ma/sba": "cf835db15adeaeb2",
 		"G/ma/sca": "a55e88813b8c925a", "G/mb/sda": "7caaf4e54083eb06",
@@ -831,7 +927,7 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 	got := map[string]string{}
 	for name, draws := range fit.Draws {
 		if strings.HasPrefix(name, "G/") || name == "N/gross" {
-			got[name] = drawsDigest(draws)
+			got[name] = drawsDigest(draws[:4*o.Draws])
 		}
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -875,7 +971,8 @@ func TestModelCensorsSpendWithItsOutcome(t *testing.T) {
 	trueC := sampleMean(func(r clusterOutcome) float64 { return r.Operating.usd }, func(r clusterOutcome) bool { return !r.system() && r.Arm == armDelivered })
 	trueS := sampleMean(func(r clusterOutcome) float64 { return r.Spend.usd }, clusterOutcome.system)
 	o := testModelOptions(51)
-	o.Warmup, o.Draws = 500, 500 // a large data set: shorter chains pass the gate
+	// A large data set: shorter chains pass the gate with the production chain count.
+	o.Chains, o.Warmup, o.Draws = defaultModelOptions().Chains, 500, 500
 	o.SkipAcceptance = true
 	fit, err := fitModel(rows, o)
 	if err != nil {

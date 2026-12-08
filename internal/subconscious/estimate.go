@@ -172,7 +172,7 @@ type modelOptions struct {
 // 1000 at 0.99 rejected none of 80 (2026-12-08).
 func defaultModelOptions() modelOptions {
 	return modelOptions{Priors: defaultModelPriors(), Holdout: 0.10, Seed: 1,
-		Chains: 4, Warmup: 1000, Draws: 1000, TargetAccept: 0.99, MaxDepth: 10}
+		Chains: 8, Warmup: 1000, Draws: 1000, TargetAccept: 0.99, MaxDepth: 10}
 }
 
 func (o modelOptions) sampler(stream uint64) samplerOptions {
