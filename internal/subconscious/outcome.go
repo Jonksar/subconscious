@@ -663,8 +663,15 @@ func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []st
 	return w
 }
 
+func taskCoverageKnown(reason string) bool {
+	return reason == "" || strings.HasPrefix(reason, "unpriced step")
+}
+
 // laterTasks counts the cluster's tasks outside cohort whose start falls in [from, to).
-func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to float64) *float64 {
+func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to float64, reason string) *float64 {
+	if !taskCoverageKnown(reason) {
+		return nil
+	}
 	for _, task := range cohort {
 		if _, ok := x.started[task]; !ok || x.unknownStarts[task] != "" {
 			return nil
@@ -847,7 +854,7 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 		w := x.windowCost(c, from, to, cohort)
 		row := x.outcomeRow("system_cost", c, "", "", from, to, status, w.reason)
 		row["usd"], row["cohort_usd"] = w.total.pointer(), w.cohort.pointer()
-		row["later_tasks"] = x.laterTasks(c, cohort, from, to)
+		row["later_tasks"] = x.laterTasks(c, cohort, from, to, w.reason)
 		lines := slices.Clone(c.lines)
 		if c.holdout {
 			row["spend_usd"] = 0.0
@@ -879,7 +886,7 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 			row["usd"], row["cohort_usd"] = w.total.pointer(), w.cohort.pointer()
 			pre := x.windowCost(c, c.Started, te, cohort)
 			row["pre_usd"] = pre.total.pointer()
-			row["later_tasks"] = x.laterTasks(c, cohort, te, to)
+			row["later_tasks"] = x.laterTasks(c, cohort, te, to, w.reason)
 			s := x.spend(c, key, te, to)
 			evaluation := apiCost{known: true} // stimuli are string and counter checks: watching costs nothing
 			row["watching_usd"] = 0.0

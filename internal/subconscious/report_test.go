@@ -66,7 +66,7 @@ func learningCostReport(t *testing.T, seed uint64, entries ...map[string]any) re
 	outcomes := settledOutcomes(rows)
 	x := newSettleIndex(settleInput{rows: rows, set: defaultClusterSettings})
 	checks := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
-	return reportRulesOf(outcomes, rows, x, nil, checks, "", seed, 0)[0].Learning
+	return reportRulesOf(outcomes, rows, x, nil, checks, "", seed)[0].Learning
 }
 
 func TestRuleLearningCostHasSeededClusterInterval(t *testing.T) {
@@ -236,9 +236,9 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	if rule.G.Mean == nil || *rule.G.Mean != g {
 		t.Errorf("G %v, want %v", rule.G.Mean, g)
 	}
-	if rule.Clusters[armDelivered]+rule.Clusters[armWithheld] != 0 || rule.UtilityPerWake.Mean != nil ||
-		rule.UtilityPerWake.Status != statusUnknown {
-		t.Errorf("predictive period without current support gained a wake denominator: %+v", rule)
+	if rule.Clusters[armDelivered]+rule.Clusters[armWithheld] == 0 || rule.UtilityPerWake.Mean != nil ||
+		rule.UtilityPerWake.Status != statusUnknown || rule.WakeRatePeriod != nil {
+		t.Errorf("historical clusters or unavailable wake support = %+v", rule)
 	}
 	if rep.Waiting != nil {
 		t.Errorf("waiting with settled outcomes: %+v", rep.Waiting)
@@ -260,11 +260,11 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	passing := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
 	failing := append(slices.Clone(passing), checkResult{Name: "placebo", Scope: rule.Rule, Status: checkFail,
 		Blocks: []string{"G/" + rule.Rule, "U/" + rule.Rule}})
-	blocked := reportRulesOf(outs, rows, x, fit, failing, "", opts.Model.Seed, mo.TargetPeriod)[0]
+	blocked := reportRulesOf(outs, rows, x, fit, failing, "", opts.Model.Seed)[0]
 	if blocked.Status != statusUnknown || len(blocked.BlockedBy) != 1 || !strings.HasPrefix(blocked.BlockedBy[0], "placebo") {
 		t.Errorf("failing placebo: %s %v", blocked.Status, blocked.BlockedBy)
 	}
-	ok := reportRulesOf(outs, rows, x, fit, passing, "", opts.Model.Seed, mo.TargetPeriod)[0]
+	ok := reportRulesOf(outs, rows, x, fit, passing, "", opts.Model.Seed)[0]
 	if ok.G.Status != statusTrusted || ok.C.Status != statusTrusted || ok.U.Status != statusTrusted || ok.U.Mean == nil {
 		t.Errorf("predictive rule remained unknown despite passing checks: %+v", ok)
 	}
@@ -277,7 +277,7 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	observed := reportRulesOf(outs, rows, x, observedFit, passing, "", opts.Model.Seed, mo.TargetPeriod)[0]
+	observed := reportRulesOf(outs, rows, x, observedFit, passing, "", opts.Model.Seed)[0]
 	if observed.G.Status != statusTrusted || observed.C.Status != statusTrusted || observed.U.Status != statusTrusted || observed.U.Mean == nil {
 		t.Errorf("observed-period rule remained unknown despite passing checks: %+v", observed)
 	}
@@ -287,7 +287,7 @@ func TestEstimatePayloadFromSettledOutcomes(t *testing.T) {
 	}
 }
 
-func TestEstimateUtilityPerWakeUsesTargetPeriodSupport(t *testing.T) {
+func TestEstimateUtilityPerWakeUsesLatestCompletePeriod(t *testing.T) {
 	a := reportState(t, nil, settleT+3*day)
 	ledger := filepath.Join(a.state, "ledger.jsonl")
 	costs := []float64{3.1, 4.2, 5.6, 6.7, 8.9, 10.3, 12.8, 15.2, 18.6, 23.1, 29.7, 40.5}
@@ -296,37 +296,37 @@ func TestEstimateUtilityPerWakeUsesTargetPeriodSupport(t *testing.T) {
 		if period == 2 {
 			wakes = 10
 		}
-		for _, arm := range []string{armDelivered, armWithheld} {
-			for i, usd := range costs {
-				cluster := fmt.Sprintf("p%d-%s-%d", period, arm, i)
-				usd *= 1 + .1*float64(period-1)
-				if arm == armDelivered {
-					usd *= .8
-				}
-				checkinRows(t, ledger, map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": cluster,
-					"agent": "mind", "stimulus": "prompt", "period": period, "arm": arm, "status": statusComplete,
-					"usd": usd, "operating_usd": 1, "window": []float64{settleT, settleT + day}})
-				if arm == armDelivered {
-					for wake := 0; wake < wakes; wake++ {
-						checkinRows(t, ledger, map[string]any{"event": "started", "job": fmt.Sprintf("%s-%d", cluster, wake),
-							"cluster": cluster, "agent": "mind", "stimulus": "prompt", "at": settleT + 100})
+		for _, agent := range []string{"mind", "earlier"} {
+			for _, arm := range []string{armDelivered, armWithheld} {
+				for i, usd := range costs {
+					cluster := fmt.Sprintf("%s-p%d-%s-%d", agent, period, arm, i)
+					usd *= 1 + .1*float64(period-1)
+					if arm == armDelivered {
+						usd *= .8
+					}
+					status := statusComplete
+					if agent == "earlier" && period == 2 {
+						status = statusCensored
+						if i == 0 {
+							status = statusMissing
+						}
+					}
+					checkinRows(t, ledger, map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": cluster,
+						"agent": agent, "stimulus": "prompt", "period": period, "arm": arm, "status": status,
+						"usd": usd, "operating_usd": 1, "window": []float64{settleT, settleT + day}})
+					if arm == armDelivered {
+						for wake := 0; wake < wakes; wake++ {
+							checkinRows(t, ledger, map[string]any{"event": "started", "job": fmt.Sprintf("%s-%d", cluster, wake),
+								"cluster": cluster, "agent": agent, "stimulus": "prompt", "at": settleT + 100})
+						}
 					}
 				}
 			}
 		}
 	}
-	for _, tc := range []struct {
-		name   string
-		target int
-		wakes  int
-	}{
-		{"earlier period", 1, 12},
-		{"current period", 2, 120},
-		{"default latest period", 0, 120},
-		{"predictive period without current support", 3, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := writeJSON(filepath.Join(a.state, experimentFile), experiment{Period: tc.target}); err != nil {
+	for _, target := range []int{1, 2, 0, 3} {
+		t.Run(fmt.Sprintf("target=%d", target), func(t *testing.T) {
+			if err := writeJSON(filepath.Join(a.state, experimentFile), experiment{Period: target}); err != nil {
 				t.Fatal(err)
 			}
 			var out, errOut bytes.Buffer
@@ -337,25 +337,48 @@ func TestEstimateUtilityPerWakeUsesTargetPeriodSupport(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
 				t.Fatal(err)
 			}
-			if len(rep.Rules) != 1 || rep.Rules[0].U.Mean == nil {
-				t.Fatalf("utility unavailable: model %+v, rules %+v", rep.Model, rep.Rules)
+			if len(rep.Rules) != 2 {
+				t.Fatalf("rules = %+v, want both rules", rep.Rules)
 			}
-			rule := rep.Rules[0]
-			if rule.Wakes != tc.wakes {
-				t.Fatalf("wakes = %d, want target-period %d", rule.Wakes, tc.wakes)
-			}
-			if tc.wakes == 0 {
-				if rule.Clusters[armDelivered]+rule.Clusters[armWithheld] != 0 || rule.UtilityPerWake.Mean != nil ||
-					rule.UtilityPerWake.Lo != nil || rule.UtilityPerWake.Hi != nil || rule.UtilityPerWake.Status != statusUnknown || rule.UtilityPerWake.Reason == "" {
-					t.Fatalf("predictive utility gained an observed wake denominator: %+v", rule)
+			for _, rule := range rep.Rules {
+				period, wakes := 2, 120
+				if rule.SubMind == "earlier" {
+					period, wakes = 1, 12
 				}
-				return
-			}
-			if rule.Clusters[armDelivered] != 12 || rule.Clusters[armWithheld] != 12 || rule.UtilityPerWake.Mean == nil ||
-				math.Abs(*rule.UtilityPerWake.Mean-*rule.U.Mean*24/float64(tc.wakes)) > 1e-12 {
-				t.Fatalf("utility per wake did not use target-period clusters and wakes: %+v", rule)
+				if rule.U.Mean == nil {
+					t.Fatalf("utility unavailable: model %+v, rule %+v", rep.Model, rule)
+				}
+				if rule.WakeRatePeriod == nil || *rule.WakeRatePeriod != period || rule.Wakes != wakes ||
+					rule.Clusters[armDelivered] != 24 || rule.Clusters[armWithheld] != 24 || rule.UtilityPerWake.Mean == nil ||
+					math.Abs(*rule.UtilityPerWake.Mean-*rule.U.Mean*24/float64(wakes)) > 1e-12 {
+					t.Fatalf("utility per wake did not use latest complete period %d: %+v", period, rule)
+				}
 			}
 		})
+	}
+}
+
+func TestEstimateUtilityPerWakeWithoutCompletePeriodStaysUnknown(t *testing.T) {
+	a := reportState(t, nil, settleT+3*day)
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"), map[string]any{"event": "outcome_settled", "kind": "rule_cost",
+		"cluster": "missing", "agent": "mind", "stimulus": "prompt", "period": 1, "arm": armDelivered,
+		"status": statusMissing, "operating_usd": 1, "window": []float64{settleT, settleT + day}})
+	var out, errOut bytes.Buffer
+	if code := a.run([]string{"estimate", "--json"}, nil, &out, &errOut); code != 0 {
+		t.Fatalf("estimate exited %d: %s", code, &errOut)
+	}
+	var rep estimateReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Rules) != 1 {
+		t.Fatalf("missing-only rules = %+v", rep.Rules)
+	}
+	rule := rep.Rules[0]
+	if rule.WakeRatePeriod != nil || rule.Wakes != 0 || rule.Clusters[armDelivered] != 1 ||
+		rule.UtilityPerWake.Mean != nil || rule.UtilityPerWake.Lo != nil || rule.UtilityPerWake.Hi != nil ||
+		rule.UtilityPerWake.Status != statusUnknown || rule.UtilityPerWake.Reason != "no complete settled rule-cost period for wake rate" {
+		t.Fatalf("missing-only rule gained a wake rate: %+v", rule)
 	}
 }
 
@@ -388,7 +411,7 @@ func TestEstimateUnavailablePredictiveSpendStaysUnknownWhenChecksPass(t *testing
 			addSpend(outcomes, d, o, fit)
 			passing := []checkResult{{Name: "audit", Scope: "system", Status: checkPass, Blocks: []string{allDecisions}}}
 			x := newSettleIndex(settleInput{})
-			rule := reportRulesOf(outcomes, nil, x, fit, passing, "", o.Seed, o.TargetPeriod)[0]
+			rule := reportRulesOf(outcomes, nil, x, fit, passing, "", o.Seed)[0]
 			system := reportSystemOf(outcomes, fit, passing, "", o.Holdout)
 			for _, quantity := range []struct {
 				name   string
@@ -521,6 +544,102 @@ func TestEstimateCoverageSumsAndUnpricedModels(t *testing.T) {
 	}
 	if i := byName["A1 assistant lines accounted"]; i.Status != itemOK {
 		t.Errorf("lines item %+v", i)
+	}
+}
+
+func TestEstimateCLIMalformedTranscriptLinesAreCoverageGaps(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with-assistant=%v", mixed), func(t *testing.T) {
+			a := reportState(t, nil, float64(valueT0.Add(time.Hour).Unix()))
+			lines := []string{"{malformed"}
+			if mixed {
+				lines = append(lines, stepLine("priced", "m", valueT0, nil))
+			}
+			stepsRoot(t, lines, nil)
+			var out, errOut bytes.Buffer
+			if code := a.run([]string{"estimate", "--json"}, nil, &out, &errOut); code != 0 {
+				t.Fatalf("estimate exited %d: %s", code, &errOut)
+			}
+			var rep estimateReport
+			if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+				t.Fatal(err)
+			}
+			if rep.Acceptance.Coverage.UnparsedLines != 1 {
+				t.Fatalf("malformed-line coverage = %+v", rep.Acceptance.Coverage)
+			}
+			for _, item := range rep.Acceptance.Items {
+				if item.Name == "A1 assistant lines accounted" {
+					if item.Status != itemGap || item.Number == nil || *item.Number != 1 || !strings.Contains(item.Detail, "1 unparsed lines") {
+						t.Fatalf("malformed transcript line was accounted: %+v", item)
+					}
+					return
+				}
+			}
+			t.Fatal("assistant-line coverage item missing")
+		})
+	}
+}
+
+func TestEstimateCLIUnknownModelsArePriceCoverageGaps(t *testing.T) {
+	for _, scenario := range []string{"scalar unknown", "unknown advisor", "unknown parent with named child", "named iterations"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := reportState(t, nil, float64(valueT0.Add(time.Hour).Unix()))
+			line := stepLine("priced", "", valueT0, nil)
+			if scenario != "scalar unknown" {
+				model, usage := "m", advisorUsage(661)
+				iterations := usage["iterations"].([]map[string]any)
+				iterations[1]["model"] = "m"
+				if scenario == "unknown advisor" {
+					delete(iterations[1], "model")
+				}
+				if scenario == "unknown parent with named child" {
+					model = ""
+				}
+				line = stepLine("priced", model, valueT0, map[string]any{"message": map[string]any{
+					"id": "priced", "model": model, "usage": usage}})
+			}
+			stepsRoot(t, []string{line}, nil)
+			var out, errOut bytes.Buffer
+			if code := a.run([]string{"estimate", "--json"}, nil, &out, &errOut); code != 0 {
+				t.Fatalf("estimate exited %d: %s", code, &errOut)
+			}
+			var rep estimateReport
+			if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+				t.Fatal(err)
+			}
+			want := itemGap
+			missing := []string{"(unknown model)"}
+			if scenario == "named iterations" {
+				want, missing = itemOK, []string{}
+			}
+			if !slices.Equal(rep.Acceptance.Accuracy.NoRow, missing) {
+				t.Fatalf("models without price rows = %v, want %v", rep.Acceptance.Accuracy.NoRow, missing)
+			}
+			if scenario != "scalar unknown" {
+				if len(rep.Acceptance.Accuracy.Rows) != 1 || rep.Acceptance.Accuracy.Rows[0].Model != "m" {
+					t.Fatalf("named model price row lost: %+v", rep.Acceptance.Accuracy.Rows)
+				}
+				priced := false
+				for _, model := range rep.Acceptance.Accuracy.Models {
+					priced = priced || model.Model == "m" && model.Priced == 1 && model.USD > 0
+				}
+				if !priced {
+					t.Fatalf("named model usage lost: %+v", rep.Acceptance.Accuracy.Models)
+				}
+			}
+			seen := 0
+			for _, item := range rep.Acceptance.Items {
+				if item.Name == "B steps priced" || item.Name == "B models with a price row" {
+					seen++
+					if item.Status != want || want == itemGap && (item.Number == nil || *item.Number != 1) {
+						t.Errorf("model coverage = %+v, want %s", item, want)
+					}
+				}
+			}
+			if seen != 2 {
+				t.Fatalf("model coverage items = %d, want 2", seen)
+			}
+		})
 	}
 }
 
@@ -962,7 +1081,7 @@ func TestEstimateCacheTracksUtilityPerWakeInputs(t *testing.T) {
 					t.Fatal(err)
 				}
 				x := newSettleIndex(settleInput{rows: rows, set: defaultClusterSettings, state: f.a.state})
-				return reportRulesOf(settledOutcomes(rows), rows, x, fit, checks, "", 1, 0)[0]
+				return reportRulesOf(settledOutcomes(rows), rows, x, fit, checks, "", 1)[0]
 			}
 			rep, err := f.a.buildEstimate(quickReportOptions())
 			if err != nil {

@@ -73,6 +73,7 @@ type reportRule struct {
 	U              reportNumber   `json:"u"`
 	Learning       reportNumber   `json:"learning_cost"`
 	UtilityPerWake reportNumber   `json:"utility_per_wake"`
+	WakeRatePeriod *int           `json:"wake_rate_period"`
 	Clusters       map[string]int `json:"clusters_per_arm"` // eligible clusters with a settled cost outcome
 	Wakes          int            `json:"wakes"`
 	Status         string         `json:"status"`
@@ -243,7 +244,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 		rep.Checks = runChecks(outcomes, rows, cs)
 	}
 	rep.System = reportSystemOf(outcomes, fit, rep.Checks, rep.Model.Error, exp.Settings.HoldoutP)
-	rep.Rules = reportRulesOf(outcomes, rows, x, fit, rep.Checks, rep.Model.Error, mo.Seed, mo.TargetPeriod)
+	rep.Rules = reportRulesOf(outcomes, rows, x, fit, rep.Checks, rep.Model.Error, mo.Seed)
 	if len(outcomes) == 0 {
 		rep.Waiting = waitingFor(rows, in.set)
 	}
@@ -345,44 +346,47 @@ func reportSystemOf(outcomes []clusterOutcome, fit *modelFit, checks []checkResu
 	return s
 }
 
-func reportTargetPeriod(outcomes []clusterOutcome, target int) int {
-	if target != 0 || len(outcomes) == 0 {
-		return target
-	}
-	target = outcomes[0].Period
-	for _, o := range outcomes {
-		target = max(target, o.Period)
-	}
-	return target
+type reportWakeRate struct {
+	Period, Clusters, Wakes int
 }
 
-func reportWakeCounts(rows []settleRow, x *settleIndex, target int) map[string]int {
+func reportWakeRates(rows []settleRow, x *settleIndex) map[string]reportWakeRate {
+	rates := map[string]reportWakeRate{}
 	windows := map[string]map[string][2]float64{}
 	for _, row := range rows {
-		if row.Event != "outcome_settled" || row.Kind != "rule_cost" || row.Period != target || len(row.extra.Window) != 2 || row.extra.Window[1] <= row.extra.Window[0] {
+		if row.Event != "outcome_settled" || row.Kind != "rule_cost" || row.extra.Status != statusComplete || len(row.extra.Window) != 2 || row.extra.Window[1] <= row.extra.Window[0] {
 			continue
 		}
 		rule := row.Agent + "\x00" + row.Stimulus
-		if windows[rule] == nil {
+		rate, exists := rates[rule]
+		if !exists || row.Period > rate.Period {
+			rates[rule] = reportWakeRate{Period: row.Period}
 			windows[rule] = map[string][2]float64{}
 		}
-		windows[rule][row.Cluster] = [2]float64{row.extra.Window[0], row.extra.Window[1]}
+		if row.Period == rates[rule].Period {
+			windows[rule][row.Cluster] = [2]float64{row.extra.Window[0], row.extra.Window[1]}
+		}
 	}
-	counts := map[string]int{}
+	for rule, clusters := range windows {
+		rate := rates[rule]
+		rate.Clusters = len(clusters)
+		rates[rule] = rate
+	}
 	for _, j := range x.jobs {
 		window, settled := windows[j.rule][j.cluster]
 		if !j.launchFailed && settled && j.at >= window[0] && j.at < window[1] {
-			counts[j.rule]++
+			rate := rates[j.rule]
+			rate.Wakes++
+			rates[j.rule] = rate
 		}
 	}
-	return counts
+	return rates
 }
 
 // reportRulesOf lists every rule with a settled outcome or an eligibility. G,
 // C and the learning cost carry the rule's guards (G/<rule>); U and utility
 // per wake carry the keep checks too (U/<rule>).
-func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, fit *modelFit, checks []checkResult, fitErr string, seed uint64, target int) []reportRule {
-	target = reportTargetPeriod(outcomes, target)
+func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, fit *modelFit, checks []checkResult, fitErr string, seed uint64) []reportRule {
 	type ruleRows struct {
 		agent, stimulus string
 		clusters        map[string]int
@@ -403,9 +407,7 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 			continue
 		}
 		r := get(o.Agent, o.Stimulus)
-		if o.Period == target {
-			r.clusters[o.Arm]++
-		}
+		r.clusters[o.Arm]++
 		r.settled[o.Cluster] = true
 	}
 	for _, row := range rows {
@@ -429,12 +431,15 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 	if why == "" {
 		why = reasonNoFit
 	}
-	wakes := reportWakeCounts(rows, x, target)
+	rates := reportWakeRates(rows, x)
 	out := []reportRule{}
 	for _, name := range sortedKeys(byRule) {
 		r := byRule[name]
-		rule := reportRule{Rule: name, SubMind: r.agent, Stimulus: r.stimulus, Clusters: r.clusters,
-			Wakes: wakes[r.agent+"\x00"+r.stimulus]}
+		rate, hasRate := rates[r.agent+"\x00"+r.stimulus]
+		rule := reportRule{Rule: name, SubMind: r.agent, Stimulus: r.stimulus, Clusters: r.clusters, Wakes: rate.Wakes}
+		if hasRate {
+			rule.WakeRatePeriod = &rate.Period
+		}
 		ruleWhy := why
 		if len(r.settled) == 0 {
 			ruleWhy, rule.Reason = reasonNoSettled, reasonNoSettled
@@ -447,7 +452,7 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 			learning = append(learning, r.learning[cluster])
 		}
 		rule.Learning = bootstrapMean(learning, checks, "G/"+name, reasonNoSettled, seed)
-		rule.UtilityPerWake = perWake(rule.U, rule.Wakes, r.clusters[armDelivered]+r.clusters[armWithheld])
+		rule.UtilityPerWake = perWake(rule.U, rate.Wakes, rate.Clusters)
 		rule.Status, rule.BlockedBy = rule.U.Status, rule.U.BlockedBy
 		out = append(out, rule)
 	}
@@ -458,10 +463,14 @@ func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, 
 func perWake(u reportNumber, wakes, clusters int) reportNumber {
 	n := u
 	n.BlockedBy = slices.Clone(u.BlockedBy)
+	if clusters == 0 {
+		n.Mean, n.Lo, n.Hi, n.Status, n.Reason = nil, nil, nil, statusUnknown, "no complete settled rule-cost period for wake rate"
+		return n
+	}
 	if u.Mean == nil {
 		return n
 	}
-	if wakes == 0 || clusters == 0 {
+	if wakes == 0 {
 		n.Mean, n.Lo, n.Hi, n.Status, n.Reason = nil, nil, nil, statusUnknown, "no wakes in its settled clusters"
 		return n
 	}
@@ -551,6 +560,7 @@ func priceRowsInUse(steps []mainStep, book priceBook) ([]reportPriceRow, []strin
 		}
 		for _, model := range models {
 			if model == "" {
+				missing["(unknown model)"] = true
 				continue
 			}
 			if rate := book.rate(model, st.at); rate != nil {
@@ -587,8 +597,8 @@ func acceptanceItems(acc reportAcceptance, reconErr error, contract bool) []repo
 	items := []reportItem{
 		reportCheck("A1 transcript files read", float64(len(c.Unreadable)), c.MainFiles+c.SubagentFiles > 0,
 			fmt.Sprintf("%d read, %d unreadable", c.FilesRead, len(c.Unreadable))),
-		reportCheck("A1 assistant lines accounted", float64(diff), c.AssistantLines > 0,
-			fmt.Sprintf("%d lines = %d steps + %d skipped", c.AssistantLines, c.Steps, c.Skipped.total())),
+		reportCheck("A1 assistant lines accounted", float64(diff+c.UnparsedLines), c.AssistantLines+c.UnparsedLines > 0,
+			fmt.Sprintf("%d lines = %d steps + %d skipped; %d unparsed lines", c.AssistantLines, c.Steps, c.Skipped.total(), c.UnparsedLines)),
 	}
 	if reconErr != nil {
 		items = append(items, reportItem{Name: "A2 steps in exactly one bucket", Status: itemGap, Detail: reconErr.Error()})
@@ -631,11 +641,11 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 			_ = enc.Encode(json.RawMessage(row.raw))
 		}
 	}
-	_ = enc.Encode(reportWakeCounts(rows, x, reportTargetPeriod(settledOutcomes(rows), exp.Period)))
+	_ = enc.Encode(reportWakeRates(rows, x))
 	_ = enc.Encode(recon)
 	_ = enc.Encode(modelTable(x.in.steps))
 	used, missing := priceRowsInUse(x.in.steps, x.in.book)
-	_ = enc.Encode([]any{used, missing, coverage.Unreadable, fmt.Sprint(bookErr), fmt.Sprint(reconErr)})
+	_ = enc.Encode([]any{used, missing, coverage.Unreadable, coverage.BadLines, fmt.Sprint(bookErr), fmt.Sprint(reconErr)})
 	for _, gap := range coverage.gaps {
 		if gap.at.IsZero() || !gap.at.Before(coverage.from) && gap.at.Before(coverage.to) {
 			_ = enc.Encode([]any{gap.session, gap.at, gap.reason})

@@ -461,6 +461,11 @@ Each has the answer this plan proceeds on.
    before rule eligibility still counts as accepted at the rule window's end, in both arms. Cost
    after eligibility remains part of the rule outcome even when the triggering task was accepted
    earlier.
+9. **Utility per wake.** Divide the target-period utility by each rule's observed wakes per
+   eligible cluster in its latest assignment period with complete settled rule-cost windows.
+   Use only those complete windows for both counts, exclude failed launches, and report the
+   wake-rate period. Censored or missing windows do not supply a wake rate. With no complete
+   period, utility per wake stays unknown. Displayed cluster counts cover all periods.
 
 ## Later stages
 

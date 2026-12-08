@@ -32,8 +32,9 @@ func TestSettleUnattributedStepsLeaveLaterTasksUnknown(t *testing.T) {
 	}
 }
 
-func TestChecksCLIUnattributedCountsDoNotPowerLaterWork(t *testing.T) {
-	for _, reason := range []string{"unattributed step legacy-id", "unpriced step legacy-id"} {
+func TestChecksCLIStructuralGapsDoNotPowerLaterWork(t *testing.T) {
+	for _, reason := range []string{"unknown task start", "unattributed step legacy-id", "unparsed transcript call", "untimed transcript call",
+		"unreadable transcript", "unreadable transcript directory", "missing session transcript", "", "unpriced step legacy-id"} {
 		t.Run(reason, func(t *testing.T) {
 			f := newSettleFixture(t)
 			for arm := range 2 {
@@ -79,7 +80,7 @@ func TestChecksCLIUnattributedCountsDoNotPowerLaterWork(t *testing.T) {
 					continue
 				}
 				seen++
-				if strings.HasPrefix(reason, "unattributed") {
+				if reason != "" && !strings.HasPrefix(reason, "unpriced step") {
 					key := "relative change"
 					if check.Name == "power" {
 						key = "smallest excludable later-work margin"

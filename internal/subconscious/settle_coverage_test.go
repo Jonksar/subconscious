@@ -63,7 +63,7 @@ func TestSettleTranscriptGapsOnlyAffectTheirSession(t *testing.T) {
 					}
 					seen++
 					if row["cluster"] == c2 {
-						if row["status"] != statusMissing || row["usd"] != nil {
+						if row["status"] != statusMissing || row["usd"] != nil || row["later_tasks"] != nil {
 							t.Errorf("damaged session cost = %v", row)
 						}
 						continue
@@ -77,6 +77,7 @@ func TestSettleTranscriptGapsOnlyAffectTheirSession(t *testing.T) {
 						t.Errorf("healthy session cost = %v", row)
 					}
 					settleNear(t, "healthy cost", row["usd"], want)
+					settleNear(t, "healthy later tasks", row["later_tasks"], 0)
 				}
 				if seen != 4 {
 					t.Fatalf("cost outcomes = %d, want four", seen)
@@ -135,18 +136,20 @@ func TestSettleDatedTranscriptGapsRespectWindowBoundaries(t *testing.T) {
 					got := outcomesBy(settlementCLI(t, f, false))
 					system, rule := got["system_cost "], got["rule_cost research"]
 					if at < settleT+week+10 {
-						if system["status"] != statusMissing || system["usd"] != nil {
+						if system["status"] != statusMissing || system["usd"] != nil || system["later_tasks"] != nil {
 							t.Errorf("system = %v", system)
 						}
 					} else {
 						settleNear(t, "system", system["usd"], 4)
+						settleNear(t, "system later tasks", system["later_tasks"], 0)
 					}
 					if at >= settleT+100 && at < settleT+week+100 {
-						if rule["status"] != statusMissing || rule["usd"] != nil {
+						if rule["status"] != statusMissing || rule["usd"] != nil || rule["later_tasks"] != nil {
 							t.Errorf("rule = %v", rule)
 						}
 					} else {
 						settleNear(t, "rule", rule["usd"], 3)
+						settleNear(t, "rule later tasks", rule["later_tasks"], 0)
 					}
 					if at < settleT+100 {
 						if rule["pre_usd"] != nil {
@@ -181,6 +184,7 @@ func TestUnreadableProjectDiscoveryKeepsGlobalCoverageUnknown(t *testing.T) {
 		t.Fatalf("unrelated project blocked healthy session: %v", row)
 	}
 	settleNear(t, "healthy session", row["usd"], 1)
+	settleNear(t, "healthy later tasks", row["later_tasks"], 0)
 	_, coverage, err := readSteps(f.root, time.Unix(int64(settleT), 0), time.Unix(int64(f.clock), 0))
 	if err != nil {
 		t.Fatal(err)

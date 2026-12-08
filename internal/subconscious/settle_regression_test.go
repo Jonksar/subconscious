@@ -76,7 +76,7 @@ func TestSettleIncompleteTranscriptsNeverPublishZero(t *testing.T) {
 			got := outcomesBy(settlementCLI(t, f, false))
 			for _, key := range []string{"system_cost ", "rule_cost research", "rule_cost other", "rule_cost third"} {
 				row := got[key]
-				if row["status"] != statusMissing || row["usd"] != nil || row["cohort_usd"] != nil {
+				if row["status"] != statusMissing || row["usd"] != nil || row["cohort_usd"] != nil || row["later_tasks"] != nil {
 					t.Errorf("%s = %v", key, row)
 				}
 			}
