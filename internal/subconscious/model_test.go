@@ -683,18 +683,17 @@ func chiSquareUniformP(ranks []int) float64 {
 }
 
 // Full run, SUBCONSCIOUS_SLOW_TESTS=1, 2026-12-08 (500 data sets of 120
-// clusters, production chains, 2279 s under shared load): 497 fits, 3 rejected
-// (0.6%; tail ESS of the unit sd). Rank uniformity p: G .9511, N/gross .8717,
-// A rule/system neutral .1537/.0094, A rule/system sceptical .3172/.6993.
-// 90% coverage: G 90.9%, C 89.7%, U 89.9%, N/gross 89.3%, S 90.3%, N 88.7%,
-// A rule/system neutral 91.5%/90.9%, sceptical 89.5%/90.7%. Every coverage
-// and rejection limit holds; A/system/neutral fails rank uniformity at p .0094
-// (mean rank 50.1, bins 51 52 56 44 44 26 50 67 60 47). An independent run of
-// the acceptance fits alone (1500 other data sets) gave system .0502 and rule
-// .0045 (bins 167 170 128 128 141 183 137 142 136 168): a small residual
-// miscalibration of the acceptance posterior, not located. The truth and the
-// model's contrast agree to 1e-10 at the true parameters, and the generator
-// and priors match the model.
+// clusters, production chains, 2669 s under shared load): 497 fits, 3 rejected
+// (0.6%; tail ESS of the unit sd), 0 fits too short after thinning. Ranks are
+// taken from draws thinned to the bulk ESS, as in Talts et al. and the R SBC
+// package; unthinned NUTS draws are autocorrelated, which made the rank
+// histogram non-uniform (system neutral p .0094 before thinning). Rank
+// uniformity p: G .7034, N/gross .3520, A rule/system neutral .4247/.1250,
+// A rule/system sceptical .8135/.7280. 90% coverage: G 90.9%, C 89.7%,
+// U 89.9%, N/gross 89.3%, S 90.3%, N 88.7%, A rule/system neutral 91.5%/90.9%,
+// sceptical 89.5%/90.7%. Every rank, coverage and rejection limit holds. The
+// acceptance fits alone on 1500 other data sets, thinned, gave system/rule
+// p .2148/.3451 (neutral) and .7881/.3896 (sceptical).
 func TestModelSimulationBasedCalibration(t *testing.T) {
 	t.Parallel()
 	// make test runs a reduced size, 40 data sets of 60 clusters, against the
