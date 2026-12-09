@@ -341,6 +341,16 @@ estimate` prints the same payload. The dashboard shows:
 
 Cached-report validation and trust labels follow the [dashboard runbook](../inventor-utility.md#dashboard).
 
+A dashboard response carries the trust of a validation completed for the inputs signature it was served under. The request waits up to 2 s for that validation; past that it answers with the estimate marked checking and nothing trusted, and a later poll shows the result. Validating synchronously is not possible: on a real 14-day corpus one validation takes about a minute.
+
+Timing evidence (2026-12-09): a copy-only run used 13,885 JSONL files and a 14-day report
+window (2026-11-25 to 2026-12-09). A real CLI refresh built the report in 68.591 s. The first
+cold dashboard response completed in 2.603 s with the cache marked checking; validation reached
+current 69.0 s after the first request began. After an outside-window transcript append, the
+response completed in 2.523 s and current was observed by 2.528 s, within the 5 s target. No
+trust was forced: the report had zero settled outcomes and N remained unknown. The source
+grew during copying, so this was a non-atomic snapshot; these measurements describe that copy.
+
 `value.go`'s estimator, `value.json`, `value-history.jsonl` and `subconscious value` are removed.
 `status.md`, `how-it-works.md` and `model.md` are brought up to date.
 

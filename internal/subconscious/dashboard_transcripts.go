@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"context"
 	"os"
 	"time"
 )
@@ -19,12 +20,16 @@ type dashboardTranscriptMemo struct {
 }
 
 func (memo *dashboardTranscriptMemo) readSteps(root string, from, to time.Time, book priceBook) ([]mainStep, stepCoverage) {
+	return memo.readStepsContext(context.Background(), root, from, to, book)
+}
+
+func (memo *dashboardTranscriptMemo) readStepsContext(ctx context.Context, root string, from, to time.Time, book priceBook) ([]mainStep, stepCoverage) {
 	if memo.files == nil {
 		memo.files = map[string]dashboardTranscriptEntry{}
 	}
 	read := memo.readFile
 	if read == nil {
-		read = readTranscriptFile
+		read = func(path string) transcriptFile { return readTranscriptFileContext(ctx, path) }
 	}
 	window := [2]time.Time{from, to}
 	if memo.window != window {
@@ -32,7 +37,7 @@ func (memo *dashboardTranscriptMemo) readSteps(root string, from, to time.Time, 
 		memo.window = window
 	}
 	seen := map[string]bool{}
-	steps, coverage := readStepsFrom(root, from, to, book, func(path string) transcriptFile {
+	steps, coverage := readStepsFromContext(ctx, root, from, to, book, func(path string) transcriptFile {
 		seen[path] = true
 		info, err := os.Stat(path)
 		if err != nil {
@@ -43,6 +48,9 @@ func (memo *dashboardTranscriptMemo) readSteps(root string, from, to time.Time, 
 		if !ok || entry.size != info.Size() || !entry.modified.Equal(info.ModTime()) {
 			entry = dashboardTranscriptEntry{size: info.Size(), modified: info.ModTime(), data: read(path)}
 			for i := range entry.data.records {
+				if err := ctx.Err(); err != nil {
+					return transcriptFile{err: err}
+				}
 				line := &entry.data.records[i].line
 				at := line.Timestamp
 				if !at.IsZero() && (!from.IsZero() && at.Before(from) || !to.IsZero() && !at.Before(to)) {

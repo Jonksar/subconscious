@@ -3,6 +3,7 @@ package subconscious
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -311,6 +312,10 @@ func readStepsWith(root string, from, to time.Time, book priceBook) ([]mainStep,
 }
 
 func readStepsFrom(root string, from, to time.Time, book priceBook, read func(string) transcriptFile) ([]mainStep, stepCoverage) {
+	return readStepsFromContext(context.Background(), root, from, to, book, read)
+}
+
+func readStepsFromContext(ctx context.Context, root string, from, to time.Time, book priceBook, read func(string) transcriptFile) ([]mainStep, stepCoverage) {
 	coverage := stepCoverage{Unreadable: []string{}, from: from, to: to}
 	mains, subagents := discoverTranscripts(root, &coverage)
 	coverage.mainPaths = mains
@@ -326,15 +331,21 @@ func readStepsFrom(root string, from, to time.Time, book priceBook, read func(st
 	}
 	var steps []mainStep
 	for _, path := range mains {
+		if ctx.Err() != nil {
+			return steps, coverage
+		}
 		session := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		steps = appendStepFile(read(path), path, path, session, false, from, to, book, seenIn(path), &coverage, steps)
+		steps = appendStepFile(ctx, read(path), path, path, session, false, from, to, book, seenIn(path), &coverage, steps)
 	}
 	transcripts := slices.Sorted(maps.Keys(subagents))
 	for _, transcript := range transcripts {
 		session := strings.TrimSuffix(filepath.Base(transcript), ".jsonl")
 		for _, path := range subagents[transcript] {
+			if ctx.Err() != nil {
+				return steps, coverage
+			}
 			coverage.SubagentFiles++
-			steps = appendStepFile(read(path), path, transcript, session, true, from, to, book, seenIn(transcript), &coverage, steps)
+			steps = appendStepFile(ctx, read(path), path, transcript, session, true, from, to, book, seenIn(transcript), &coverage, steps)
 		}
 	}
 	slices.SortStableFunc(steps, func(x, y mainStep) int { return x.at.Compare(y.at) })
@@ -357,14 +368,35 @@ type transcriptFile struct {
 }
 
 func readTranscriptFile(path string) transcriptFile {
+	return readTranscriptFileContext(context.Background(), path)
+}
+
+func readTranscriptFileContext(ctx context.Context, path string) transcriptFile {
+	if err := ctx.Err(); err != nil {
+		return transcriptFile{err: err}
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return transcriptFile{err: err}
 	}
 	defer file.Close()
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = file.Close()
+		close(closed)
+	})
+	defer func() {
+		if !stop() {
+			<-closed
+		}
+	}()
 	var data transcriptFile
 	reader := bufio.NewReaderSize(file, 1<<20)
 	for {
+		if err := ctx.Err(); err != nil {
+			data.err = err
+			return data
+		}
 		line, err := reader.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
 			var record transcriptRecord
@@ -397,9 +429,12 @@ func readTranscriptFile(path string) transcriptFile {
 }
 
 // appendStepFile skips main-file sidechains: subagent steps use their own files.
-func appendStepFile(data transcriptFile, path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]int, coverage *stepCoverage, steps []mainStep) []mainStep {
+func appendStepFile(ctx context.Context, data transcriptFile, path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]int, coverage *stepCoverage, steps []mainStep) []mainStep {
 	bounded := !from.IsZero() || !to.IsZero()
 	for _, record := range data.records {
+		if ctx.Err() != nil {
+			return steps
+		}
 		l := record.line
 		if record.bad {
 			coverage.BadLines++

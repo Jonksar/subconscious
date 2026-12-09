@@ -79,12 +79,15 @@ func (a app) serveDashboard(out io.Writer, addr string) error {
 	}
 	defer listener.Close()
 	host, port, _ := net.SplitHostPort(listener.Addr().String())
-	server := http.Server{Handler: a.dashboardHandler(host, port), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second}
+	handler, stopValidation := a.dashboardHandler(host, port)
+	defer stopValidation()
+	server := http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	shutdownDone := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
+		stopValidation()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		shutdownDone <- server.Shutdown(shutdown)
@@ -101,44 +104,30 @@ type dashboardCacheEntry struct {
 	etag string
 }
 
-func (a app) dashboardHandler(host, port string) http.Handler {
+func (a app) dashboardHandler(host, port string) (http.Handler, func()) {
 	memo := dashboardTranscriptMemo{}
-	return a.dashboardHandlerWithValidator(host, port, func() cachedEstimate { return a.cachedEstimateWith(memo.readSteps) })
+	return a.dashboardHandlerWithValidator(host, port, func(ctx context.Context) cachedEstimate {
+		return a.cachedEstimateWith(func(root string, from, to time.Time, book priceBook) ([]mainStep, stepCoverage) {
+			return memo.readStepsContext(ctx, root, from, to, book)
+		})
+	})
 }
 
-func (a app) dashboardHandlerWithValidator(host, port string, validate func() cachedEstimate) http.Handler {
+func (a app) dashboardHandlerWithValidator(host, port string, validate func(context.Context) cachedEstimate) (http.Handler, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
+	var workers sync.WaitGroup
 	cache := map[dashboardFilter]dashboardCacheEntry{}
 	var snapshot, estimateSources string
 	var estimate cachedEstimate
-	var validating bool
-	checkEstimate := func(sources string) cachedEstimate {
-		if sources == estimateSources && estimate.Cache != "" && !(estimate.Cache == "current" && estimate.Report != nil && estimate.Report.expired(dashboardTime(a.clock()))) {
-			return estimate
-		}
-		if !validating {
-			validating = true
-			go func(sources string) {
-				for {
-					result := validate()
-					latest := a.dashboardEstimateSources()
-					mu.Lock()
-					estimate, estimateSources = result, sources
-					if latest == sources {
-						validating = false
-						mu.Unlock()
-						return
-					}
-					sources = latest
-					mu.Unlock()
-				}
-			}(sources)
-		}
-		pending := a.storedEstimate().stale("checking the estimate against current inputs")
-		pending.Cache = "checking"
-		return pending
+	var validating chan struct{}
+	stop := func() {
+		mu.Lock()
+		cancel()
+		mu.Unlock()
+		workers.Wait()
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", dashboardCSP)
@@ -168,11 +157,69 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func() ca
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+			budget, stopWaiting := context.WithTimeout(r.Context(), 2*time.Second)
+			defer stopWaiting()
+			waited := false
+			checkEstimate := func(sources string) (cachedEstimate, error) {
+				if err := ctx.Err(); err != nil {
+					return cachedEstimate{}, err
+				}
+				if err := r.Context().Err(); err != nil {
+					return cachedEstimate{}, err
+				}
+				if sources == estimateSources && estimate.Cache != "" && !(estimate.Cache == "current" && estimate.Report != nil && estimate.Report.expired(dashboardTime(a.clock()))) {
+					return estimate, nil
+				}
+				if !waited {
+					waited = true
+					if validating == nil {
+						validating = make(chan struct{})
+						done := validating
+						workers.Add(1)
+						go func() {
+							defer workers.Done()
+							result := validate(ctx)
+							mu.Lock()
+							defer mu.Unlock()
+							if ctx.Err() == nil {
+								estimate, estimateSources = result, sources
+							}
+							validating = nil
+							close(done)
+						}()
+					}
+					done := validating
+					mu.Unlock()
+					completed := false
+					select {
+					case <-done:
+						completed = true
+					case <-budget.Done():
+					case <-ctx.Done():
+					}
+					mu.Lock()
+					if err := ctx.Err(); err != nil {
+						return cachedEstimate{}, err
+					}
+					if err := r.Context().Err(); err != nil {
+						return cachedEstimate{}, err
+					}
+					if completed && sources == estimateSources && sources == a.dashboardEstimateSources() {
+						return estimate, nil
+					}
+				}
+				pending := a.storedEstimate().stale("checking the estimate against current inputs")
+				pending.Cache = "checking"
+				return pending, nil
+			}
 			entry, err := func() (dashboardCacheEntry, error) {
 				mu.Lock()
 				defer mu.Unlock()
 				sources := a.dashboardEstimateSources()
-				currentEstimate := checkEstimate(sources)
+				currentEstimate, err := checkEstimate(sources)
+				if err != nil {
+					return dashboardCacheEntry{}, err
+				}
 				for range 3 {
 					now := time.Now()
 					current, err := a.dashboardSnapshot(now, currentEstimate)
@@ -204,11 +251,15 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func() ca
 						continue
 					}
 					if latest := a.dashboardEstimateSources(); latest != sources {
+						clear(cache)
 						var data dashboardPayload
 						if err := json.Unmarshal(entry.body, &data); err != nil {
 							return dashboardCacheEntry{}, err
 						}
-						data.Estimate = checkEstimate(latest)
+						data.Estimate, err = checkEstimate(latest)
+						if err != nil {
+							return dashboardCacheEntry{}, err
+						}
 						entry.body, err = json.Marshal(data)
 						if err != nil {
 							return dashboardCacheEntry{}, err
@@ -244,6 +295,7 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func() ca
 			http.NotFound(w, r)
 		}
 	})
+	return handler, stop
 }
 
 type dashboardFilter struct {

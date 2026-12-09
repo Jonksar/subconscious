@@ -1,13 +1,18 @@
 package subconscious
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -59,75 +64,315 @@ func TestDashboardBlockedValidationReturnsChecking(t *testing.T) {
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
-	handler := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func() cachedEstimate {
-		<-release
-		return a.cachedEstimate()
+	handler, stop := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func(ctx context.Context) cachedEstimate {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return a.storedEstimate()
 	})
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "") }()
-	select {
-	case response := <-done:
-		var body dashboardPayload
-		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Cache != "checking" ||
-			body.Estimate.Reason != "checking the estimate against current inputs" || body.Estimate.Report == nil || body.Estimate.Report.System.N.Status != statusUnknown {
-			t.Fatalf("blocked validation did not serve checking/untrusted: %d %s", response.Code, response.Body)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("/data.json waited more than one second for blocked estimate validation")
+	t.Cleanup(stop)
+	started := time.Now()
+	response := dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+	if elapsed := time.Since(started); elapsed < 1900*time.Millisecond || elapsed > 2500*time.Millisecond {
+		t.Fatalf("blocked validation waited %v, want one two-second budget", elapsed)
 	}
-	for range 3 {
-		if got := dashboardValidationBody(t, handler); got.Cache != "checking" || got.Report.System.Status != statusUnknown {
-			t.Fatalf("pending poll retained trust: %+v", got)
-		}
+	var body dashboardPayload
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Cache != "checking" ||
+		body.Estimate.Reason != "checking the estimate against current inputs" || strings.Contains(response.Body.String(), `"status":"trusted"`) {
+		t.Fatalf("blocked validation did not serve checking/untrusted: %d %s", response.Code, response.Body)
 	}
 	unblock()
-	if got := dashboardAwaitValidation(t, handler, "current"); got.Report.System.N.Status != statusTrusted {
-		t.Fatalf("completed validation lost trust: %+v", got)
+	settled := dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", response.Header().Get("ETag"))
+	if settled.Code != http.StatusOK || json.Unmarshal(settled.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" || body.Estimate.Report.System.N.Status != statusTrusted {
+		t.Fatalf("completed validation lost trust: %d %s", settled.Code, settled.Body)
+	}
+	if cached := dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", settled.Header().Get("ETag")); cached.Code != http.StatusNotModified {
+		t.Fatalf("settled conditional poll = %d: %s", cached.Code, cached.Body)
 	}
 }
 
 func TestDashboardNeverTrustsOldSourceValidation(t *testing.T) {
 	a, root := dashboardValidationFixture(t)
-	first, second := make(chan struct{}), make(chan struct{})
-	var firstOnce, secondOnce sync.Once
-	releaseFirst := func() { firstOnce.Do(func() { close(first) }) }
-	releaseSecond := func() { secondOnce.Do(func() { close(second) }) }
-	t.Cleanup(releaseFirst)
-	t.Cleanup(releaseSecond)
+	release := make(chan struct{})
 	started := make(chan int, 2)
-	calls := 0
-	handler := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func() cachedEstimate {
-		calls++
-		call := calls
-		started <- call
+	var calls atomic.Int32
+	handler, stop := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func(ctx context.Context) cachedEstimate {
+		call := calls.Add(1)
+		started <- int(call)
 		if call == 1 {
-			<-first
-		} else {
-			<-second
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
 		}
 		return a.storedEstimate()
 	})
-	_ = dashboardValidationBody(t, handler)
+	t.Cleanup(stop)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "") }()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("validator did not start")
 	}
-	contractFile(t, filepath.Join(root, "p", "later.jsonl"), stepLine("later", "m", time.Unix(1_700_000_060, 0), nil) + "\n")
-	releaseFirst()
+	contractFile(t, filepath.Join(root, "p", "later.jsonl"), stepLine("later", "m", time.Unix(1_700_000_060, 0), nil)+"\n")
+	close(release)
+	select {
+	case response := <-done:
+		var body dashboardPayload
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Cache != "checking" || strings.Contains(response.Body.String(), `"status":"trusted"`) {
+			t.Fatalf("old-source completion retained trust: %d %s", response.Code, response.Body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("old-source completion did not finish its request")
+	}
+	select {
+	case <-started:
+		t.Fatal("validator restarted without a new request")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if got := dashboardValidationBody(t, handler); got.Cache != "current" || got.Report.System.N.Status != statusTrusted || calls.Load() != 2 {
+		t.Fatalf("new request did not validate latest inputs: %+v, calls %d", got, calls.Load())
+	}
+}
+
+func TestDashboardValidationIsSingleFlight(t *testing.T) {
+	a, _ := dashboardValidationFixture(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	handler, stop := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func(ctx context.Context) cachedEstimate {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return a.storedEstimate()
+	})
+	t.Cleanup(stop)
+	time.Sleep(20 * time.Millisecond)
+	if calls.Load() != 0 {
+		t.Fatal("validator started without a request")
+	}
+	done := make(chan *httptest.ResponseRecorder, 8)
+	for range 8 {
+		go func() { done <- dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "") }()
+	}
 	select {
 	case <-started:
 	case <-time.After(time.Second):
-		t.Fatal("validator did not recheck changed sources")
+		t.Fatal("validator did not start")
 	}
-	for range 3 {
-		if got := dashboardValidationBody(t, handler); got.Cache != "checking" || got.Report.System.N.Status != statusUnknown {
-			t.Fatalf("old-source completion retained trust: %+v", got)
+	close(release)
+	for range 8 {
+		select {
+		case response := <-done:
+			var body dashboardPayload
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" || body.Estimate.Report.System.N.Status != statusTrusted {
+				t.Fatalf("parallel validation response: %d %s", response.Code, response.Body)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("parallel request did not share completed validation")
 		}
 	}
-	releaseSecond()
-	if got := dashboardAwaitValidation(t, handler, "current"); got.Report.System.N.Status != statusTrusted {
-		t.Fatalf("latest-source validation lost trust: %+v", got)
+	if calls.Load() != 1 {
+		t.Fatalf("parallel requests started %d validators", calls.Load())
+	}
+}
+
+func TestDashboardRequestCancellationLeavesSharedValidation(t *testing.T) {
+	a, _ := dashboardValidationFixture(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	handler, stop := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func(ctx context.Context) cachedEstimate {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return a.storedEstimate()
+	})
+	t.Cleanup(stop)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	request := httptest.NewRequest("GET", "http://localhost:7843/data.json", nil).WithContext(ctx)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		done <- response
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("validator did not start")
+	}
+	cancel()
+	select {
+	case response := <-done:
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("cancelled request = %d", response.Code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled request kept waiting")
+	}
+	close(release)
+	if got := dashboardValidationBody(t, handler); got.Cache != "current" || got.Report.System.N.Status != statusTrusted {
+		t.Fatalf("request cancellation stopped shared validation: %+v", got)
+	}
+}
+
+func TestDashboardStopCancelsAndJoinsValidation(t *testing.T) {
+	a, _ := dashboardValidationFixture(t)
+	started, exited := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	handler, stop := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func(ctx context.Context) cachedEstimate {
+		calls.Add(1)
+		close(started)
+		<-ctx.Done()
+		close(exited)
+		return a.storedEstimate()
+	})
+	t.Cleanup(stop)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "") }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("validator did not start")
+	}
+	stopped := make(chan struct{})
+	go func() { stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("stop did not cancel and join validation")
+	}
+	select {
+	case <-exited:
+	default:
+		t.Fatal("validator survived stop")
+	}
+	select {
+	case response := <-done:
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("stopped request = %d", response.Code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server cancellation kept request waiting")
+	}
+	if response := dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", ""); response.Code != http.StatusServiceUnavailable || calls.Load() != 1 {
+		t.Fatalf("stopped handler restarted validation: %d, calls %d", response.Code, calls.Load())
+	}
+}
+
+func TestDashboardValidationStatesAndLateSourceGuard(t *testing.T) {
+	for _, state := range []string{"current", "stale", "missing", "unreadable"} {
+		for _, late := range []bool{false, true} {
+			t.Run(state+"/late="+strconv.FormatBool(late), func(t *testing.T) {
+				a, root := dashboardValidationFixture(t)
+				switch state {
+				case "stale":
+					rep := a.storedEstimate().Report
+					rep.Generated = rep.Generated.Add(-rep.Window[1].Sub(rep.Window[0]))
+					if err := writeJSON(a.estimatePath(), rep); err != nil {
+						t.Fatal(err)
+					}
+				case "missing":
+					if err := os.Remove(a.estimatePath()); err != nil {
+						t.Fatal(err)
+					}
+				case "unreadable":
+					contractFile(t, a.estimatePath(), "not json")
+				}
+				var once sync.Once
+				handler, stop := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func(ctx context.Context) cachedEstimate {
+					result := a.cachedEstimate()
+					if late {
+						once.Do(func() {
+							contractFile(t, filepath.Join(root, "p", "late.jsonl"), stepLine("later", "m", time.Unix(1_700_000_060, 0), nil)+"\n")
+						})
+					}
+					return result
+				})
+				t.Cleanup(stop)
+				got := dashboardValidationBody(t, handler)
+				if late {
+					if got.Cache != "checking" {
+						t.Fatalf("late source retained %s result: %+v", state, got)
+					}
+					got = dashboardValidationBody(t, handler)
+				}
+				if got.Cache != state || state == "current" && got.Report.System.N.Status != statusTrusted || state == "stale" && got.Report.System.N.Status != statusUnknown {
+					t.Fatalf("validated %s result = %+v", state, got)
+				}
+			})
+		}
+	}
+}
+
+func TestDashboardLateSourceGuardWaitsForFastValidation(t *testing.T) {
+	for _, inWindow := range []bool{false, true} {
+		t.Run(strconv.FormatBool(inWindow), func(t *testing.T) {
+			a, root := dashboardValidationFixture(t)
+			change := false
+			a.now = func() float64 {
+				if change {
+					change = false
+					at := time.Unix(1_700_000_060, 0)
+					if inWindow {
+						at = time.Unix(1_699_999_999, 0)
+					}
+					contractFile(t, filepath.Join(root, "p", "late.jsonl"), stepLine("later", "m", at, nil)+"\n")
+				}
+				return 1.7e9
+			}
+			handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
+			if got := dashboardValidationBody(t, handler); got.Cache != "current" {
+				t.Fatalf("initial estimate = %+v", got)
+			}
+			change = true
+			got := dashboardValidationBody(t, handler)
+			want := "current"
+			if inWindow {
+				want = "stale"
+			}
+			if got.Cache != want || inWindow && got.Reason != "report inputs changed since this estimate was generated" || !inWindow && got.Report.System.N.Status != statusTrusted {
+				t.Fatalf("late source validation = %+v, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestDashboardExpiredEstimateTimeoutRemovesTrust(t *testing.T) {
+	a, _ := dashboardValidationFixture(t)
+	now := a.clock()
+	a.now = func() float64 { return now }
+	release := make(chan struct{})
+	var calls atomic.Int32
+	handler, stop := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func(ctx context.Context) cachedEstimate {
+		if calls.Add(1) > 1 {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return a.cachedEstimate()
+	})
+	t.Cleanup(stop)
+	if got := dashboardValidationBody(t, handler); got.Cache != "current" {
+		t.Fatalf("initial estimate = %+v", got)
+	}
+	rep := a.storedEstimate().Report
+	now = seconds(rep.Generated.Add(rep.Window[1].Sub(rep.Window[0])))
+	got := dashboardValidationBody(t, handler)
+	if got.Cache != "checking" || got.Report.System.N.Status != statusUnknown {
+		t.Fatalf("expired validation timeout retained trust: %+v", got)
+	}
+	close(release)
+	if got := dashboardValidationBody(t, handler); got.Cache != "stale" || got.Reason != "estimate generation falls outside the report window" {
+		t.Fatalf("completed expiry validation = %+v", got)
 	}
 }
 
@@ -139,7 +384,7 @@ func TestDashboardTranscriptMemoReadsOnlyChangedFilesAndReprices(t *testing.T) {
 	})
 	root := stepsRoot(t, []string{stepLine("main", "m", at, nil)}, []string{subagentLine("sub", "m", at), duplicate})
 	outside := filepath.Join(root, "p", "outside.jsonl")
-	contractFile(t, outside, stepLine("outside", "m", at.Add(time.Hour), nil) + "\n")
+	contractFile(t, outside, stepLine("outside", "m", at.Add(time.Hour), nil)+"\n")
 	opens := map[string]int{}
 	memo := dashboardTranscriptMemo{readFile: func(path string) transcriptFile {
 		opens[path]++
@@ -168,7 +413,7 @@ func TestDashboardTranscriptMemoReadsOnlyChangedFilesAndReprices(t *testing.T) {
 		t.Fatalf("memo retained old prices: %+v", repriced[0].cost)
 	}
 	changed := filepath.Join(root, "p", "s1.jsonl")
-	contractFile(t, changed, stepLine("main", "m", at, nil) + "\n"+stepLine("extra", "m", at, nil) + "\n")
+	contractFile(t, changed, stepLine("main", "m", at, nil)+"\n"+stepLine("extra", "m", at, nil)+"\n")
 	updated, _ := memo.readSteps(root, from, to, valueBook)
 	if len(updated) != 3 {
 		t.Fatalf("changed transcript not read: %d steps", len(updated))
@@ -190,17 +435,17 @@ func TestDashboardTranscriptMemoReadsOnlyChangedFilesAndReprices(t *testing.T) {
 
 func TestDashboardServesEstimateDuringOutsideWindowTranscriptAppends(t *testing.T) {
 	a, root := dashboardValidationFixture(t)
-	handler := a.dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 	if got := dashboardAwaitValidation(t, handler, "current"); got.Report.System.N.Status != statusTrusted {
 		t.Fatal("initial estimate is not trusted")
 	}
 	path := filepath.Join(root, "p", "s1.jsonl")
 	transcript := stepLine("main", "m", time.Unix(1_699_999_999, 0), nil) + "\n"
 	for i := range 5 {
-		transcript += stepLine(string(rune('a' + i)), "m", time.Unix(1_700_000_060, 0), nil) + "\n"
+		transcript += stepLine(string(rune('a'+i)), "m", time.Unix(1_700_000_060, 0), nil) + "\n"
 		contractFile(t, path, transcript)
-		if got := dashboardValidationBody(t, handler); got.Cache != "checking" || got.Report.System.N.Status != statusUnknown {
-			t.Fatalf("append did not trigger untrusted checking: %+v", got)
+		if got := dashboardValidationBody(t, handler); got.Cache != "current" || got.Report.System.N.Status != statusTrusted {
+			t.Fatalf("outside-window append did not retain current trust in the same response: %+v", got)
 		}
 	}
 	if got := dashboardAwaitValidation(t, handler, "current"); got.Report.System.N.Status != statusTrusted {

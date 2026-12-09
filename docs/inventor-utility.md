@@ -189,10 +189,12 @@ charts. Selections stay in the URL fragment. Project is the last component of th
 directory, or `unknown` when absent. Activity charts have table views with their exact values.
 
 The **Estimate** tab, shown first, reads `estimate.json` and shows its age. It validates the cached
-report against current inputs in the background. On first load or when source files change, it shows
-`checking` and removes trusted labels until validation finishes. Successful validation restores only
+report against current inputs in the background. Successful validation restores only
 the trust allowed by the report's checks. Changed report inputs or an expired report window leave the
 cache `stale` until it is refreshed; a missing cache is reported too. The dashboard never fits a model.
+
+A dashboard response carries the trust of a validation completed for the inputs signature it was served under. The request waits up to 2 s for that validation; past that it answers with the estimate marked checking and nothing trusted, and a later poll shows the result. Validating synchronously is not possible: on a real 14-day corpus one validation takes about a minute.
+
 It has a system card (N with its interval,
 status, what blocks it, holdout and non-holdout means, mean sub-mind spend and clusters by status),
 a rules table (G, C, U, learning cost and utility per wake with intervals, clusters per arm, status;
