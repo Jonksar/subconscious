@@ -137,6 +137,9 @@ with the gated build installed to `~/.local/bin` and a real Claude Code session.
 
 ### S1. Price all main-agent steps
 
+This slice describes the earlier `value` command. S9 replaced it; use
+[`subconscious estimate`](../inventor-utility.md#rule-value) for the current report.
+
 - `scanSession` also reads `<project>/<session>/subagents/agent-*.jsonl` and attributes those steps
   to the parent session. Each step keeps its own `cwd`, `gitBranch`, `agentId` and model.
 - Extract transcript reading from `value.go` into `transcript.go` as `readSteps(root, from, to)`,
@@ -341,8 +344,6 @@ estimate` prints the same payload. The dashboard shows:
 
 Cached-report validation and trust labels follow the [dashboard runbook](../inventor-utility.md#dashboard).
 
-A dashboard response carries the trust of a validation completed for the inputs signature it was served under. The request waits up to 2 s for that validation; past that it answers with the estimate marked checking and nothing trusted, and a later poll shows the result. Validating synchronously is not possible: on a real 14-day corpus one validation takes about a minute.
-
 Timing evidence (2026-12-09): a copy-only run used 13,885 JSONL files and a 14-day report
 window (2026-11-25 to 2026-12-09). A real CLI refresh built the report in 68.591 s. The first
 cold dashboard response completed in 2.603 s with the cache marked checking; validation reached
@@ -511,11 +512,8 @@ Each has the answer this plan proceeds on.
    before rule eligibility still counts as accepted at the rule window's end, in both arms. Cost
    after eligibility remains part of the rule outcome even when the triggering task was accepted
    earlier.
-9. **Utility per wake.** Divide the target-period utility by each rule's observed wakes per
-   eligible cluster in its latest assignment period with complete settled rule-cost windows.
-   Use only those complete windows for both counts, exclude failed launches, and report the
-   wake-rate period. Censored or missing windows do not supply a wake rate. With no complete
-   period, utility per wake stays unknown. Displayed cluster counts cover all periods.
+9. **Utility per wake.** The denominator and reported wake-rate period follow the
+   [rule-value runbook](../inventor-utility.md#rule-value).
 
 ## Later stages
 

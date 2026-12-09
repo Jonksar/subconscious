@@ -393,8 +393,8 @@ func reportWakeRates(rows []settleRow, x *settleIndex) map[string]reportWakeRate
 	return rates
 }
 
-// reportRulesOf lists every rule with a settled outcome or an eligibility. G,
-// C and the learning cost carry the rule's guards (G/<rule>); U and utility
+// reportRulesOf lists every rule with a settled outcome or an eligibility. G
+// and the learning cost carry the rule's guards (G/<rule>); C, U and utility
 // per wake carry the keep checks too (U/<rule>).
 func reportRulesOf(outcomes []clusterOutcome, rows []settleRow, x *settleIndex, fit *modelFit, checks []checkResult, fitErr string, seed uint64) []reportRule {
 	type ruleRows struct {

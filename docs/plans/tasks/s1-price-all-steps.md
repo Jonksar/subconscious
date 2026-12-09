@@ -1,6 +1,7 @@
 # S1. Price all main-agent steps
 
-Branch `feat/price-all-steps`. Plan section "S1".
+Original worker brief for `feat/price-all-steps`, plan section "S1". The `value` command below
+was removed in S9; the current report is [`subconscious estimate`](../../inventor-utility.md#rule-value).
 
 ## Why
 

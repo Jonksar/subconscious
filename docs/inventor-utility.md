@@ -165,6 +165,12 @@ the system saving N. A number is trusted only when every check of
 is reported unknown with the blocking check. Any unknown cost makes the quantity built on it unknown,
 never zero.
 
+C carries U's checks, including spend support; learning cost carries G's checks. Utility per wake
+divides U by the rule's observed wakes per eligible cluster in its latest assignment period with
+complete settled rule-cost windows. Both counts use only those windows and exclude failed launches.
+The report names that wake-rate period. Without complete windows or any wakes, utility per wake stays
+unknown; displayed cluster counts still cover all periods.
+
 `subconscious estimate --refresh` writes the result to `estimate.json` in the state directory; the
 detached settle run does the same after it writes an outcome. `subconscious estimate --json` prints
 the payload without writing it, and `--checks` prints the checks alone.
@@ -193,7 +199,10 @@ report against current inputs in the background. Successful validation restores 
 the trust allowed by the report's checks. Changed report inputs or an expired report window leave the
 cache `stale` until it is refreshed; a missing cache is reported too. The dashboard never fits a model.
 
-A dashboard response carries the trust of a validation completed for the inputs signature it was served under. The request waits up to 2 s for that validation; past that it answers with the estimate marked checking and nothing trusted, and a later poll shows the result. Validating synchronously is not possible: on a real 14-day corpus one validation takes about a minute.
+A data request waits up to two seconds for validation, with one shared wait budget per request.
+If validation is still running or its input signature has changed, the response marks the estimate
+`checking` with nothing trusted; a later poll shows the result. Trust is served only for a validation
+completed for the current input signature.
 
 It has a system card (N with its interval,
 status, what blocks it, holdout and non-holdout means, mean sub-mind spend and clusters by status),
