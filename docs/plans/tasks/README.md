@@ -7,7 +7,8 @@ One file per slice of [the delivery plan](../goal-delivery.md). Rules for every 
   those names and fields exactly.
 - All code is in the Go package `internal/subconscious`. Follow the style of the files there:
   small functions, no new dependencies beyond `gonum`, tests beside the code using the existing
-  helpers (`valueBook`, `transcript`, `transcriptValue` in `value_test.go`; `t.Setenv` for
+  helpers (`valueBook` and `transcript` in `cost_test.go`, `stepLine` and `stepsRoot` in
+  `transcript_test.go`; `t.Setenv` for
   `SUBCONSCIOUS_STATE`, `SUBCONSCIOUS_TRANSCRIPTS`, `SUBCONSCIOUS_PRICE_CARD`).
 - Hard rules from the design: an unknown cost stays unknown and is never zero (use `apiCost`);
   code on the hook path never reads `ledger.jsonl`, never calls a model, never waits for a

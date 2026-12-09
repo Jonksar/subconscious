@@ -15,6 +15,13 @@ import (
 	"time"
 )
 
+func dashboardTestHandler(t *testing.T, a app, host, port string) http.Handler {
+	t.Helper()
+	handler, stop := a.dashboardHandler(host, port)
+	t.Cleanup(stop)
+	return handler
+}
+
 func dashboardImmediateHTTPRequest(handler http.Handler, method, target, host, etag string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, target, nil)
 	request.Host = host
@@ -41,7 +48,7 @@ func dashboardHTTPRequest(handler http.Handler, method, target, host, etag strin
 
 func TestDashboardRejectsUnboundHostsAndWrites(t *testing.T) {
 	a := app{state: t.TempDir()}
-	handler := a.dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 	for _, host := range []string{"evil.example:7843", "127.0.0.1", "127.0.0.1:7844", "localhost:7844", "127.0.0.2:7843", "127.0.0.1.evil.example:7843", "[::1]:7843", "user@127.0.0.1:7843"} {
 		t.Run(host, func(t *testing.T) {
 			response := dashboardHTTPRequest(handler, "GET", "/", host, "")
@@ -68,7 +75,7 @@ func TestDashboardRejectsUnboundHostsAndWrites(t *testing.T) {
 }
 
 func TestDashboardServesAssetsWithSecurityHeaders(t *testing.T) {
-	handler := (app{state: t.TempDir()}).dashboardHandler("::1", "49152")
+	handler := dashboardTestHandler(t, (app{state: t.TempDir()}), "::1", "49152")
 	for _, tc := range []struct {
 		path, contentType string
 		status            int
@@ -94,7 +101,7 @@ func TestDashboardServesAssetsWithSecurityHeaders(t *testing.T) {
 }
 
 func TestDashboardValidatesQueryParameters(t *testing.T) {
-	handler := (app{state: t.TempDir()}).dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, (app{state: t.TempDir()}), "127.0.0.1", "7843")
 	for _, query := range []string{"basis=", "basis=nope", "basis=api&basis=api", "days=", "days=0", "days=91", "days=-1", "days=1.5", "days=%2B1", "days=1&days=2", "days=%zz", "days=1;basis=api", "unknown=1", "days=3", "mind=a&mind=b", "mind=%FF", "project=a%2Fb", "project=..", "project=%00", "mind=" + strings.Repeat("x", 256)} {
 		t.Run(query, func(t *testing.T) {
 			response := dashboardHTTPRequest(handler, "GET", "/data.json?"+query, "localhost:7843", "")
@@ -125,7 +132,7 @@ func TestDashboardCachesReadOnlyAndInvalidatesMalformedAppend(t *testing.T) {
 	if err := os.WriteFile(ledger, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	handler := a.dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 	first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
 	etag := first.Header().Get("ETag")
 	if first.Code != http.StatusOK || etag == "" {
@@ -232,7 +239,7 @@ func TestDashboardCacheTracksDefaultPriceCard(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(card), 0700); err != nil {
 		t.Fatal(err)
 	}
-	handler := (app{state: t.TempDir()}).dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, (app{state: t.TempDir()}), "127.0.0.1", "7843")
 	etag := ""
 	check := func(path string, invalid bool) {
 		t.Helper()
@@ -285,7 +292,7 @@ func TestDashboardCacheTracksAgentFilesAndAdmissions(t *testing.T) {
 		map[string]any{"at": now, "event": "started", "job": "alpha-job", "agent": "alpha"},
 		map[string]any{"at": now, "event": "started", "job": "child-job", "agent": child.Lineage.Agent},
 	)
-	handler := a.dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 	etag := ""
 	check := func(alpha, invented int) {
 		t.Helper()
@@ -352,7 +359,7 @@ func TestDashboardCachesUnavailableMindSources(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	handler := a.dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 	response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
 	var data dashboardPayload
 	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &data) != nil {
@@ -382,7 +389,7 @@ func TestDashboardRendersEmptyStateAndInvalidPricingReadOnly(t *testing.T) {
 			if missing {
 				state = filepath.Join(state, "absent")
 			}
-			handler := (app{state: state}).dashboardHandler("127.0.0.1", "7843")
+			handler := dashboardTestHandler(t, (app{state: state}), "127.0.0.1", "7843")
 			response := dashboardHTTPRequest(handler, "GET", "/data.json?basis=quota_estimate&days=1", "localhost:7843", "")
 			var data dashboardPayload
 			if err := json.Unmarshal(response.Body.Bytes(), &data); err != nil {
@@ -443,7 +450,7 @@ func TestDashboardCachesEachFilteredSelection(t *testing.T) {
 		map[string]any{"at": now, "event": "started", "job": "one", "agent": "alpha", "cwd": "/src/project one"},
 		map[string]any{"at": now, "event": "started", "job": "two", "agent": "beta"},
 	)
-	handler := a.dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 	get := func(query, etag string) *httptest.ResponseRecorder {
 		return dashboardHTTPRequest(handler, "GET", "/data.json?"+query, "localhost:7843", etag)
 	}
@@ -471,7 +478,7 @@ func TestDashboardServesTheEstimateFromItsCache(t *testing.T) {
 	if err := os.WriteFile(ledger, []byte("{\"event\":\"started\",\"job\":\"j\",\"agent\":\"alpha\",\"at\":1}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	handler := a.dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 	estimate := func() cachedEstimate {
 		t.Helper()
 		response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
@@ -527,7 +534,7 @@ func TestDashboardInvalidatesEstimateBodyForExternalInputsAndExpiry(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			handler := a.dashboardHandler("127.0.0.1", "7843")
+			handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 			first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
 			var body dashboardPayload
 			if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
@@ -601,7 +608,7 @@ func TestDashboardInvalidatesEstimateBodyForPersistedWakeCount(t *testing.T) {
 	if err := writeJSON(f.a.estimatePath(), rep); err != nil {
 		t.Fatal(err)
 	}
-	handler := f.a.dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, f.a, "127.0.0.1", "7843")
 	first := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
 	var body dashboardPayload
 	if first.Code != http.StatusOK || json.Unmarshal(first.Body.Bytes(), &body) != nil || body.Estimate.Cache != "current" {
@@ -640,7 +647,7 @@ func TestDashboardPreservesStaleEstimateReasonAfterValidation(t *testing.T) {
 	if err := writeJSON(a.estimatePath(), rep); err != nil {
 		t.Fatal(err)
 	}
-	handler := a.dashboardHandler("127.0.0.1", "7843")
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 	got := dashboardAwaitValidation(t, handler, "stale")
 	if got.Reason != "estimate generation falls outside the report window" || got.Report.System.N.Status != statusUnknown {
 		t.Fatalf("validation replaced specific stale reason: %+v", got)
@@ -667,7 +674,7 @@ func TestDashboardRuleWakesUsePersistedCostWindow(t *testing.T) {
 			if _, err := f.a.refreshEstimate(quickReportOptions()); err != nil {
 				t.Fatal(err)
 			}
-			handler := f.a.dashboardHandler("127.0.0.1", "7843")
+			handler := dashboardTestHandler(t, f.a, "127.0.0.1", "7843")
 			response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
 			var body dashboardPayload
 			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Estimate.Report == nil {
@@ -735,7 +742,7 @@ func TestDashboardEstimateTracksResearchAndBindingPriceEvidence(t *testing.T) {
 			if _, err := a.refreshEstimate(quickReportOptions()); err != nil {
 				t.Fatal(err)
 			}
-			handler := a.dashboardHandler("127.0.0.1", "7843")
+			handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
 			read := func(want string) {
 				t.Helper()
 				response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")

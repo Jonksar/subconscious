@@ -91,7 +91,7 @@ that "reads better" without these numbers is not accepted.
 ## Development
 
 ```bash
-make test        # go vet and go test
+make test        # statistical-domain lint, go vet and go test
 make install     # build into ~/.local/bin
 subconscious research "a prompt to try"    # run the researcher in the foreground
 subconscious log                           # what it did and why

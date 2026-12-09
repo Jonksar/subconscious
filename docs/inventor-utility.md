@@ -165,6 +165,12 @@ the system saving N. A number is trusted only when every check of
 is reported unknown with the blocking check. Any unknown cost makes the quantity built on it unknown,
 never zero.
 
+C carries U's checks, including spend support; learning cost carries G's checks. Utility per wake
+divides U by the rule's observed wakes per eligible cluster in its latest assignment period with
+complete settled rule-cost windows. Both counts use only those windows and exclude failed launches.
+The report names that wake-rate period. Without complete windows or any wakes, utility per wake stays
+unknown; displayed cluster counts still cover all periods.
+
 `subconscious estimate --refresh` writes the result to `estimate.json` in the state directory; the
 detached settle run does the same after it writes an outcome. `subconscious estimate --json` prints
 the payload without writing it, and `--checks` prints the checks alone.
@@ -189,10 +195,15 @@ charts. Selections stay in the URL fragment. Project is the last component of th
 directory, or `unknown` when absent. Activity charts have table views with their exact values.
 
 The **Estimate** tab, shown first, reads `estimate.json` and shows its age. It validates the cached
-report against current inputs in the background. On first load or when source files change, it shows
-`checking` and removes trusted labels until validation finishes. Successful validation restores only
+report against current inputs in the background. Successful validation restores only
 the trust allowed by the report's checks. Changed report inputs or an expired report window leave the
 cache `stale` until it is refreshed; a missing cache is reported too. The dashboard never fits a model.
+
+A data request waits up to two seconds for validation, with one shared wait budget per request.
+If validation is still running or its input signature has changed, the response marks the estimate
+`checking` with nothing trusted; a later poll shows the result. Trust is served only for a validation
+completed for the current input signature.
+
 It has a system card (N with its interval,
 status, what blocks it, holdout and non-holdout means, mean sub-mind spend and clusters by status),
 a rules table (G, C, U, learning cost and utility per wake with intervals, clusters per arm, status;

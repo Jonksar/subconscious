@@ -28,13 +28,11 @@ change. The [delivery plan](../plans/goal-delivery.md) owns implementation work 
   and its age and never fits a model in a request.
 - The report's holdout and non-holdout means are observed means of complete system outcomes, beside
   the model's N; the model's posterior arm means are not reported separately.
-- A rule's operating cost C and its learning cost carry the same checks as its G; utility per wake
-  divides U by the rule's research jobs per settled cluster.
+- Rule costs, their checks and utility per wake follow the [rule-value runbook](../inventor-utility.md#rule-value).
 - The workspace dependence check reads its residual correlation from the fitted cost model's cell
   terms, so it is not shown until the model has been fitted.
-- The old discard-window estimator (`subconscious value`, `value.json`, `value-history.jsonl`) is
-  removed. Sub-mind statuses, retirement and `vary` still read per-rule calls from `value.json`, which
-  nothing writes until the stage-2 learning policy does.
+- The old discard-window estimator is removed. Retained status displays, ledger retirements and
+  manual commands follow [Persistence](../how-it-works.md#persistence).
 - The follow-up judge runs after about 10 main-agent tool calls; quiet sessions have no timeout.
 - Notes carry claim (≤600 characters), an `action` field ("the main agent should …") and sources.
 - Built-in sub-minds: existing-work, premise, known-failure, external-fact. Trigger words are

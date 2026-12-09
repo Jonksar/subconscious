@@ -823,7 +823,7 @@ func TestDashboardStaleEstimateKeepsNumbersWithoutCurrentTrust(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			response := dashboardHTTPRequest(a.dashboardHandler("127.0.0.1", "7843"), "GET", "/data.json", "localhost:7843", "")
+			response := dashboardHTTPRequest(dashboardTestHandler(t, a, "127.0.0.1", "7843"), "GET", "/data.json", "localhost:7843", "")
 			var body struct {
 				Estimate cachedEstimate `json:"estimate"`
 			}
@@ -884,7 +884,7 @@ func TestDashboardCachedThinSpendHidesHistoricalNumbersWithoutWriting(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			response := dashboardHTTPRequest(a.dashboardHandler("127.0.0.1", "7843"), "GET", "/data.json", "localhost:7843", "")
+			response := dashboardHTTPRequest(dashboardTestHandler(t, a, "127.0.0.1", "7843"), "GET", "/data.json", "localhost:7843", "")
 			var body struct {
 				Estimate cachedEstimate `json:"estimate"`
 			}
