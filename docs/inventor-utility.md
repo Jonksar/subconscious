@@ -177,6 +177,11 @@ break-even       = (research / P(note) + attention + judging) / P(used | note)
 | attention | The note's tokens at the next main-agent step's observed cache-write duration, or its uncached input rate when creation is explicitly zero. Absent or ambiguous creation usage leaves initial attention unknown. Every later step uses its model's cache-read rate |
 | `G`, the worth of a used note | One population-wide number: dollars of discarded work in the 30 minutes after a *missed* note (expired, late or unseen) minus the same after a *used* note |
 
+`G` needs at least two priced notes in each arm of the selected contrast. With enough notes but
+no discarded work in any note's 30-minute window in either arm, its `mean`, `lo` and `hi` stay JSON
+null, and the report's `unknown` list explains the absent outcome. Rule utility stays unknown and
+rules remain `explore`. This applies to both missed-versus-used and withheld-versus-delivered notes.
+
 Discarded work is main-agent spend whose result was thrown away. Two markers are counted, both
 independent of what the task is: the next human message rejects the turn (`corrected`), or a later
 write exactly reverses an earlier write to the same target (`undone`). Claude Code's host-written

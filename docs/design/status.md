@@ -6,8 +6,8 @@ change. The [delivery plan](../plans/goal-delivery.md) owns implementation work 
 
 ## Measured state (7 December 2026)
 
-- One rule of 38 valued; utility of valued rules −$0.0055 per wake.
-- G reads $0 [$0, $0]: only 8 discard events in 7 days across 840 priced sessions (7 corrected
+- The report then valued one rule of 38; utility of valued rules −$0.0055 per wake.
+- G then read $0 [$0, $0]: only 8 discard events in 7 days across 840 priced sessions (7 corrected
   turns, 1 reversed edit, 0.27% of spend), none inside a note's 30-minute window, so all 69
   withheld and 79 delivered notes scored $0. About 45% of 440 settled verdicts are "used".
 - Of 75 sessions that received notes, the main agent's model was claude-opus-5-5 in 31,
@@ -30,7 +30,7 @@ change. The [delivery plan](../plans/goal-delivery.md) owns implementation work 
   note (corrected turns matched by an English phrase list, exactly reversed edits). It switches
   from the missed-minus-used contrast at 20 withheld and 20 delivered notes. Each arm is
   bootstrapped separately (2,000 samples, seed 1); G's interval is low minus high, about 1.4× too
-  wide. A G from zero events in both arms is reported as $0, not unknown.
+  wide.
 - G is one population number applied to every rule; there is no per-rule G.
 - Utility multiplies P(note) by (G − attention − judging) and subtracts research; attention is
   note characters ÷ 4 at the next step's cache-write rate plus cache reads on every later step.
