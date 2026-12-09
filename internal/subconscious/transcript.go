@@ -375,6 +375,13 @@ func readTranscriptFileContext(ctx context.Context, path string) transcriptFile 
 	if err := ctx.Err(); err != nil {
 		return transcriptFile{err: err}
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return transcriptFile{err: err}
+	}
+	if !info.Mode().IsRegular() {
+		return transcriptFile{err: errors.New("transcript is not a regular file")}
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return transcriptFile{err: err}
