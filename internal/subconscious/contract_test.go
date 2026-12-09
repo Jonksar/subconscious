@@ -28,6 +28,60 @@ func contractFile(t *testing.T, path, text string) {
 	}
 }
 
+func TestContractPublicationPreservesPendingState(t *testing.T) {
+	for _, phase := range []string{"task", "state", "context"} {
+		t.Run(phase, func(t *testing.T) {
+			h := newHookHarness(t)
+			first := contractPublication{Rows: []map[string]any{{"event": "first"}}, Session: "first",
+				Context: contextState{Segment: 1, Tasks: []string{"task"}}, TaskID: "task", Task: &taskState{Key: "original"},
+				States: []stateWrite{{Path: "clusters/original.json", Value: json.RawMessage(`{"id":"original"}`)}}}
+			blocked := map[string]string{"task": h.a.taskPath("task"), "state": h.a.clusterPath("original"), "context": h.a.contextPath("first")}[phase]
+			if err := os.MkdirAll(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.a.publishContract(first); err == nil {
+				t.Fatal("publication succeeded with blocked state")
+			}
+			pendingPath := filepath.Join(h.a.state, "contract-pending.json")
+			pending, err := os.ReadFile(pendingPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := contractPublication{Rows: []map[string]any{{"event": "second"}}, Session: "second", Context: contextState{Segment: 2}}
+			if err := h.a.publishContract(next); err == nil {
+				t.Fatal("new publication replaced blocked pending state")
+			}
+			if got, err := os.ReadFile(pendingPath); err != nil || !bytes.Equal(got, pending) {
+				t.Fatalf("pending publication changed: %s, %v", got, err)
+			}
+			if err := os.Remove(blocked); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.a.publishContract(next); err != nil {
+				t.Fatal(err)
+			}
+			var task taskState
+			var context contextState
+			var c cluster
+			if err := readJSON(h.a.taskPath("task"), &task); err != nil || task.Key != "original" {
+				t.Fatalf("original task lost: %+v, %v", task, err)
+			}
+			if err := readJSON(h.a.contextPath("first"), &context); err != nil || context.Segment != 1 || len(context.Tasks) != 1 || context.Tasks[0] != "task" {
+				t.Fatalf("original context lost: %+v, %v", context, err)
+			}
+			if err := readJSON(h.a.clusterPath("original"), &c); err != nil || c.ID != "original" {
+				t.Fatalf("original state lost: %+v, %v", c, err)
+			}
+			if len(hookEvents(t, h.a.state, "first")) != 1 || len(hookEvents(t, h.a.state, "second")) != 1 {
+				t.Fatal("publications lost or duplicated ledger rows")
+			}
+			if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
+				t.Fatalf("pending publication remains: %v", err)
+			}
+		})
+	}
+}
+
 // contractRepo builds a repository's .git directory by hand: HEAD on branch,
 // a loose main branch, a packed feature branch and origin/HEAD pointing at main.
 func contractRepo(t *testing.T, branch string) string {
@@ -343,7 +397,7 @@ func TestHookContractRecoversInterruptedPublication(t *testing.T) {
 	}
 }
 
-func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
+func TestHookObservationStateFailureDefersWorkUntilRecovery(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs directory write permissions")
 	}
@@ -357,10 +411,10 @@ func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
 				t.Run(directory+"/"+outcome+"/"+scope, func(t *testing.T) {
 					h := newHookHarness(t)
 					t.Setenv("SUBCONSCIOUS_WITHHOLD", "1")
-					writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
-					if outcome == "withheld" {
-						contractFile(t, filepath.Join(h.a.state, "rules.json"), `{"research/":{"need_for_learning":1,"wake_share":1}}`)
+					if err := writeJSON(filepath.Join(h.a.state, experimentOverride), map[string]any{"settings": map[string]float64{"holdout_p": 0}}); err != nil {
+						t.Fatal(err)
 					}
+					writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 					cwd := contractWorktree(t, contractRepo(t, "main"), "feat/x")
 					blocked := filepath.Join(h.a.state, directory)
 					if err := os.MkdirAll(blocked, 0o700); err != nil {
@@ -386,19 +440,26 @@ func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
 					if scope == "off" {
 						hookRun(t, h.a, []string{"off"}, nil)
 					}
-					hookPlant(t, h.a.state, session, "hello", 0)
-					output := hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent(session, cwd))
-					if strings.Contains(output, hookNote) != (outcome == "delivered") {
-						t.Fatalf("%s output = %q", outcome, output)
+					planted := hookPlant(t, h.a.state, session, "hello", 0)
+					if outcome == "withheld" { // the note's rule drew the withheld arm of its cluster
+						var note noteRecord
+						withheld := true
+						if err := readJSON(planted, &note); err != nil {
+							t.Fatal(err)
+						}
+						note.Cluster, note.Arm = "c1", &withheld
+						if err := writeJSON(planted, note); err != nil {
+							t.Fatal(err)
+						}
 					}
-					if rows := hookEvents(t, h.a.state, outcome); len(rows) != 1 {
+					output := hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent(session, cwd))
+					if output != "" {
+						t.Fatalf("note delivered before assignment recovery: %q", output)
+					}
+					if rows := hookEvents(t, h.a.state, outcome); len(rows) != 0 {
 						t.Fatalf("%s rows = %v", outcome, rows)
 					}
-					wantStarted := 1
-					if scope == "off" {
-						wantStarted = 0
-					}
-					if rows := hookEvents(t, h.a.state, "started"); len(rows) != wantStarted {
+					if rows := hookEvents(t, h.a.state, "started"); len(rows) != 0 {
 						t.Fatalf("research started rows = %v", rows)
 					}
 					if output := hookRun(t, h.a, []string{"hook", "tool"}, contractEvent(session, cwd)); output != "" {
@@ -416,7 +477,10 @@ func TestHookObservationStateFailurePreservesNormalWork(t *testing.T) {
 						t.Fatal(err)
 					}
 					hookRun(t, h.a, []string{"on"}, nil)
-					hookRun(t, h.a, []string{"hook", "tool"}, contractEvent(session, cwd))
+					output = hookRun(t, h.a, []string{"hook", "tool"}, contractEvent(session, cwd))
+					if strings.Contains(output, hookNote) != (outcome == "delivered") {
+						t.Fatalf("%s after recovery = %q", outcome, output)
+					}
 					got, err := os.ReadFile(ledger)
 					if err != nil || !bytes.HasPrefix(got, beforeRecovery) {
 						t.Fatalf("metadata recovery changed ordinary rows: %q, %v", got, err)

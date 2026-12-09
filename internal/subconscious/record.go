@@ -101,6 +101,9 @@ type recordCounts struct {
 func countRecord(jobs []recordJob) recordCounts {
 	counts := recordCounts{causes: map[string]int{}}
 	for _, j := range jobs {
+		if j.Finished != nil && j.Finished.launchFailed() {
+			continue
+		}
 		if j.Start != nil {
 			counts.wakes++
 		}

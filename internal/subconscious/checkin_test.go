@@ -221,6 +221,8 @@ func checkinDelivered(t *testing.T, a app, name string, at time.Time, transcript
 
 func checkinJudge(t *testing.T, answer string) string {
 	t.Helper()
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	workerEnv(t)
 	dir := t.TempDir()
 	t.Setenv("FAKE_RUN_DIR", dir)
@@ -254,7 +256,9 @@ printf '%s' "$FAKE_ANSWER" > "$output"`))
 	return dir
 }
 
-func TestWithheldVerdictLeavesHookResearchAvailable(t *testing.T) {
+// A withheld note is never judged, by review or by a follow-up queued before
+// S4, and hook research stays available afterwards.
+func TestWithheldNoteIsNotJudgedAndLeavesHookResearchAvailable(t *testing.T) {
 	for _, by := range []string{"review", "followup"} {
 		for _, cached := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/cached=%t", by, cached), func(t *testing.T) {
@@ -292,16 +296,12 @@ func TestWithheldVerdictLeavesHookResearchAvailable(t *testing.T) {
 					}
 					hookRun(t, h.a, []string{"followup", dir}, nil)
 				}
-				checked := hookEvents(t, h.a.state, "checked")
-				if len(checked) != 1 || checked[0]["by"] != by || len(hookEvents(t, h.a.state, "reviewed")) != 0 {
-					t.Fatalf("comparison verdicts = %v", checked)
-				}
-				if _, present := checked[0]["retirement_check"]; present {
-					t.Fatalf("comparison affects retirement: %v", checked)
+				if checked, reviewed := hookEvents(t, h.a.state, "checked"), hookEvents(t, h.a.state, "reviewed"); len(checked) != 0 || len(reviewed) != 0 {
+					t.Fatalf("a withheld note was judged: %v %v", checked, reviewed)
 				}
 				hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s"))
 				if started := hookEvents(t, h.a.state, "started"); len(started) != 2 || started[1]["stimulus"] != "prompt" {
-					t.Fatalf("hook research unavailable after comparison verdict: %v", started)
+					t.Fatalf("hook research unavailable after a withheld note: %v", started)
 				}
 			})
 		}
@@ -441,6 +441,8 @@ func TestReviewRejectsInvalidJudgeAnswersAndCanRetry(t *testing.T) {
 }
 
 func TestReviewBatchCountsFailedJudges(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "exit 9"))
 	a := app{state: t.TempDir()}
@@ -457,6 +459,8 @@ func TestReviewBatchCountsFailedJudges(t *testing.T) {
 }
 
 func TestConcurrentReviewsJudgeEachNoteOnce(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	workerEnv(t)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `while [ "$1" != "-o" ]; do shift; done
 sleep 0.05

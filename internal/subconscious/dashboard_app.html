@@ -14,6 +14,162 @@
         <h1>Subconscious analytics</h1>
         <p id="connection" role="status" aria-live="polite">Connecting</p>
       </header>
+      <div class="tabs" role="tablist" aria-label="Views">
+        <button type="button" role="tab" id="tab-estimate" aria-selected="true" aria-controls="panel-estimate">Estimate</button>
+        <button type="button" role="tab" id="tab-activity" aria-selected="false" aria-controls="panel-activity" tabindex="-1">Activity</button>
+      </div>
+      <div id="panel-estimate" role="tabpanel" aria-labelledby="tab-estimate">
+        <div id="estimate-cache" class="notice" role="status" hidden></div>
+        <div class="tiles" aria-label="System">
+          <section class="tile tile-lead" aria-labelledby="system-heading">
+            <h2 id="system-heading">System saving N per cluster</h2>
+            <p class="verdict"><span id="system-status" class="chip">unknown</span></p>
+            <p class="figure words" id="system-n">Unknown</p>
+            <p class="detail" id="system-detail">Waiting for the first estimate</p>
+          </section>
+          <section class="tile">
+            <h2>System gross saving per cluster</h2>
+            <p class="figure words" id="system-gross">Unknown</p>
+            <p class="detail">Per cluster, 90% interval</p>
+          </section>
+          <section class="tile">
+            <h2>Holdout and non-holdout mean cost</h2>
+            <div id="system-arms">
+              <p class="detail">Holdout</p>
+              <p class="figure words" id="system-holdout">Unknown</p>
+              <p class="detail">Non-holdout</p>
+              <p class="figure words" id="system-non-holdout">Unknown</p>
+            </div>
+            <p class="detail" id="system-arms-detail">Observed, complete outcomes</p>
+          </section>
+          <section class="tile">
+            <h2>Mean sub-mind spend</h2>
+            <p class="figure words" id="system-spend">Unknown</p>
+            <p class="detail" id="system-spend-detail">Per cluster, holdouts at zero</p>
+          </section>
+          <section class="tile">
+            <h2>Clusters settled</h2>
+            <p class="figure words" id="system-clusters">None</p>
+            <p class="detail" id="system-clusters-detail">Complete, censored, missing</p>
+          </section>
+        </div>
+        <p id="system-blocked" class="detail blocked"></p>
+        <div id="estimate-empty" class="notice" role="status" hidden></div>
+        <section class="section" aria-labelledby="rules-heading">
+          <div class="section-heading">
+            <h2 id="rules-heading">Rules</h2>
+            <span class="scope">USD per eligible cluster, 90% intervals</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Rule</th>
+                  <th>Saving G</th>
+                  <th>Operating cost C</th>
+                  <th>Utility U</th>
+                  <th>Learning cost</th>
+                  <th>Utility per wake</th>
+                  <th>Clusters delivered / withheld</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="rule-rows"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="section" aria-labelledby="checks-heading">
+          <div class="section-heading">
+            <h2 id="checks-heading">Checks</h2>
+            <span class="scope">Trusting the estimate</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Check</th>
+                  <th>Scope</th>
+                  <th>Status</th>
+                  <th>Evidence</th>
+                  <th>Blocks</th>
+                </tr>
+              </thead>
+              <tbody id="check-rows"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="section" aria-labelledby="acceptance-heading">
+          <div class="section-heading">
+            <h2 id="acceptance-heading">Acceptance</h2>
+            <span class="scope" id="acceptance-window">Coverage and accuracy</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Criterion</th>
+                  <th>Status</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody id="acceptance-rows"></tbody>
+            </table>
+          </div>
+          <div class="estimate-grid">
+            <div>
+              <h3>Main-agent steps by bucket</h3>
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Bucket</th>
+                      <th>Steps</th>
+                      <th>Unknown cost</th>
+                      <th>Priced USD</th>
+                    </tr>
+                  </thead>
+                  <tbody id="step-buckets"></tbody>
+                </table>
+              </div>
+              <h3>Sub-mind spend by bucket</h3>
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Bucket</th>
+                      <th>Rows</th>
+                      <th>Unknown cost</th>
+                      <th>Priced USD</th>
+                    </tr>
+                  </thead>
+                  <tbody id="spend-buckets"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <h3>Pricing by model</h3>
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Model</th>
+                      <th>Steps</th>
+                      <th>Priced</th>
+                      <th>Unknown share</th>
+                      <th>Priced USD</th>
+                    </tr>
+                  </thead>
+                  <tbody id="model-rows"></tbody>
+                </table>
+              </div>
+              <p id="price-rows" class="detail estimate-note"></p>
+              <p id="transcript-coverage" class="detail estimate-note"></p>
+            </div>
+          </div>
+        </section>
+        <p id="estimate-meta" class="detail estimate-note"></p>
+      </div>
+      <div id="panel-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>
       <div class="filters">
         <label
           >Date range<select id="days">
@@ -45,10 +201,10 @@
       <div id="price-warning" class="notice" role="status" hidden></div>
       <div class="tiles" aria-label="Summary">
         <section class="tile tile-lead" aria-labelledby="net-heading">
-          <h2 id="net-heading">Utility per 1,000 wakes</h2>
+          <h2 id="net-heading">System saving per cluster</h2>
           <p class="verdict" id="net-verdict">Not measured yet</p>
           <p class="figure" id="net">—</p>
-          <p class="detail" id="net-detail">Waiting for the first value report</p>
+          <p class="detail" id="net-detail">Waiting for the first estimate</p>
         </section>
         <section class="tile">
           <h2 id="total-spend-label">Priced background spend</h2>
@@ -69,32 +225,7 @@
           <p class="detail" id="per-used-detail">In the activity range</p>
         </section>
       </div>
-      <section class="section" aria-labelledby="value-heading">
-        <div class="section-heading">
-          <h2 id="value-heading">Rule utility over time</h2>
-          <span class="scope">Learned from logs, last 7 days per report</span>
-        </div>
-        <p id="value-summary" class="detail">No value report yet</p>
-        <svg id="value-trend" viewBox="0 0 720 130" role="img" aria-label="Utility per wake among valued rules across reports"></svg>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Rule</th>
-                <th>Wakes</th>
-                <th>Notes</th>
-                <th>Break-even per used note</th>
-                <th>Utility per 1,000 wakes</th>
-                <th>Call</th>
-                <th>Wake share</th>
-                <th>Learning need</th>
-                <th>Blocked by</th>
-              </tr>
-            </thead>
-            <tbody id="value-rows"></tbody>
-          </table>
-        </div>
-      </section>
+
       <div id="analytics" class="chart-grid"></div>
 
       <section class="section" aria-labelledby="minds-heading">
@@ -111,6 +242,7 @@
           </table>
         </div>
       </section>
+      </div>
       <footer>
         <p id="records">Waiting for ledger records</p>
         <p id="latest">Latest event —</p>

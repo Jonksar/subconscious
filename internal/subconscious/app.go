@@ -18,11 +18,20 @@ type app struct {
 	spawn           func(string) (int, error)
 	spawnFollowup   func(string) (int, error)
 	spawnInventor   func(string) (int, error)
+	spawnPeriod     func(string) (int, error) // the detached period command; nil runs subconscious period
 	inventorCommand func(model, prompt string, cap float64) (authorResult, error)
 	tuneCommand     func(model, prompt string) ([]byte, error)
+	now             func() float64 // the contract and cluster clock; nil is the wall clock
 }
 
-const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,value,experiment,inventor,dashboard,off,on,update,version} ..."
+func (a app) clock() float64 {
+	if a.now != nil {
+		return a.now()
+	}
+	return nowSeconds()
+}
+
+const usage = "usage: subconscious {hook,agents,research,eval,log,stats,review,record,tune,revive,utility,experiment,settle,estimate,inventor,dashboard,off,on,update,version} ..."
 
 // Main runs the command line and exits with its status.
 func Main() {
@@ -74,6 +83,10 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			if len(args) == 2 {
 				return reportError(stderr, a.runWorker(args[1]))
 			}
+		case "period":
+			if len(args) <= 2 {
+				return reportError(stderr, a.runPeriod())
+			}
 		case "recover-notes":
 			if len(args) == 2 {
 				return reportError(stderr, a.recoverNotes())
@@ -123,10 +136,12 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			}
 		case "utility":
 			return reportError(stderr, a.utilityCLI(args[1:], out))
-		case "value":
-			return reportError(stderr, a.valueCLI(args[1:], out))
 		case "experiment":
 			return reportError(stderr, a.experimentCLI(args[1:], out))
+		case "settle":
+			return reportError(stderr, a.settleCLI(args[1:], out))
+		case "estimate":
+			return reportError(stderr, a.estimateCLI(args[1:], out))
 		case "inventor":
 			return reportError(stderr, a.inventorCLI(args[1:], out))
 		case "inventor-background":
@@ -178,8 +193,9 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  tune NAME [--apply]")
 			fmt.Fprintln(out, "  revive NAME")
 			fmt.Fprintln(out, "  utility {show [BASIS],replay [BASIS],record FILE}")
-			fmt.Fprintln(out, "  experiment show [SESSION]")
-
+			fmt.Fprintln(out, "  experiment show [SESSION|--audit]")
+			fmt.Fprintln(out, "  settle [--dry-run | --reconcile DAYS]")
+			fmt.Fprintln(out, "  estimate [--refresh] [--json] | --checks [--replicates N] [--seed S]")
 			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
 			fmt.Fprintln(out, "  inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")
 			fmt.Fprintln(out, "  update [--check]")

@@ -1,0 +1,1168 @@
+package subconscious
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Outcomes of the design's "Outcome" section, computed from ledger rows and
+// main-agent steps, persisted jobs and codex logs. Nothing here writes;
+// settle.go does the publication.
+
+// segKey names one segment of one context.
+type segKey struct {
+	session string
+	segment int
+}
+
+// settleRow is one ledger line: the shared row, the fields settlement reads
+// that ledgerRow lacks or types differently, and the raw bytes for hashing.
+type settleRow struct {
+	ledgerRow
+	extra settleExtra
+	line  int
+	raw   []byte
+}
+
+type settleExtra struct {
+	Accepted     json.RawMessage `json:"accepted"` // acceptance_checked: bool; outcome_settled: count
+	AcceptedAt   *float64        `json:"accepted_at"`
+	CoveredFrom  *float64        `json:"covered_from"`
+	CoveredTo    *float64        `json:"covered_to"`
+	Status       string          `json:"status"`
+	Window       []float64       `json:"window"`
+	USD          *float64        `json:"usd"`
+	SpendUSD     *float64        `json:"spend_usd"`
+	OperatingUSD *float64        `json:"operating_usd"`
+	WatchingUSD  *float64        `json:"watching_usd"`
+	MissingTasks int             `json:"missing_tasks"`
+	Step         string          `json:"step"` // task_started, task_seen: the tool_use id of the sighting's step
+	Features     json.RawMessage `json:"features"`
+}
+
+func parseSettleRow(line int, raw []byte) (settleRow, bool) {
+	row := settleRow{line: line, raw: raw}
+	if json.Unmarshal(raw, &row.ledgerRow) != nil || row.Event == "" {
+		return row, false
+	}
+	if row.Event != "outcome_settled" { // a system outcome has no agent
+		row.Agent = agentName(row.Agent)
+	}
+	_ = json.Unmarshal(raw, &row.extra) // best effort: a mistyped field stays empty
+	return row, true
+}
+
+// cohort and withheld read the fields ledgerRow.UnmarshalJSON normalises.
+func (r settleRow) cohort() []string { return r.CohortTasks }
+
+func (r settleRow) withheld() bool { return r.Arm != nil && *r.Arm }
+
+func (r settleRow) acceptedFlag() bool {
+	var flag bool
+	return json.Unmarshal(r.extra.Accepted, &flag) == nil && flag
+}
+
+func (r settleRow) count(raw json.RawMessage) int {
+	var n int
+	_ = json.Unmarshal(raw, &n)
+	return n
+}
+
+func outcomeKey(kind, cluster, agent, stimulus string) string {
+	return kind + "\x00" + cluster + "\x00" + agent + "\x00" + stimulus
+}
+
+type settleInput struct {
+	rows     []settleRow
+	steps    []mainStep
+	set      clusterSettings
+	now      float64
+	book     priceBook
+	state    string
+	coverage *stepCoverage
+	pending  map[string]string
+}
+
+// settleCluster is a replayed cluster with what the ledger adds to it.
+type settleCluster struct {
+	cluster
+	holdout     bool
+	period      int
+	workspace   string
+	unmeasured  bool    // started while learning was off
+	censorAt    float64 // first collision or switch after its start; 0 for none
+	rules       []settleRow
+	lines       []int // contract rows about the cluster, for the inputs hash
+	createdLine int
+}
+
+// settleJob is one research job and the spend it caused.
+type settleJob struct {
+	id, session, rule, group, cluster string
+	at                                float64
+	research                          []apiCost
+	note, withheld                    bool
+	finished                          bool
+	launchFailed, pausedJudge         bool
+	binding, judging                  []apiCost
+	lines                             []int
+}
+
+type stepTask struct {
+	task         string // empty when unattributed
+	unknownStart bool
+}
+
+type settleIndex struct {
+	in            settleInput
+	clusters      []*settleCluster
+	byID          map[string]*settleCluster
+	owner         map[segKey]string
+	segStarts     map[string][]settleRow // segment_started per session, in ledger order
+	started       map[string]settleRow   // first task_started per task
+	unknownStarts map[string]string
+	jobs          map[string]*settleJob
+	jobOrder      []string
+	stepTask      []stepTask // parallel to in.steps
+	written       map[string]bool
+	accepts       map[string][]settleRow // acceptance_checked per task
+	switches      []settleRow
+	bindings      []settleBinding
+	attempts      []settleAttempt
+	orphanJobs    []settleRow
+}
+
+type settleBinding struct {
+	waker string // the job whose worker ran the binder
+	cost  apiCost
+	at    float64
+	parts []timedCost // when set, the cost split by call time (see readAttempts)
+	rules []string
+	line  int
+}
+
+func newSettleIndex(in settleInput) *settleIndex {
+	x := &settleIndex{in: in, byID: map[string]*settleCluster{}, segStarts: map[string][]settleRow{},
+		started: map[string]settleRow{}, jobs: map[string]*settleJob{}, written: map[string]bool{},
+		accepts: map[string][]settleRow{}, unknownStarts: map[string]string{}}
+	ledger := make([]ledgerRow, len(in.rows))
+	for i, row := range in.rows {
+		ledger[i] = row.ledgerRow
+	}
+	replay := replayClusters(ledger, in.set)
+	x.owner = replay.store.owners
+	for _, id := range replay.store.order {
+		c := &settleCluster{cluster: replay.store.clusters[id], createdLine: -1}
+		x.clusters = append(x.clusters, c)
+		x.byID[id] = c
+	}
+	for _, row := range replay.rows {
+		if row["event"] != "cluster_collided" {
+			continue
+		}
+		at, _ := row["at"].(float64)
+		for _, id := range row["clusters"].([]string) {
+			if c := x.byID[id]; c != nil && (c.censorAt == 0 || at < c.censorAt) {
+				c.censorAt = at
+			}
+		}
+	}
+	for _, row := range in.rows {
+		switch row.Event {
+		case "segment_started":
+			x.segStarts[row.Session] = append(x.segStarts[row.Session], row)
+		case "task_started":
+			if _, ok := x.started[row.Task]; !ok {
+				x.started[row.Task] = row
+			}
+		case "task_seen":
+			if c := x.byID[clusterID(row.Session, row.Segment, row.At)]; c != nil && c.createdLine < 0 {
+				c.createdLine = row.line
+			}
+		case "cluster_started":
+			if c := x.byID[row.Cluster]; c != nil {
+				c.holdout = row.Holdout != nil && *row.Holdout
+				c.unmeasured = row.Learning != nil && !*row.Learning
+				c.period, c.workspace = row.Period, row.Workspace
+				c.createdLine = row.line
+				c.lines = append(c.lines, row.line)
+			}
+		case "cluster_joined", "task_admitted", "cluster_closed":
+			if c := x.byID[row.Cluster]; c != nil {
+				c.lines = append(c.lines, row.line)
+			}
+		case "cluster_collided":
+			for _, id := range row.Clusters {
+				if c := x.byID[id]; c != nil {
+					c.lines = append(c.lines, row.line)
+				}
+			}
+		case "rule_eligible":
+			if c := x.byID[row.Cluster]; c != nil {
+				c.rules = append(c.rules, row)
+			}
+		case "learning_switched":
+			x.switches = append(x.switches, row)
+		case "acceptance_checked":
+			x.accepts[row.Task] = append(x.accepts[row.Task], row)
+		case "outcome_settled":
+			x.written[outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)] = true
+		}
+	}
+	for _, c := range x.clusters {
+		for _, sw := range x.switches {
+			if sw.line > c.createdLine && sw.At >= c.Started && (c.censorAt == 0 || sw.At < c.censorAt) {
+				c.censorAt = sw.At
+			}
+		}
+		if c.censorAt > 0 {
+			for _, sw := range x.switches {
+				if sw.At == c.censorAt {
+					c.lines = append(c.lines, sw.line)
+				}
+			}
+		}
+		for _, session := range c.Sessions {
+			for _, seg := range x.segStarts[session] {
+				c.lines = append(c.lines, seg.line)
+			}
+		}
+		for _, member := range c.Tasks {
+			if row, ok := x.started[member.Task]; ok {
+				c.lines = append(c.lines, row.line)
+			}
+		}
+	}
+	x.readJobs()
+	x.attributeSteps()
+	return x
+}
+
+// segmentAt is the segment of session running at time at, 0 before the first.
+func (x *settleIndex) segmentAt(session string, at float64) int {
+	segment := 0
+	for _, row := range x.segStarts[session] {
+		if row.At <= at {
+			segment = row.Segment
+		}
+	}
+	return segment
+}
+
+func (x *settleIndex) clusterAt(session string, at float64) string {
+	return x.owner[segKey{session, x.segmentAt(session, at)}]
+}
+
+// attempt is one metered sub-mind call; the first finished row settles it.
+type settleAttempt struct {
+	phase, job string
+	calls      []pricedCall
+	cost       apiCost
+	parts      []timedCost // per call, for an attempt with no start row
+	finished   bool
+	started    bool // a start row recorded when the attempt began
+	at         float64
+	priceAt    float64
+	line       int
+}
+
+// timedCost is the cost of one call and when it was made.
+type timedCost struct {
+	cost apiCost
+	at   float64
+}
+
+func (x *settleIndex) readJobs() {
+	sessions := map[string]string{}
+	for _, row := range x.in.rows {
+		if row.Job != "" && row.Session != "" {
+			sessions[row.Job] = row.Session
+		}
+		if row.Event != "started" || row.Job == "" || x.jobs[row.Job] != nil {
+			continue
+		}
+		cluster := row.Cluster
+		if cluster == "" {
+			cluster = x.clusterAt(row.Session, row.At)
+		}
+		x.jobs[row.Job] = &settleJob{id: row.Job, session: row.Session, at: row.At, group: row.Group, cluster: cluster,
+			rule: row.Agent + "\x00" + ruleStimulus(row.Stimulus, row.Word), lines: []int{row.line}}
+		x.jobOrder = append(x.jobOrder, row.Job)
+	}
+	for _, row := range x.in.rows {
+		if row.Event != "finished" && !((row.Event == "utility_attempt_started" || row.Event == "utility_attempt_finished") &&
+			(row.Phase == "binding" || row.Phase == "judge")) {
+			continue
+		}
+		j := x.jobs[row.Job]
+		if j == nil {
+			j = x.savedJob(row.Job, sessions[row.Job])
+			if j != nil {
+				x.jobs[j.id] = j
+				x.jobOrder = append(x.jobOrder, j.id)
+			}
+		}
+		if j == nil {
+			if row.launchFailed() {
+				continue
+			}
+			if row.Session == "" {
+				row.Session = sessions[row.Job]
+			}
+			x.orphanJobs = append(x.orphanJobs, row)
+			continue
+		}
+		if row.Event == "finished" {
+			j.finished = true
+			j.launchFailed = row.launchFailed()
+			j.research = append(j.research, x.researchCost(row, j))
+			j.note = j.note || strings.TrimSpace(row.Note) != ""
+			j.lines = append(j.lines, row.line)
+		}
+	}
+	for _, row := range x.in.rows {
+		if j := x.jobs[row.Job]; j != nil && row.Event == "withheld" {
+			j.withheld = true
+		}
+	}
+	for _, j := range x.jobs {
+		if !j.finished {
+			j.research = append(j.research, apiCost{})
+		}
+	}
+	x.readAttempts()
+	for _, at := range x.attempts {
+		j := x.jobs[at.job]
+		if j == nil || at.phase != "binding" && at.phase != "judge" {
+			continue
+		}
+		j.lines = append(j.lines, at.line)
+		if at.phase == "judge" {
+			j.judging = append(j.judging, at.cost)
+		} else {
+			j.binding = append(j.binding, at.cost)
+			x.bindings = append(x.bindings, settleBinding{waker: at.job, cost: at.cost, at: at.at, parts: at.parts, line: at.line})
+		}
+	}
+	a := app{state: x.in.state}
+	if !a.learningEnabled() {
+		for _, row := range x.in.rows {
+			if j := x.jobs[row.Job]; j != nil {
+				switch row.Event {
+				case "delivered":
+					j.pausedJudge = true
+					j.lines = append(j.lines, row.line)
+				case "reviewed", "checked", "withheld", "merged", "expired":
+					j.pausedJudge = false
+					j.lines = append(j.lines, row.line)
+				}
+			}
+		}
+		queues := map[string][]followup{}
+		queueErrors := map[string]error{}
+		for _, j := range x.jobs {
+			if !j.pausedJudge || j.id != safeSession(j.id) || j.session == "" || j.session != safeSession(j.session) {
+				continue
+			}
+			queue, seen := queues[j.session]
+			if !seen {
+				var err error
+				queue, err = a.readFollowups(j.session)
+				queues[j.session], queueErrors[j.session] = queue, err
+			}
+			j.pausedJudge = queueErrors[j.session] != nil || slices.ContainsFunc(queue, func(f followup) bool { return f.Job == j.id })
+			if !j.pausedJudge {
+				_, err := os.Stat(filepath.Join(x.in.state, "runs", j.id, "followup.json"))
+				j.pausedJudge = !errors.Is(err, os.ErrNotExist)
+			}
+		}
+	}
+	// The binder handled the notes of the waker's group that were not withheld.
+	for i, b := range x.bindings {
+		waker := x.jobs[b.waker]
+		rules := map[string]bool{}
+		for _, id := range x.jobOrder {
+			if j := x.jobs[id]; j.session == waker.session && j.group != "" && j.group == waker.group && j.note && !j.withheld {
+				rules[j.rule] = true
+			}
+		}
+		if len(rules) == 0 {
+			rules[waker.rule] = true
+		}
+		x.bindings[i].rules = slices.Sorted(maps.Keys(rules))
+	}
+}
+
+func (x *settleIndex) savedJob(id, session string) *settleJob {
+	if x.in.state == "" || id == "" || id != safeSession(id) {
+		return nil
+	}
+	var saved job
+	if readJSON(filepath.Join(x.in.state, "runs", id, "job.json"), &saved) != nil ||
+		saved.ID != id || saved.Session == "" || saved.Session != safeSession(saved.Session) ||
+		!validAgent.MatchString(saved.Agent) || !slices.Contains([]string{"prompt", "turns", "word"}, saved.Stimulus) ||
+		saved.Stimulus == "word" && saved.Word == "" || !(saved.Created > 0) || math.IsInf(saved.Created, 0) ||
+		session != "" && saved.Session != session {
+		return nil
+	}
+	for _, row := range x.in.rows {
+		if row.Job == id && row.At > 0 && saved.Created > row.At {
+			return nil
+		}
+	}
+	cluster := saved.Cluster
+	if cluster == "" {
+		cluster = x.clusterAt(saved.Session, saved.Created)
+	} else if c := x.byID[cluster]; c == nil || !slices.Contains(c.Sessions, saved.Session) {
+		return nil
+	}
+	return &settleJob{id: saved.ID, session: saved.Session, at: saved.Created, group: saved.Group, cluster: cluster,
+		rule: saved.Agent + "\x00" + ruleStimulus(saved.Stimulus, saved.Word), withheld: saved.Arm != nil && *saved.Arm}
+}
+
+func (x *settleIndex) readAttempts() {
+	attempts := map[string]*settleAttempt{}
+	for _, row := range x.in.rows {
+		if row.Event != "utility_attempt_started" && row.Event != "utility_attempt_finished" {
+			continue
+		}
+		id := row.Attempt
+		if id == "" {
+			id = fmt.Sprintf("legacy:%d", row.line)
+		}
+		key := row.Phase + "\x00" + row.Job + "\x00" + id
+		at := attempts[key]
+		if at == nil {
+			at = &settleAttempt{phase: row.Phase, job: row.Job, at: row.At, line: row.line}
+			if j := x.jobs[row.Job]; j != nil {
+				at.priceAt = j.at
+				if at.at <= 0 {
+					at.at = j.at
+				}
+			}
+			attempts[key] = at
+		}
+		if !at.finished {
+			if row.Event == "utility_attempt_started" && row.At > 0 {
+				at.at, at.priceAt, at.started = row.At, row.At, true
+			}
+			at.calls, at.finished, at.line = row.Calls, row.Event == "utility_attempt_finished", row.line
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(attempts)) {
+		at := attempts[key]
+		if at.finished {
+			log := ""
+			if at.phase == "binding" && at.job != "" && at.job == safeSession(at.job) {
+				log = filepath.Join(x.in.state, "runs", at.job, "binding", "codex.log")
+			}
+			stamp := time.Time{}
+			if at.priceAt > 0 {
+				stamp = dashboardTime(at.priceAt)
+			}
+			at.cost = known(at.calls, x.in.book, stamp, log)
+			// Without a start row, at.at is when the attempt finished, which
+			// may lie after a window cut its earlier calls fall before. Each
+			// call is then placed at its recorded time, priced as the whole
+			// attempt is; a call without one falls back to at.at.
+			if !at.started && at.phase == "binding" {
+				for _, call := range at.calls {
+					when := at.at
+					if !call.PricedAt.IsZero() {
+						when = float64(call.PricedAt.UnixNano()) / 1e9
+					}
+					at.parts = append(at.parts, timedCost{known([]pricedCall{call}, x.in.book, stamp, log), when})
+				}
+			}
+		}
+		x.attempts = append(x.attempts, *at)
+	}
+}
+
+func (x *settleIndex) researchCost(row settleRow, j *settleJob) apiCost {
+	if row.launchFailed() {
+		return sumCosts()
+	}
+	calls := row.Calls
+	if len(calls) == 0 && row.InputTokens != nil && row.CachedTokens != nil && row.OutputTokens != nil &&
+		*row.CachedTokens >= 0 && *row.InputTokens >= *row.CachedTokens && *row.OutputTokens >= 0 {
+		// Runs logged before per-call bills carry their usage on the row.
+		calls = []pricedCall{{Requested: row.Model, Usage: &tokenUsage{Input: *row.InputTokens - *row.CachedTokens,
+			CacheRead: *row.CachedTokens, Output: *row.OutputTokens}}}
+	}
+	log := ""
+	if j.id == safeSession(j.id) {
+		log = filepath.Join(x.in.state, "runs", j.id, "codex.log")
+	}
+	return known(calls, x.in.book, dashboardTime(j.at), log)
+}
+
+// taskOfBranch is taskOf for a step whose branch the transcript recorded:
+// it reads no git files. repo is the git common directory, base its default branch.
+func taskOfBranch(session, repo, branch, base string) task {
+	t := task{Repo: repo, Base: base, Workspace: repo}
+	if repo != "" && branch != "" && branch != "HEAD" && branch != base {
+		t.Kind, t.Branch, t.Key = "branch", branch, repo+"\x00"+branch
+		return t
+	}
+	t.Kind, t.Key = "context", "session\x00"+session
+	return t
+}
+
+// attributeSteps finds each step's task from its own cwd and branch. The repo
+// comes from the cwd's git files while they exist, else from the one repo whose
+// task_started rows name the branch; the base from task_started rows.
+func (x *settleIndex) attributeSteps() {
+	bases, byBranch := map[string]string{}, map[string]map[string]bool{}
+	knownBase := map[string]bool{}
+	for _, id := range slices.Sorted(maps.Keys(x.started)) {
+		row := x.started[id]
+		if row.Repo == "" {
+			continue
+		}
+		if row.Base != "" {
+			bases[row.Repo] = row.Base
+			knownBase[row.Base] = true
+		}
+		if row.Kind == "branch" && row.Branch != "" {
+			if byBranch[row.Branch] == nil {
+				byBranch[row.Branch] = map[string]bool{}
+			}
+			byBranch[row.Branch][row.Repo] = true
+		}
+	}
+	repoOf := map[string]string{}
+	x.stepTask = make([]stepTask, len(x.in.steps))
+	for i, st := range x.in.steps {
+		if st.boundary {
+			continue
+		}
+		branch := st.branch
+		if branch == "" || branch == "HEAD" {
+			x.stepTask[i] = x.attributed(taskOfBranch(st.session, "", "", ""))
+			continue
+		}
+		repo, seen := repoOf[st.cwd]
+		if !seen {
+			if common, _, _, ok := gitHead(st.cwd); ok {
+				repo = common
+			}
+			repoOf[st.cwd] = repo
+		}
+		if repo == "" {
+			if repos := byBranch[branch]; len(repos) == 1 {
+				repo = slices.Collect(maps.Keys(repos))[0]
+			} else if len(repos) == 0 && knownBase[branch] {
+				x.stepTask[i] = x.attributed(taskOfBranch(st.session, "", "", ""))
+				continue
+			} else {
+				continue // no task can be named: unattributed
+			}
+		}
+		base, ok := bases[repo]
+		if !ok {
+			base = defaultBranch(repo)
+			bases[repo] = base
+		}
+		x.stepTask[i] = x.attributed(taskOfBranch(st.session, repo, branch, base))
+	}
+	x.dropBeforeTaskStart()
+}
+
+func (x *settleIndex) attributed(t task) stepTask { return stepTask{task: t.id()} }
+
+func (x *settleIndex) dropBeforeTaskStart() {
+	type pair struct{ session, tool string }
+	byTool := map[pair]int{}
+	for i, st := range x.in.steps {
+		for _, id := range st.toolUses {
+			byTool[pair{st.session, id}] = i
+		}
+	}
+	first := map[string]float64{}
+	for id, row := range x.started {
+		first[id] = row.At
+		if i, ok := byTool[pair{row.Session, row.extra.Step}]; row.extra.Step != "" && ok && x.stepTask[i].task == id {
+			first[id] = seconds(x.in.steps[i].at)
+		}
+	}
+	for i, st := range x.in.steps {
+		id := x.stepTask[i].task
+		if id == "" || st.boundary {
+			continue
+		}
+		if start, known := first[id]; !known || seconds(st.at) < start {
+			if x.unknownStarts[id] == "" {
+				x.unknownStarts[id] = fmt.Sprintf("%s\x00%s\x00%s\x00%.9f", st.session, st.agentID, st.id, seconds(st.at))
+			}
+			x.stepTask[i] = stepTask{unknownStart: true}
+		}
+	}
+}
+
+func seconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
+
+// windowCost sums the cluster's steps in [from, to). With any step unpriced or
+// unattributed it reports why and no cost. cohort, when not nil, also sums the
+// steps of those tasks.
+type windowCost struct {
+	total, cohort apiCost
+	reason        string
+	steps         []string
+	byTask        map[string]bool
+}
+
+func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []string) windowCost {
+	w := windowCost{total: sumCosts(), cohort: sumCosts(), byTask: map[string]bool{}}
+	for _, task := range cohort {
+		if witness := x.unknownStarts[task]; witness != "" {
+			w.steps = append(w.steps, witness)
+		}
+	}
+	if len(w.steps) > 0 {
+		w.reason = "unknown task start"
+	}
+	if coverage := x.in.coverage; coverage != nil {
+		for _, gap := range coverage.gaps {
+			if slices.Contains(c.Sessions, gap.session) && (gap.at.IsZero() || seconds(gap.at) >= from && seconds(gap.at) < to && x.clusterAt(gap.session, seconds(gap.at)) == c.ID) {
+				w.reason = gap.reason
+				break
+			}
+		}
+		for _, session := range c.Sessions {
+			found := false
+			for _, path := range coverage.mainPaths {
+				if strings.TrimSuffix(filepath.Base(path), ".jsonl") == session {
+					found = true
+				}
+			}
+			if !found {
+				w.reason = "missing session transcript"
+			}
+		}
+	}
+	for i, st := range x.in.steps {
+		at := seconds(st.at)
+		if st.boundary || at < from || at >= to || x.clusterAt(st.session, at) != c.ID {
+			continue
+		}
+		w.steps = append(w.steps, fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%v", st.session, st.agentID, st.id, st.cost.known, st.cost.usd))
+		task := x.stepTask[i].task
+		if x.stepTask[i].unknownStart {
+			w.reason = "unknown task start"
+			w.steps = append(w.steps, fmt.Sprintf("%s\x00%s\x00%s\x00%.9f", st.session, st.agentID, st.id, at))
+		} else if witness := x.unknownStarts[task]; witness != "" {
+			w.reason = "unknown task start"
+			w.steps = append(w.steps, witness)
+		}
+		switch {
+		case !st.cost.known && w.reason == "":
+			w.reason = "unpriced step " + st.id
+		case task == "" && w.reason == "":
+			w.reason = "unattributed step " + st.id
+		}
+		w.total = sumCosts(w.total, st.cost)
+		if task != "" {
+			w.byTask[task] = true
+		}
+		if slices.Contains(cohort, task) {
+			w.cohort = sumCosts(w.cohort, st.cost)
+		}
+	}
+	if w.reason != "" {
+		w.total, w.cohort = apiCost{}, apiCost{}
+	}
+	return w
+}
+
+func taskCoverageKnown(reason string) bool {
+	return reason == "" || strings.HasPrefix(reason, "unpriced step")
+}
+
+// laterTasks counts the cluster's tasks outside cohort whose start falls in [from, to).
+func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to float64, reason string) *float64 {
+	if !taskCoverageKnown(reason) {
+		return nil
+	}
+	for _, task := range cohort {
+		if _, ok := x.started[task]; !ok || x.unknownStarts[task] != "" {
+			return nil
+		}
+	}
+	for i, st := range x.in.steps {
+		at := seconds(st.at)
+		if st.boundary || at < from || at >= to || x.clusterAt(st.session, at) != c.ID {
+			continue
+		}
+		if x.stepTask[i].task == "" || x.stepTask[i].unknownStart || x.unknownStarts[x.stepTask[i].task] != "" {
+			return nil
+		}
+	}
+	n := 0.0
+	for _, member := range c.Tasks {
+		row, ok := x.started[member.Task]
+		if !ok {
+			return nil
+		}
+		if !slices.Contains(cohort, member.Task) && row.At >= from && row.At < to {
+			if x.unknownStarts[member.Task] != "" {
+				return nil
+			}
+			n++
+		}
+	}
+	return &n
+}
+
+// spend is the sub-mind spend of the cluster's jobs started in [from, to):
+// research and binding, and judging whenever it happened. With rule set, only
+// that rule's jobs and its share of each binding.
+type spendSplit struct {
+	research, binding, learning apiCost
+	lines                       []int
+}
+
+func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spendSplit {
+	s := spendSplit{research: sumCosts(), binding: sumCosts(), learning: sumCosts()}
+	for _, row := range x.orphanJobs {
+		if (row.Session == "" || slices.Contains(c.Sessions, row.Session)) && (row.At <= 0 || row.At >= from) {
+			s.research, s.binding, s.learning = apiCost{}, apiCost{}, apiCost{}
+			s.lines = append(s.lines, row.line)
+		}
+	}
+	in := map[string]bool{}
+	for _, id := range x.jobOrder {
+		j := x.jobs[id]
+		if j.cluster != c.ID || j.at < from || j.at >= to {
+			continue
+		}
+		in[id] = true
+		if rule == "" || j.rule == rule {
+			s.lines = append(s.lines, j.lines...)
+			s.research = sumCosts(append([]apiCost{s.research}, j.research...)...)
+			s.learning = sumCosts(append([]apiCost{s.learning}, j.judging...)...)
+			if j.pausedJudge {
+				s.learning = apiCost{}
+			}
+		}
+	}
+	for _, b := range x.bindings {
+		if !in[b.waker] {
+			continue
+		}
+		share := 1.0
+		if rule != "" {
+			if !slices.Contains(b.rules, rule) {
+				continue
+			}
+			share = 1 / float64(len(b.rules))
+			s.lines = append(s.lines, b.line)
+		}
+		parts := b.parts
+		if len(parts) == 0 {
+			parts = []timedCost{{b.cost, b.at}}
+		}
+		for _, part := range parts {
+			cost := part.cost.scale(share)
+			if part.at >= to {
+				s.learning = sumCosts(s.learning, cost)
+			} else {
+				s.binding = sumCosts(s.binding, cost)
+			}
+		}
+	}
+	return s
+}
+
+// acceptance counts the cohort's tasks accepted before to. A task whose
+// checks leave part of the window unreported is missing, as is every
+// unaccepted task of a truncated window and every context task.
+func (x *settleIndex) acceptance(cohort []string, from, to float64, censored bool) (accepted, missing int, lines []int) {
+	for _, id := range cohort {
+		row, ok := x.started[id]
+		if !ok || row.Kind != "branch" || x.unknownStarts[id] != "" {
+			missing++
+			continue
+		}
+		var covered [][2]float64
+		done := false
+		for _, check := range x.accepts[id] {
+			lines = append(lines, check.line)
+			cf, ct := check.extra.CoveredFrom, check.extra.CoveredTo
+			if cf == nil || ct == nil {
+				continue
+			}
+			switch {
+			case !check.acceptedFlag():
+				covered = append(covered, [2]float64{*cf, *ct})
+			case check.extra.AcceptedAt != nil && *check.extra.AcceptedAt < to:
+				done = true
+			case check.extra.AcceptedAt != nil:
+				covered = append(covered, [2]float64{*cf, min(*ct, *check.extra.AcceptedAt)})
+			}
+		}
+		switch {
+		case done:
+			accepted++
+		case censored || !coversWindow(covered, from, to):
+			missing++
+		}
+	}
+	return accepted, missing, lines
+}
+
+func coversWindow(spans [][2]float64, from, to float64) bool {
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+	reach := from
+	for _, s := range spans {
+		if s[0] > reach {
+			return false
+		}
+		reach = max(reach, s[1])
+	}
+	return reach >= to
+}
+
+// pendingOutcome is one outcome a cluster has, ready or not.
+type pendingOutcome struct {
+	key     string
+	ended   bool
+	waiting string // why an ended outcome is not written yet
+	row     func() map[string]any
+}
+
+func (x *settleIndex) waitingFor(c *settleCluster) string {
+	for _, id := range x.jobOrder {
+		if j := x.jobs[id]; j.cluster == c.ID && x.in.pending[id] != "" {
+			return x.in.pending[id]
+		}
+	}
+	return ""
+}
+
+func (x *settleIndex) systemCohort(c *settleCluster) []string {
+	var tasks []string
+	for _, member := range c.Tasks {
+		if member.Group == "open" {
+			tasks = append(tasks, member.Task)
+		}
+	}
+	return tasks
+}
+
+// window is [from, to) cut at the cluster's censoring.
+func (x *settleIndex) window(c *settleCluster, from float64) (float64, string) {
+	to := from + x.in.set.Horizon
+	if c.censorAt > 0 && c.censorAt < to {
+		return max(from, c.censorAt), statusCensored
+	}
+	return to, statusComplete
+}
+
+func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
+	if c.unmeasured {
+		return nil
+	}
+	var out []pendingOutcome
+	from := c.Started
+	to, status := x.window(c, from)
+	ended := x.in.now >= to
+	cohort := x.systemCohort(c)
+	waiting := x.waitingFor(c)
+	out = append(out, pendingOutcome{outcomeKey("system_cost", c.ID, "", ""), ended, waiting, func() map[string]any {
+		w := x.windowCost(c, from, to, cohort)
+		row := x.outcomeRow("system_cost", c, "", "", from, to, status, w.reason)
+		row["usd"], row["cohort_usd"] = w.total.pointer(), w.cohort.pointer()
+		row["later_tasks"] = x.laterTasks(c, cohort, from, to, w.reason)
+		lines := slices.Clone(c.lines)
+		if c.holdout {
+			row["spend_usd"] = 0.0
+		} else {
+			s := x.spend(c, "", from, to)
+			row["spend_usd"] = sumCosts(s.research, s.binding, s.learning).pointer()
+			lines = append(lines, s.lines...)
+		}
+		return x.finish(row, lines, w.steps)
+	}})
+	out = append(out, pendingOutcome{outcomeKey("system_acceptance", c.ID, "", ""), ended, "", func() map[string]any {
+		accepted, missing, lines := x.acceptance(cohort, from, to, status == statusCensored)
+		return x.acceptanceRow("system_acceptance", c, "", "", from, to, status, cohort, accepted, missing, lines)
+	}})
+	for _, rule := range c.rules {
+		agent, stimulus, te := rule.Agent, rule.Stimulus, rule.At
+		to, status := x.window(c, te)
+		ended := x.in.now >= to
+		cohort := rule.cohort()
+		key := agent + "\x00" + stimulus
+		out = append(out, pendingOutcome{outcomeKey("rule_cost", c.ID, agent, stimulus), ended, waiting, func() map[string]any {
+			w := x.windowCost(c, te, to, cohort)
+			row := x.outcomeRow("rule_cost", c, agent, stimulus, te, to, status, w.reason)
+			row["period"] = rule.Period
+			row["arm"] = armDelivered
+			if rule.withheld() {
+				row["arm"] = armWithheld
+			}
+			row["usd"], row["cohort_usd"] = w.total.pointer(), w.cohort.pointer()
+			pre := x.windowCost(c, c.Started, te, cohort)
+			row["pre_usd"] = pre.total.pointer()
+			row["later_tasks"] = x.laterTasks(c, cohort, te, to, w.reason)
+			s := x.spend(c, key, te, to)
+			evaluation := apiCost{known: true} // stimuli are string and counter checks: watching costs nothing
+			row["watching_usd"] = 0.0
+			if rule.withheld() {
+				row["operating_usd"] = evaluation.pointer()
+				row["learning_usd"] = sumCosts(s.learning, s.research, s.binding).pointer()
+			} else {
+				row["operating_usd"] = sumCosts(evaluation, s.research, s.binding).pointer()
+				row["learning_usd"] = s.learning.pointer()
+			}
+			lines := append(append(slices.Clone(c.lines), rule.line), s.lines...)
+			return x.finish(row, lines, append(w.steps, pre.steps...))
+		}})
+		out = append(out, pendingOutcome{outcomeKey("rule_acceptance", c.ID, agent, stimulus), ended, "", func() map[string]any {
+			accepted, missing, lines := x.acceptance(cohort, te, to, status == statusCensored)
+			row := x.acceptanceRow("rule_acceptance", c, agent, stimulus, te, to, status, cohort, accepted, missing, append(lines, rule.line))
+			row["period"] = rule.Period
+			return row
+		}})
+	}
+	return out
+}
+
+// closed reports whether no outcome can still be added to the cluster or end later.
+func (x *settleIndex) closed(c *settleCluster) bool {
+	if c.censorAt == 0 && x.in.now < c.AdmissionEnds {
+		return false
+	}
+	for _, o := range x.outcomes(c) {
+		if !o.ended {
+			return false
+		}
+	}
+	return true
+}
+
+func (x *settleIndex) outcomeRow(kind string, c *settleCluster, agent, stimulus string, from, to float64, status, reason string) map[string]any {
+	row := map[string]any{"event": "outcome_settled", "kind": kind, "cluster": c.ID, "window": []float64{from, to},
+		"status": status, "holdout": c.holdout, "period": c.period, "workspace": c.workspace, "at": to}
+	if agent != "" {
+		row["agent"], row["stimulus"] = agent, stimulus
+	}
+	if reason != "" {
+		row["status"], row["reason"] = statusMissing, reason
+	}
+	return row
+}
+
+func (x *settleIndex) acceptanceRow(kind string, c *settleCluster, agent, stimulus string, from, to float64, status string,
+	cohort []string, accepted, missing int, lines []int) map[string]any {
+	reason := ""
+	if missing == len(cohort) {
+		reason = "acceptance unreported"
+	}
+	var steps []string
+	for _, task := range cohort {
+		if witness := x.unknownStarts[task]; witness != "" {
+			steps = append(steps, witness)
+		}
+	}
+	if len(steps) > 0 {
+		reason, accepted, missing = "unknown task start", 0, len(cohort)
+	}
+	row := x.outcomeRow(kind, c, agent, stimulus, from, to, status, reason)
+	row["accepted"], row["tasks"], row["missing_tasks"] = accepted, len(cohort), missing
+	return x.finish(row, append(slices.Clone(c.lines), lines...), steps)
+}
+
+// finish drops unknown amounts, so unknown is never written as zero, and
+// records the inputs hash over the ledger lines and steps the row rests on.
+func (x *settleIndex) finish(row map[string]any, lines []int, steps []string) map[string]any {
+	for key, value := range row {
+		if p, ok := value.(*float64); ok {
+			if p == nil {
+				delete(row, key)
+			} else {
+				row[key] = *p
+			}
+		}
+	}
+	if row["status"] == statusMissing {
+		delete(row, "usd")
+		delete(row, "cohort_usd")
+	}
+	h := sha256.New()
+	slices.Sort(lines)
+	for _, i := range slices.Compact(lines) {
+		h.Write(x.in.rows[i].raw)
+		h.Write([]byte{'\n'})
+	}
+	h.Write([]byte("steps\n"))
+	steps = slices.Clone(steps)
+	slices.Sort(steps)
+	for _, s := range steps {
+		h.Write([]byte(s + "\n"))
+	}
+	row["inputs"] = hex.EncodeToString(h.Sum(nil))
+	return row
+}
+
+// settledOutcomes maps outcome_settled rows to the model's input rows: one per
+// system or rule outcome, cost and acceptance joined. Acceptance counts only
+// the tasks whose acceptance was observed; Tasks 0 means it is missing.
+func settledOutcomes(rows []settleRow) []clusterOutcome {
+	index := map[string]int{}
+	var out []clusterOutcome
+	features := clusterCovariates(rows)
+	get := func(r settleRow) *clusterOutcome {
+		key := r.Cluster + "\x00" + r.Agent + "\x00" + r.Stimulus
+		if i, ok := index[key]; ok {
+			return &out[i]
+		}
+		index[key] = len(out)
+		out = append(out, clusterOutcome{Cluster: r.Cluster, Workspace: r.Workspace, Period: r.Period,
+			Holdout: r.Holdout != nil && *r.Holdout, Agent: r.Agent, Stimulus: r.Stimulus, Status: statusMissing, Features: features[r.Cluster]})
+		return &out[len(out)-1]
+	}
+	cost := func(p *float64) apiCost {
+		if p == nil {
+			return apiCost{}
+		}
+		return apiCost{usd: *p, known: true}
+	}
+	for _, r := range rows {
+		if r.Event != "outcome_settled" {
+			continue
+		}
+		switch r.Kind {
+		case "system_cost", "rule_cost":
+			o := get(r)
+			o.Status = r.extra.Status
+			if r.extra.USD != nil && o.Status != statusMissing {
+				o.USD = *r.extra.USD
+			}
+			if r.Kind == "system_cost" {
+				o.Spend = cost(r.extra.SpendUSD)
+			} else {
+				o.Operating = cost(r.extra.OperatingUSD)
+				if r.extra.WatchingUSD != nil {
+					watching := cost(r.extra.WatchingUSD)
+					o.Watching = &watching
+				}
+				o.Arm = armDelivered
+				if r.withheld() {
+					o.Arm = armWithheld
+				}
+			}
+		case "system_acceptance", "rule_acceptance":
+			o := get(r)
+			o.Accepted = r.count(r.extra.Accepted)
+			o.Tasks = max(0, r.TaskCount-r.extra.MissingTasks)
+		}
+	}
+	return out
+}
+
+func clusterCovariates(rows []settleRow) map[string][]float64 {
+	type baseline struct {
+		model, kind string
+		tasks       *float64
+	}
+	starts := map[string]bool{}
+	population := map[string]baseline{}
+	for _, row := range rows {
+		if row.Event == "outcome_settled" {
+			if _, ok := population[row.Cluster]; !ok {
+				population[row.Cluster] = baseline{}
+			}
+		}
+		if row.Event != "cluster_started" || starts[row.Cluster] {
+			continue
+		}
+		starts[row.Cluster] = true
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(row.extra.Features, &fields)
+		var b baseline
+		_ = json.Unmarshal(fields["model"], &b.model)
+		_ = json.Unmarshal(fields["kind"], &b.kind)
+		if b.kind != "branch" && b.kind != "context" {
+			b.kind = ""
+		}
+		if json.Unmarshal(fields["open_tasks"], &b.tasks) != nil || b.tasks != nil && (!(*b.tasks >= 0) || math.IsInf(*b.tasks, 0)) {
+			b.tasks = nil
+		}
+		population[row.Cluster] = b
+	}
+	models, kinds := map[string]bool{}, map[string]bool{}
+	for _, b := range population {
+		models[b.model], kinds[b.kind] = true, true
+	}
+	unknownModel := models[""]
+	delete(models, "")
+	modelColumns := slices.Sorted(maps.Keys(models))
+	if len(modelColumns) > 0 {
+		modelColumns = modelColumns[1:]
+		if unknownModel {
+			modelColumns = append(modelColumns, "")
+		}
+	}
+	var kindColumns []string
+	for _, kind := range []string{"branch", "context", ""} {
+		if kinds[kind] {
+			kindColumns = append(kindColumns, kind)
+		}
+	}
+	if len(kindColumns) > 0 {
+		kindColumns = kindColumns[1:]
+	}
+	encoded := map[string][]float64{}
+	clusters := slices.Sorted(maps.Keys(population))
+	numeric := len(modelColumns) + len(kindColumns)
+	var varied [2]bool
+	for _, cluster := range clusters {
+		b := population[cluster]
+		vector := make([]float64, numeric+2)
+		for i, model := range modelColumns {
+			if b.model == model {
+				vector[i] = 1
+			}
+		}
+		for i, kind := range kindColumns {
+			if b.kind == kind {
+				vector[len(modelColumns)+i] = 1
+			}
+		}
+		if b.tasks != nil {
+			vector[numeric] = math.Log1p(*b.tasks)
+		} else {
+			vector[numeric+1] = 1
+		}
+		encoded[cluster] = vector
+		first := encoded[clusters[0]]
+		for i := range varied {
+			varied[i] = varied[i] || vector[numeric+i] != first[numeric+i]
+		}
+	}
+	for _, cluster := range clusters {
+		full := encoded[cluster]
+		var vector []float64
+		vector = append(vector, full[:numeric]...)
+		for i, keep := range varied {
+			if keep {
+				vector = append(vector, full[numeric+i])
+			}
+		}
+		encoded[cluster] = vector
+	}
+	return encoded
+}

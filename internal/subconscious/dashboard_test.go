@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -291,8 +290,7 @@ func TestDashboardLegacyUsageStaysUnpricedWithMatchingCard(t *testing.T) {
 
 func dashboardJSON(t *testing.T, a app, query string) dashboardPayload {
 	t.Helper()
-	w := httptest.NewRecorder()
-	a.dashboardHandler("127.0.0.1", "7843").ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:7843/data.json?"+query, nil))
+	w := dashboardHTTPRequest(a.dashboardHandler("127.0.0.1", "7843"), "GET", "/data.json?"+query, "127.0.0.1:7843", "")
 	var data dashboardPayload
 	if w.Code != 200 {
 		t.Fatalf("GET data = %d, %s", w.Code, w.Body)
@@ -488,7 +486,7 @@ func TestDashboardAnalyticsFromLedger(t *testing.T) {
 			checkinRows(t, ledger, map[string]any{"at": finished + 300, "event": "expired", "job": job, "agent": name})
 		}
 	}
-	data, err := a.dashboardData(dashboardFilter{Basis: "api", Days: 7}, now)
+	data, err := a.dashboardData(dashboardFilter{Basis: "api", Days: 7}, now, a.cachedEstimate())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +549,7 @@ func TestDashboardAnalyticsFromLedger(t *testing.T) {
 	for _, filter := range []dashboardFilter{
 		{Basis: "api", Days: 7, Mind: "beta"}, {Basis: "api", Days: 7, Project: "two"},
 	} {
-		slice, err := a.dashboardData(filter, now)
+		slice, err := a.dashboardData(filter, now, a.cachedEstimate())
 		if err != nil || len(slice.Minds) != 1 || slice.Minds[0].Name != "beta" || slice.Funnel[0].Count != 4 ||
 			len(slice.Takeaways) != 0 || len(slice.MindOptions) != 2 || len(slice.ProjectOptions) != 2 {
 			t.Fatalf("selection = %+v, %v", slice, err)
@@ -655,5 +653,30 @@ func TestDashboardFallsBackToTokensWithoutPriceCard(t *testing.T) {
 	// A session in <repo>/.claude/worktrees/<name> is reported under <repo>.
 	if !slices.Contains(data.ProjectOptions, "app") || slices.Contains(data.ProjectOptions, "fix-1") {
 		t.Fatalf("projects = %v", data.ProjectOptions)
+	}
+}
+
+func TestDashboardExcludesFailedLaunchFromWakesAndSpend(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
+	a := app{state: t.TempDir()}
+	now := time.Now().Unix()
+	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
+		map[string]any{"event": "started", "job": "failed", "agent": "alpha", "stimulus": "prompt", "at": now},
+		map[string]any{"event": "finished", "job": "failed", "agent": "alpha", "cause": "launch_failed", "woke": false,
+			"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "at": now})
+	data := dashboardJSON(t, a, "")
+	if data.Funnel[0].Count != 0 || data.Spend.UnpricedRuns != 0 || data.Spend.Tokens.Runs != 0 {
+		t.Fatalf("failed launch counted as research: funnel %+v, spend %+v", data.Funnel, data.Spend)
+	}
+	for _, mind := range data.Minds {
+		if mind.Prompt != 0 || mind.Declined != 0 {
+			t.Fatalf("failed launch counted as a wake or decline: %+v", mind)
+		}
+	}
+	for _, day := range data.Trend {
+		if day.Runs != 0 {
+			t.Fatalf("failed launch counted as run: %+v", day)
+		}
 	}
 }

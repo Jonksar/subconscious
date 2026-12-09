@@ -40,7 +40,7 @@ built and tested against fixtures and simulation meanwhile.
 | Ledger | `ledger.jsonl`, `ledgerRow` (`state.go:289`) | **Change:** new events, see [Ledger events](#ledger-events). Append-only stays |
 | Assignment | Per note, `sha256(job) < 0.5 × need` (`value.go:799-816`); `withhold_p` re-read after the draw | **Replace** (S4): `assign.go`. Holdout per cluster, arm per rule per cluster, recorded seeds and probabilities |
 | Outcome, Cost Boundary, Missing Data | 30-minute discard window after a note (`session.after`, `value.go:288`); `apiCost{usd, known}` carries unknown | **Replace** (S5): `settle.go`, `outcome.go`. `apiCost` is reused |
-| Inference | IPW difference with a bootstrap, seed 1 (`value.go:322-351, 701-719`); Beta shrinkage | **Replace** (S6): `model.go`, `sampler.go` |
+| Inference | IPW difference with a bootstrap, seed 1 (`value.go:322-351, 701-719`); Beta shrinkage | **Replace** (S6): `multilevel.go`, `logistic.go`, `sampler.go` |
 | Evidence and Change | `learn` every 6 hours over 7 days (`value.go:864`) | **New** (S4): assignment periods, `period.go`. (S5): settlement started by hooks |
 | Trusting the Estimate | Nothing | **New** (S7, S8): `checks.go` |
 | Learning Policy | `learn` sets wake shares and need (`rules.json`); `mindStatuses` retires (`persistence.go:40`); `vary` runs after every refresh (`value.go:856`) | **Switch off** in S4. Rebuilt in stages 2 to 4 |
@@ -243,26 +243,71 @@ closed clusters, and three are checked by hand against the transcripts.
 
 ### S6. The model
 
-- `model.go`: the likelihood and priors of "Inference" for stage 1: log-scale location with period
-  effect, rule effect nested in sub-mind, arm effect per rule and period drawn around a long-run
+- `multilevel.go`: the cost likelihood and priors of "Inference" for stage 1: log-scale location
+  with period effect, rule effect nested in sub-mind, arm effect per rule and period drawn around a long-run
   effect, a cluster term shared by a cluster's outcomes, a workspace-period term, covariates; a
   log-normal likelihood with per-arm log-scale standard deviation $\sigma_a$; right-censoring;
   missing outcomes left out under the stated assumption. Conditional on the fitted effects and
   features at each draw, an arm's dollar mean is $\exp(\mu_a + \sigma_a^2/2)$, with finite location
-  and scale. These dollar means determine $G_r$, $U_r$ and $N$. Acceptance is a hierarchical
-  logistic model with the neutral and sceptical priors.
+  and scale. These dollar means determine $G_r$, $U_r$ and $N$. Acceptance in `logistic.go` is a
+  hierarchical logistic model with the neutral and sceptical priors. Rule and system acceptance effects
+  vary by period around their long-run effects, with half-normal(0.2) priors on their standard deviations.
+  Sub-mind spend accrues in proportion to main-agent cost, so a comparison's active spend is
+  its mean spend rate (spend per dollar of the outcome's cost, a Bayesian bootstrap over the
+  treated rows with an observed cost, from that period only) times the cost model's treated
+  arm mean in the same draw; a bootstrap of mean spend, or of total spend over total cost,
+  under-covers the cost's heavy tail (about 55% for a nominal 90%). For an unsettled target,
+  each draw selects one earlier period's rate (at least two periods), retaining
+  between-period variation and exact zeros, and applies it to the predicted treated mean.
+  Rule watching keeps its own denominator (all of the rule's rows) and shares the weights;
+  system spending is the non-holdout rate times the treated mean times the configured
+  non-holdout share. Unknown source spend stays unknown.
+  This exchangeable-period model predicts from observed support rather than extrapolating
+  a trend or inventing unseen positive costs; sequential replay checks its coverage.
 - `sampler.go`: Hamiltonian Monte Carlo with hand-written gradients on `gonum`, seeded, with the
   seed and inputs hash recorded. Pure Go keeps the single-binary install.
 - `simulate.go`: generates clusters, arms, heavy-tailed costs, censoring and missingness from known
   parameters. S8's calibration reuses it.
 
-Acceptance tests: simulation-based calibration (rank statistics uniform) for every reported
-quantity; recovery of a known effect in the tail and as a shift; 90% intervals cover between 86%
-and 94% over 500 simulated data sets; the same seed gives the same draws; divergence and R-hat
-limits fail the fit loudly, and a failed fit is unknown.
+Acceptance tests: every reported quantity is validated by the test that fits how it is estimated.
+Simulation-based calibration (rank statistics uniform) applies to the quantities with a prior in
+the fitted model whose truth is drawn from that prior: $G_r$, the modelled gross part of $N$, and
+the rule and system acceptance effects under the neutral prior and, on data drawn from it, the
+sceptical prior. $C_r$ and $S$ come from a Bayesian bootstrap with no prior, so rank uniformity
+is the wrong test for them; they, and hence $U_r = G_r - C_r$ and $N$, are validated by
+frequentist coverage of the true population mean. For every quantity, 90% intervals cover
+between 86% and 94% over 500 simulated data sets, and fewer than 2% of fits are rejected.
+Recovery of a known effect in the tail and as a shift; the same seed gives the same draws;
+divergence, R-hat and effective-sample-size limits on every sampled parameter and quantity
+derived from it fail the fit loudly, and a failed fit is unknown.
+
+Spend support (2026-12-08). The spend rate is a bootstrap over the treated outcomes with an
+observed cost, so its interval under-covers when they are few. Coverage of 90% intervals over
+400 prior-drawn data sets (100 each of 30, 60, 120 and 240 clusters), by the number of such
+outcomes in the target period (rule rows for C and U, non-holdout system rows for S and N):
+
+| Outcomes | C | U | S | N |
+|---|---|---|---|---|
+| under 5 | 101/119 (84.9%) | 106/119 (89.1%) | 1/1 | 1/1 |
+| 5-9 | 82/97 (84.5%) | 83/97 (85.6%) | 45/49 (91.8%) | 43/49 (87.8%) |
+| 10-14 | 56/67 (83.6%) | 59/67 (88.1%) | 51/57 (89.5%) | 52/57 (91.2%) |
+| 15-19 | 42/46 (91.3%) | 42/46 (91.3%) | 51/55 (92.7%) | 50/55 (90.9%) |
+| 20-29 | 53/63 (84.1%) | 56/63 (88.9%) | 31/36 (86.1%) | 31/36 (86.1%) |
+| 30-39 | 3/4 | 3/4 | 60/66 (90.9%) | 56/66 (84.8%) |
+| 40-59 | | | 31/33 (93.9%) | 31/33 (93.9%) |
+| 60 and more | | | 85/99 (85.9%) | 84/99 (84.8%) |
+
+Pooled, C covers 84.5% below 15 outcomes and 86.7% from 15 (U 87.6% and 89.4%); S covers
+89.6% from 10. The `spend support` check therefore shows C, U, S and N only when every
+source period has at least 15 treated outcomes with an observed cost, and reports the count
+and the minimum as evidence. The buckets hold 30-120 data sets each, so their own
+differences are mostly noise; C sits at the lower edge of the band even above the minimum.
 
 Live check: fit the simulated week sized like this machine's (about 500 clusters, 38 rules) in
-under 5 minutes; report the smallest detectable $G_r$ and $N$ at that size.
+under 8 minutes; report the smallest detectable $G_r$ and $N$ at that size. The limit was 5
+minutes with four chains. Production samples eight, because four rejected 3.8% of calibration fits
+once every raw parameter was gated; eight reject 0.07% and take 5 min 56 s here. The fit runs in
+the detached worker, never in a hook.
 
 ### S7. Checks observed directly
 
@@ -284,11 +329,78 @@ checks report honestly, including "not yet shown".
 
 ### S9. Report
 
-`subconscious estimate` and the dashboard show $G_r$, $C_r$, $U_r$, learning cost, $N$, and every
-check. `value.go`'s estimator, `value.json`, `value-history.jsonl` and `subconscious value` are
-removed. `status.md`, `how-it-works.md` and `model.md` are brought up to date.
+The report lands in the existing analytics dashboard (`subconscious dashboard`, the rule-value
+board from PR 27), built from the live ledger and never from synthetic data. `subconscious
+estimate` prints the same payload. The dashboard shows:
 
-Live check: the dashboard on `127.0.0.1:7843` shows the estimate and checks from live clusters.
+- per rule and for the system: $G_r$, $C_r$, $U_r$, learning cost and $N$ with posterior intervals;
+- each number's status, trusted or unknown, and when unknown the check or guard that blocks it;
+- every check in "Trusting the Estimate" with pass, fail or not yet shown, and its evidence;
+- the [orchestrator acceptance](#orchestrator-acceptance) results: coverage reconciliation (A1 to
+  A4) and billed-usage accuracy (B1 to B3), with their current numbers.
+
+Cached-report validation and trust labels follow the [dashboard runbook](../inventor-utility.md#dashboard).
+
+`value.go`'s estimator, `value.json`, `value-history.jsonl` and `subconscious value` are removed.
+`status.md`, `how-it-works.md` and `model.md` are brought up to date.
+
+Live check: the orchestrator opens the running dashboard (`http://127.0.0.1:8765`) in the browser
+on the live ledger and verifies each panel against `subconscious estimate` and the raw logs before
+S9 is called done. The coverage and accuracy panels are added to the dashboard as their slices
+land (S1, S3, S5), so they can be reviewed before the estimate exists.
+
+## Abstract modules
+
+Owner direction (2026-12-07): build each technique as a domain-neutral module named after the
+established method it implements, and prefer an existing library or a published method over an
+invention. A proven concept comes with known properties, known failure modes and reference
+implementations to validate against.
+
+The statistical code knows units, arms, outcomes and costs. It does not know rules, notes,
+sub-minds or sessions. The adapter in `estimate.go` translates settled outcomes from `settle.go`
+for the models, and `report.go` builds the report.
+
+| Module | Established concept | Design section it serves | Generic interface |
+|---|---|---|---|
+| `assign` | Cluster-randomised trial with Bernoulli assignment, keyed-hash draws, sample-ratio-mismatch audit | Assignment, Assignment audit | unit id, factor, probabilities → arm, recorded draw |
+| `sampler` | NUTS (Hoffman and Gelman), split R-hat and effective sample size (Vehtari et al.) | Inference | log density and gradient → draws, diagnostics |
+| `model` | Multilevel (hierarchical) regression with partial pooling; censored likelihood (Tobit / survival) | Inference, Missing Data | rows of unit, group, arm, outcome, censoring → posterior of arm contrasts |
+| `guard` | Equivalence and non-inferiority testing by region of practical equivalence (ROPE) | Outcome guards, Guard form | posterior draws, margin → pass, fail, not shown |
+| `sensitivity` | Delta adjustment and tipping-point analysis for missing data | Missing Data | fitted model, per-arm shifts → smallest shift that flips a decision |
+| `calibrate` | Simulation-based calibration (Talts et al.), A/A testing, cluster bootstrap, operating characteristics of a sequential rule by replay | Trusting the Estimate | decision rule, data or simulator → error rates, coverage |
+| `power` | Minimum detectable effect for a cluster-randomised design, with intraclass correlation | Power, Workspace dependence | variance components, sizes → detectable effect |
+| `policy` (stage 2) | Bayesian bandit: probability-matching (Thompson) allocation with a floor and a ceiling, posterior-threshold stopping | Calls, Withholding, Wakes | posterior per arm → allocation probabilities, decisions |
+| `budget` (stage 2) | Budgeted exploration (knapsack-constrained sampling) | Exploration budget | costs, cap → sampling shares |
+
+Current checks use published examples, worked formulas and simulated data; they do not
+establish agreement with an independent statistical implementation.
+
+**Library review (2026-12-07).** Three reviews found no maintained pure-Go library that replaces a
+module, so the reuse is of established methods and reference formulas:
+
+- Sampler: no Go NUTS with adaptation, divergence counts and a seedable generator (infergo lacks
+  all three; gonum has random-walk Metropolis only; Stan needs a toolchain or a browser WASM
+  host). Keep ours. Bulk and tail effective sample size (Vehtari et al.) are part of the fit
+  gate. A posterior comparison with CmdStan on simulated data remains future development-only
+  validation.
+- Statistics: gonum supplies chi-square, Kolmogorov-Smirnov, moments and quantiles. Equivalence
+  tests, delta adjustment, power, calibration and the censored likelihood are small modules
+  checked in Go against definitions, worked formulas, a published ICC example and simulation
+  calibration/coverage. No independent R/Stan comparison or R/Stan-generated reference fixture
+  is committed.
+- Git: `go-git` reads linked worktrees fully only in its v6 beta, has no squash-merge detection
+  and adds a large dependency tree to replace four file reads. Keep the file reader; a reftable
+  repository reports the task as unknown. Acceptance shells out to `gh`, then `git cherry`.
+- Prices: every public table (LiteLLM, models.dev, OpenRouter, genai-prices) lacks dated rows or
+  fills missing prices with guesses, which breaks "unknown stays unknown". Keep the card. Compare
+  it with LiteLLM in an offline check that reports differences and never changes a price.
+- Transcripts: no specification exists. `ccusage` is a cross-check for totals only.
+
+S6's code was regrouped along these lines on 2026-12-07: `sampler.go`, `design.go`,
+`density.go`, `multilevel.go`, `logistic.go` and `bootstrap.go` are generic, and `estimate.go` is
+the only adapter. Executable reference and group-label invariance tests verify domain-neutral
+behavior. `make lint`, also run by `make test`, executes `scripts/lint-statistical-domain.sh`
+and rejects product vocabulary in all eleven generic statistical modules listed there.
 
 ## Orchestrator acceptance
 
@@ -384,6 +496,16 @@ Each has the answer this plan proceeds on.
    `SUBCONSCIOUS_VARY` is dropped.
 6. **Old estimator during stage 1.** It keeps printing until S9 and drives nothing after S4.
 7. **Note `action` field and judge sampling** stay as they are until stage 2 and the follow-up tasks.
+8. **Fix-up work on an accepted task.** The triggering task always belongs to its rule's cohort,
+   exactly once, alongside the other open admitted tasks; the cohort is never empty. Acceptance
+   before rule eligibility still counts as accepted at the rule window's end, in both arms. Cost
+   after eligibility remains part of the rule outcome even when the triggering task was accepted
+   earlier.
+9. **Utility per wake.** Divide the target-period utility by each rule's observed wakes per
+   eligible cluster in its latest assignment period with complete settled rule-cost windows.
+   Use only those complete windows for both counts, exclude failed launches, and report the
+   wake-rate period. Censored or missing windows do not supply a wake rate. With no complete
+   period, utility per wake stays unknown. Displayed cluster counts cover all periods.
 
 ## Later stages
 
@@ -407,5 +529,11 @@ per-sub-mind note templates.
 
 Workers: Codex `gpt-6.2-sol` through `cx run`, one worktree per slice. Both Codex accounts report
 `usage_limit_reached` until 09:38 on 10 December 2026, so until then slices are implemented by the
-`builder` fallback and reviewed in the orchestrating session. Every slice goes through the
-no-mistakes gate on the Mac Studio, one gate at a time, and is squash-merged when green.
+`builder` fallback (Opus 5.5) and reviewed in the orchestrating session.
+
+Gating (owner, 2026-12-07): development is gated as a single pull request. The plan and S2 were
+already in their own gates and finish there. Every other slice is reviewed and live-checked by the
+orchestrator, then merged into the integration branch `feat/trusted-estimate`, which goes through
+one no-mistakes gate on the homeserver (bundle route) when stage 1 is complete. Installing a build
+to `~/.local/bin` before that gate is limited to observe-only slices (S1 to S3); S4, which changes
+what the main agent receives, is installed only from the gated, merged build.

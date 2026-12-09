@@ -29,7 +29,7 @@ type dashboardPayload struct {
 	Minds            []dashboardMind  `json:"minds"`
 	Causes           []dashboardCause `json:"causes"`
 	Utility          dashboardUtility `json:"utility"`
-	Value            dashboardValue   `json:"value"`
+	Estimate         cachedEstimate   `json:"estimate"` // read from estimate.json, never computed here
 
 	LedgerRows      int        `json:"ledger_rows"`
 	UnreadableLines int        `json:"unreadable_lines"`
@@ -139,7 +139,7 @@ func (a app) dashboardLedger() ([]ledgerRow, int, error) {
 	return a.ledgerRows(false)
 }
 
-func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayload, error) {
+func (a app) dashboardData(filter dashboardFilter, now time.Time, estimate cachedEstimate) (dashboardPayload, error) {
 	basis, days := filter.Basis, filter.Days
 	rows, unreadable, err := a.dashboardLedger()
 	if err != nil {
@@ -249,6 +249,9 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	analytics := newDashboardAnalytics(colors, filter.Mind)
 	windowed := map[string][]recordJob{}
 	for _, job := range jobs {
+		if job.Finished != nil && job.Finished.launchFailed() {
+			continue
+		}
 		if !filter.matches(job.Name, job.Project) {
 			continue
 		}
@@ -365,7 +368,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time) (dashboardPayl
 	data.Utility = dashboardEvidence(rows, filter, dayIndex, jobIndex)
 	analytics.finish(&data)
 
-	data.Value = a.dashboardValue()
+	data.Estimate = estimate
 	return data, nil
 }
 

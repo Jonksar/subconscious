@@ -24,6 +24,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       removeAttribute(key) { delete this.attributes[key]; },
       addEventListener(key, listener) { this.events[key] = listener; },
       after() {},
+      focus() { this.focused = true; },
       remove() { this.removed = true; },
       querySelector(selector) {
         return this.children.find((child) => selector[0] === "." ? child.className === selector.slice(1) : child.tag === selector)
@@ -210,76 +211,169 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal(feedbackSVG.children.some((el) => /target|needed|persists|probation/i.test(el.textContent)), false);
 
 
-  const value = {
-    latest: {
-      generated: "2026-12-03T10:00:00Z",
-      utility_usd_per_wake: .01, note_value_usd: { mean: .1, lo: 0, hi: .2 }, note_value_basis: "withheld",
-      unknown: ["research cost unknown"],
-      rules: [
-        { sub_mind: "valued", stimulus: "prompt", utility_usd_per_wake: [0, .01, .02] },
-        { sub_mind: "unpriced", stimulus: "prompt", utility_usd_per_wake: null },
-      ],
+
+  // The estimate tab renders the cached report only. Unknown is "Unknown" with
+  // its reason, never $0; a status chip names its class; blocked-by shows on
+  // hover and in a details row.
+  const texts = (row) => row.children.map((cell) => cell.textContent);
+  poll();
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "missing", reason: "no estimate yet: run subconscious estimate --refresh" } });
+  assert.equal($("estimate-cache").hidden, false);
+  assert.match($("estimate-cache").textContent, /no estimate yet/);
+  assert.equal($("system-n").textContent, "Unknown");
+  assert.equal($("system-status").textContent, "unknown");
+  assert.equal($("rule-rows").children[0].children[0].textContent, "No estimate yet");
+  const unknown = (reason) => ({ mean: null, lo: null, hi: null, status: "unknown", blocked_by: [], reason });
+  const known = (mean, status = "unknown", blocked_by = []) => ({ mean, lo: mean - 1, hi: mean + 1, status, blocked_by });
+  const report = (fields) => ({
+    generated: new Date().toISOString(), window: ["2026-11-23T00:00:00Z", "2026-12-07T00:00:00Z"], inputs: "0123456789abcdef",
+    experiment: { period: 2, learning: true, settings: { holdout_p: 0.1, withhold_p: 0.3, horizon_days: 7 } },
+    model: { seed: 1 }, waiting: null, rules: [], checks: [],
+    system: {
+      n: unknown("no model fit"), gross: unknown("no model fit"), holdout_mean: unknown("no complete holdout outcome"),
+      non_holdout_mean: unknown("no complete non-holdout outcome"), mean_spend: unknown("no model fit"), h: 0.1,
+      clusters: { complete: 0, censored: 0, missing: 0 }, clusters_per_arm: { holdout: 0, "non-holdout": 0 },
+      status: "unknown", blocked_by: [],
     },
-    history: [
-      { at: "2026-12-01", utility_usd_per_wake: .01, note_value_basis: "withheld", valued_rules: 1, total_rules: 2, unknown: ["research cost unknown"] },
-      { at: "2026-12-02", utility_usd_per_wake: .02, note_value_basis: "withheld", valued_rules: 2, total_rules: 2 },
-      { at: "2026-12-03", utility_usd_per_wake: .03, note_value_basis: "withheld" },
-    ],
-  };
-  poll();
-  await succeed(requests.at(-1), true, 0, { value });
-  assert.match($("value-summary").textContent, /per 1,000 wakes among valued rules/);
-  assert.match($("value-summary").textContent, /1 of 2 rules valued, incomplete coverage/);
-  assert.match($("value-summary").textContent, /Unknown: research cost unknown/);
-  const valueTitles = $("value-trend").children.filter((el) => el.tag === "circle").map((el) => el.querySelector("title").textContent);
-  assert.match(valueTitles[0], /among valued rules.*1 of 2 rules valued, incomplete coverage.*Unknown: research cost unknown/);
-  assert.match(valueTitles[1], /among valued rules.*2 of 2 rules valued/);
-  assert.doesNotMatch(valueTitles[1], /incomplete|Unknown/);
-  assert.match(valueTitles[2], /among valued rules.*Rule coverage unavailable/);
-  assert.equal($("value-rows").children[1].children[4].textContent, "Unknown");
-  assert.equal($("value-rows").children[0].children[8].textContent, "—");
-  assert.equal($("value-rows").children[1].children[8].textContent, "research, attention, judging cost");
-  // The headline is the latest report's utility per 1,000 wakes, sign in words and color.
-  const tones = (id) => ["gain", "loss"].filter((name) => $(id).classList.contains(name));
-  assert.equal($("net-verdict").textContent, "▲ Saving money");
-  assert.equal($("net").textContent, "+$10.00");
-  assert.deepEqual(tones("net"), ["gain"]);
-  assert.match($("net-detail").textContent, /^1 of 2 rules valued · Report /);
-  assert.doesNotMatch($("net-detail").textContent, /Invalid Date/);
-  poll();
-  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, utility_usd_per_wake: -.005 } } });
-  assert.equal($("net-verdict").textContent, "▼ Costing money");
-  assert.equal($("net").textContent, "-$5.00");
-  assert.deepEqual(tones("net-verdict"), ["loss"]);
-  // A note-value basis change starts a new trend: older reports measured a different G.
-  poll();
-  await succeed(requests.at(-1), true, 0, {
-    value: {
-      latest: { ...value.latest, note_value_basis: "randomised: withheld minus delivered" },
-      history: [
-        { at: "2026-11-29", utility_usd_per_wake: 1000, unknown: ["missing basis history"] },
-        { at: "2026-11-30", utility_usd_per_wake: -1000, note_value_basis: "", unknown: ["empty basis history"] },
-        { at: "2026-12-01", utility_usd_per_wake: .5, note_value_basis: "observational: used notes" },
-        { at: "2026-12-02", utility_usd_per_wake: .02, note_value_basis: "randomised: earlier contrast" },
-        { at: "2026-12-03", utility_usd_per_wake: .01, note_value_basis: "randomised: withheld minus delivered" },
-      ],
+    acceptance: {
+      coverage: {
+        files_read: 2, main_files: 1, subagent_files: 1, unreadable_files: [], assistant_lines: 5, steps: 4,
+        skipped: { synthetic: 1 }, step_buckets: [{ name: "in a measured cluster window", count: 3, unknown_count: 1, priced_usd: 2 },
+          { name: "session with no segment_started", count: 1, unknown_count: 0, priced_usd: 1 }],
+        step_total: { name: "total", count: 4, unknown_count: 1, priced_usd: 3 }, spend_buckets: [], spend_total: { name: "total", count: 0 },
+      },
+      accuracy: { models: [{ model: "unlisted", steps: 2, priced_steps: 0, unknown_share: 1, priced_usd: 0 }],
+        price_rows_in_use: [], models_without_row: ["unlisted"] },
+      items: [{ name: "B models with a price row", status: "gap", number: 1, detail: "unlisted" },
+        { name: "A4 closed clusters settled", status: "not yet measurable", detail: "0 settled" }],
     },
+    ...fields,
   });
-  assert.match($("value-summary").textContent, /down from \+\$20\.00 at the first of 2 randomised reports/);
-  const comparableValueDots = $("value-trend").children.filter((el) => el.tag === "circle");
-  assert.equal(comparableValueDots.length, 2);
-  const comparableValueTitles = comparableValueDots.map((el) => el.querySelector("title").textContent);
-  assert.match(comparableValueTitles[0], /\+\$20\.00 per 1,000 wakes/);
-  assert.match(comparableValueTitles[1], /\+\$10\.00 per 1,000 wakes/);
-  assert.doesNotMatch(comparableValueTitles.join("\n"), /missing basis history|empty basis history/);
   poll();
-  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, unknown: [] } } });
-  assert.match($("value-summary").textContent, /1 of 2 rules valued, incomplete coverage/);
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "current", report: report({
+    waiting: { reason: "no settled clusters yet", clusters_started: 2, clusters_closed: 0, first_clusters_can_close: "2026-12-15T10:00:00Z" },
+  }) } });
+  assert.equal($("estimate-cache").hidden, true);
+  assert.equal($("estimate-empty").hidden, false);
+  assert.match($("estimate-empty").textContent, /no settled clusters yet\. 2 clusters started, 0 closed\. The first clusters can close from/);
+  assert.equal($("system-n").textContent, "Unknown");
+  assert.equal($("system-detail").textContent, "Per cluster, 90% interval · h 0.1");
+  assert.equal($("system-spend-detail").textContent, "Per cluster, holdouts at zero");
+  assert.match($("net-detail").textContent, /^Estimate /);
+  const renderedText = (element) => [element.textContent, ...element.children.map(renderedText)].join(" ");
+  for (const [quantity, caption] of [["system-n", "system-detail"], ["system-spend", "system-spend-detail"], ["net", "net-detail"]])
+    assert.equal((renderedText($(quantity)) + " " + renderedText($(caption))).split("no model fit").length - 1, 1);
+  assert.equal($("rule-rows").children[0].children[0].textContent, "No rule has become eligible yet");
+  assert.deepEqual(texts($("step-buckets").children.at(-1)), ["total", "4", "1", "$3.00"]);
+  assert.equal($("step-buckets").children.at(-1).className, "total");
+  assert.deepEqual(texts($("model-rows").children[0]), ["unlisted", "2", "0", "100%", "$0.00"]);
+  assert.equal($("acceptance-rows").children[0].children[1].children[0].className, "chip gap");
+  assert.equal($("acceptance-rows").children[1].children[1].children[0].className, "chip not-yet-measurable");
+  assert.match($("price-rows").textContent, /Models without a row: unlisted\./);
   poll();
-  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, unknown: [], rules: value.latest.rules.slice(0, 1) } } });
-  assert.match($("value-summary").textContent, /1 of 1 rules valued/);
-  assert.doesNotMatch($("value-summary").textContent, /incomplete coverage|Unknown:/);
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "stale", reason: "the ledger changed after this estimate was generated", report: report({
+    system: { ...report({}).system, n: known(2.5, "unknown", ["balance (system): not shown"]), status: "unknown", blocked_by: ["balance (system): not shown"],
+      clusters: { complete: 40, censored: 2, missing: 1 } },
+    rules: [
+      { rule: "ma/prompt", g: known(1), c: known(0.5), u: known(0.5), learning_cost: known(0.1),
+        utility_per_wake: known(0.25), clusters_per_arm: { delivered: 30, withheld: 31 }, status: "unknown",
+        blocked_by: ["estimate cache is stale: the ledger changed after this estimate was generated"] },
+      { rule: "mb/turns", g: known(3), c: unknown("an operating cost is unknown"), u: unknown("an operating cost is unknown"),
+        learning_cost: unknown("a value is unknown"), utility_per_wake: unknown("an operating cost is unknown"),
+        clusters_per_arm: { delivered: 3, withheld: 2 }, status: "unknown", blocked_by: ["placebo (mb/turns): fail"] },
+    ],
+    checks: [
+      { name: "balance", scope: "system", status: "not shown", reason: "12 and 14 outcomes per arm, need 30", evidence: { splits: 0 }, blocks: ["*"] },
+      { name: "placebo", scope: "mb/turns", status: "fail", reason: "spend before eligibility differs", evidence: { p: 0.0002 }, blocks: ["G/mb/turns", "U/mb/turns"] },
+      { name: "cluster size", scope: "system", status: "pass", evidence: { clusters: 43 }, blocks: ["*"] },
+    ],
+  }) } });
+  assert.equal($("estimate-cache").hidden, false);
+  assert.match($("estimate-cache").textContent, /old: the ledger changed/);
+  assert.equal($("system-n").textContent, "+$2.50 (+$1.50 to +$3.50)");
+  assert.equal($("system-status").className, "chip unknown");
+  assert.match($("system-blocked").textContent, /Not trusted\. Blocked by balance \(system\): not shown/);
+  assert.equal($("system-clusters").textContent, "40 · 2 · 1");
+  // The Activity headline reads the same N and shows no sign until it is trusted.
+  assert.equal($("net-verdict").textContent, "Not trusted yet");
+  assert.equal($("net").textContent, "+$2.50");
+  assert.deepEqual(["gain", "loss"].filter((name) => $("net").classList.contains(name)), []);
+  const ruleRows = $("rule-rows").children;
+  assert.equal(ruleRows.length, 4);
+  assert.equal(ruleRows[0].children[7].children[0].className, "chip unknown");
+  assert.match(ruleRows[0].attributes.title, /estimate cache is stale/);
+  assert.match(ruleRows[1].children[0].textContent, /estimate cache is stale/);
+  assert.equal(ruleRows[2].children[2].textContent, "Unknown");
+  assert.equal(ruleRows[2].children[2].children[0].children[1].textContent, "an operating cost is unknown");
+  assert.doesNotMatch(texts(ruleRows[2]).join(" "), /\$0\.00/);
+  assert.equal(ruleRows[2].children[7].children[0].className, "chip unknown");
+  assert.equal(ruleRows[2].attributes.title, "Blocked by placebo (mb/turns): fail");
+  assert.equal(ruleRows[3].className, "details");
+  assert.equal(ruleRows[3].children[0].textContent, "Blocked by placebo (mb/turns): fail");
+  const checkRows = $("check-rows").children;
+  assert.deepEqual(checkRows.map((row) => row.children[2].children[0].className), ["chip not-shown", "chip fail", "chip pass"]);
+  assert.equal(checkRows[0].children[4].textContent, "all learning decisions");
+  assert.match(checkRows[1].children[3].textContent, /^p 0\.0002$/);
+  assert.equal(checkRows[1].children[3].children[0].textContent, "spend before eligibility differs");
+  // Tabs: Estimate first, Activity keeps the existing board.
+  assert.equal($("panel-estimate").hidden, false);
+  assert.equal($("panel-activity").hidden, true);
+  $("tab-activity").events.click();
+  assert.equal($("panel-activity").hidden, false);
+  assert.equal($("panel-estimate").hidden, true);
+  assert.equal($("tab-activity").attributes["aria-selected"], "true");
+  $("tab-activity").events.keydown({ key: "ArrowRight" });
+  assert.equal($("panel-estimate").hidden, false);
   poll();
-  await succeed(requests.at(-1), true, 0, { value: { ...value, latest: { ...value.latest, utility_usd_per_wake: null, rules: value.latest.rules.slice(1) } } });
-  assert.match($("value-summary").textContent, /Utility is unknown.*0 of 1 rules valued, incomplete coverage.*Unknown: research cost unknown/);
+  const mixedReport = report({});
+  const blockedNumber = (mean, reason, blocker) => ({ ...known(mean, "unknown", [blocker]), reason });
+  mixedReport.system = {
+    ...mixedReport.system,
+    n: blockedNumber(2, "N is not ready", "balance (system): not shown"),
+    gross: known(3, "trusted"),
+    holdout_mean: blockedNumber(4, "holdout is descriptive", "holdout coverage: gap"),
+    non_holdout_mean: { ...unknown("no complete non-holdout outcome"), blocked_by: ["non-holdout coverage: gap"] },
+    mean_spend: blockedNumber(1, "spend is incomplete", "spend coverage: gap"),
+    status: "trusted", blocked_by: [],
+  };
+  mixedReport.rules = [{
+    rule: "ma/prompt", g: known(3, "trusted"), c: blockedNumber(1, "C is incomplete", "cost coverage: gap"),
+    u: blockedNumber(2, "U is not ready", "acceptance (ma/prompt): fail"),
+    learning_cost: { ...unknown("learning cost missing"), blocked_by: ["learning coverage: gap"] },
+    utility_per_wake: blockedNumber(0.5, "wake count is incomplete", "wake coverage: gap"),
+    clusters_per_arm: { delivered: 30, withheld: 31 }, status: "unknown", blocked_by: [],
+  }];
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "current", report: mixedReport } });
+  function quantityShown(element, value) {
+    assert.match(element.textContent, value.mean == null ? /^Unknown$/ : /\$/);
+    const detail = element.children[0];
+    assert.equal(detail.className, "quantity-detail");
+    assert.equal(detail.children[0].textContent, value.status);
+    assert.equal(detail.children[0].className, "chip " + value.status);
+    assert.deepEqual(detail.children.slice(1).map((child) => child.textContent), [
+      ...(value.reason ? [value.reason] : []),
+      ...(value.blocked_by.length ? ["Blocked by " + value.blocked_by.join("; ")] : []),
+    ]);
+  }
+  for (const [id, key] of [["system-n", "n"], ["system-gross", "gross"], ["system-holdout", "holdout_mean"],
+    ["system-non-holdout", "non_holdout_mean"], ["system-spend", "mean_spend"], ["net", "n"]])
+    quantityShown($(id), mixedReport.system[key]);
+  const mixedRule = $("rule-rows").children[0];
+  for (const [index, key] of ["g", "c", "u", "learning_cost", "utility_per_wake"].entries())
+    quantityShown(mixedRule.children[index + 1], mixedReport.rules[0][key]);
+  assert.equal($("net-verdict").textContent, "Not trusted yet");
+  assert.equal($("net").classList.contains("gain"), false);
+  poll();
+  const trustedReport = report({});
+  trustedReport.system = { ...trustedReport.system, n: known(-0.5, "trusted"), status: "trusted" };
+  trustedReport.rules = [{ rule: "ma/prompt", g: known(1, "trusted"), c: known(0.5, "trusted"), u: known(0.5, "trusted"), learning_cost: known(0.1, "trusted"),
+    utility_per_wake: known(0.25, "trusted"), clusters_per_arm: { delivered: 30, withheld: 31 }, status: "trusted", blocked_by: [] }];
+  await succeed(requests.at(-1), true, 0, { estimate: { cache: "current", report: trustedReport } });
+  assert.equal($("net-verdict").textContent, "▼ Costing money");
+  assert.equal($("net").textContent, "-$0.50");
+  assert.ok($("net").classList.contains("loss"));
+  assert.equal($("system-status").className, "chip trusted");
+  assert.equal($("system-blocked").textContent, "");
+  assert.equal($("rule-rows").children[0].children[7].children[0].className, "chip trusted");
+  assert.equal($("rule-rows").children[0].attributes.title, undefined);
 });

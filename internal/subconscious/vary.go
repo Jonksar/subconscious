@@ -1,3 +1,6 @@
+// Nothing calls vary since the experiment took over learning (S4): variants
+// return in a later stage, decided at period starts. The code stays for that.
+
 package subconscious
 
 import (

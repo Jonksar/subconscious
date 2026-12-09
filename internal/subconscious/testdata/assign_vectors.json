@@ -1,0 +1,11 @@
+{
+  "about": "Keyed-hash draws: HMAC-SHA256(seed, parts joined with 0x00); the first 8 bytes as a big-endian uint64, its top 53 bits divided by 2^53. Computed independently with Python's hmac module.",
+  "vectors": [
+    {"seed": "0000000000000000000000000000000000000000000000000000000000000000", "parts": ["c1", "holdout"], "u": 0.46880786053763146},
+    {"seed": "0000000000000000000000000000000000000000000000000000000000000000", "parts": ["c1", "research\u0000prompt"], "u": 0.8613910362684993},
+    {"seed": "0f1e2d3c4b5a69788796a5b4c3d2e1f000112233445566778899aabbccddeeff", "parts": ["c1", "holdout"], "u": 0.883082726540578},
+    {"seed": "0f1e2d3c4b5a69788796a5b4c3d2e1f000112233445566778899aabbccddeeff", "parts": ["c1", "research\u0000word:deadlock"], "u": 0.6383488908828368},
+    {"seed": "0f1e2d3c4b5a69788796a5b4c3d2e1f000112233445566778899aabbccddeeff", "parts": ["4a3f00c2d1e0b9a8", "research\u0000turns"], "u": 0.20915867426180024},
+    {"seed": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "parts": ["", ""], "u": 0.3897827372259546}
+  ]
+}

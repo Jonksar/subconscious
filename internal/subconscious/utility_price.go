@@ -93,16 +93,9 @@ func priceAPICall(c replayCall, book priceBook) (float64, priceRate, error) {
 	if rate == nil || rate.Basis != "api" {
 		return 0, priceRate{}, fmt.Errorf("has no dated API rate for billed model %q", c.Model)
 	}
-	write60 := 0.0
-	if *c.Write60 > 0 {
-		if rate.CacheWrite1h == nil {
-			return 0, priceRate{}, fmt.Errorf("has one-hour cache writes but no matching rate")
-		}
-		write60 = *rate.CacheWrite1h
+	usd, tier, err := rate.usd(*c.Input, *c.Read, *c.Write5, *c.Write60, *c.Output)
+	if err != nil {
+		return 0, priceRate{}, err
 	}
-	usd := (float64(*c.Input)*rate.Input + float64(*c.Read)*rate.CacheRead + float64(*c.Write5)*rate.CacheWrite + float64(*c.Write60)*write60 + float64(*c.Output)*rate.Output) / 1e6
-	if !money(usd) {
-		return 0, priceRate{}, fmt.Errorf("would produce an invalid cost")
-	}
-	return usd, *rate, nil
+	return usd, tier, nil
 }

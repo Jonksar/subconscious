@@ -37,7 +37,7 @@ func (a app) writeFollowups(session string, pending []followup) error {
 }
 
 func (a app) scheduleFollowups(session string, pending *[]followup, tool bool, live func() map[string]bool) bool {
-	if !tool || pending == nil || followupTurns() <= 0 {
+	if !tool || pending == nil || followupTurns() <= 0 || !a.learningEnabled() {
 		return false
 	}
 	changed := false
@@ -58,6 +58,9 @@ func (a app) scheduleFollowups(session string, pending *[]followup, tool bool, l
 }
 
 func (a app) startFollowup(session string, pending followup, live func() map[string]bool) bool {
+	if !a.learningEnabled() {
+		return false
+	}
 	if pending.Job == "" || pending.Job != safeSession(pending.Job) || !validAgent.MatchString(pending.Agent) {
 		return true // An invalid queue entry cannot run.
 	}
@@ -77,7 +80,6 @@ func (a app) startFollowup(session string, pending followup, live func() map[str
 }
 
 func (a app) runFollowup(runDir string) error {
-	defer a.refreshLearning()
 	// Wait for the hook to remove this entry from the queue and publish the PID.
 	lock, err := a.lockState()
 	if err != nil {
@@ -99,6 +101,10 @@ func (a app) runFollowup(runDir string) error {
 			a.releaseSlot(followupLock(work.Session, work.Agent))
 		}
 	}()
+	if !a.learningEnabled() {
+		lock.Close()
+		return nil
+	}
 	// A hook may have stopped after spawning us but before saving the queue.
 	pending, err := a.readFollowups(work.Session)
 	if err == nil {
@@ -126,6 +132,9 @@ func (a app) runFollowup(runDir string) error {
 	if work.Tries == 0 && messages < 3 && nowSeconds()-work.Delivered < noteTTL.Seconds() {
 		return a.retryFollowup(work)
 	}
+	if !a.learningEnabled() {
+		return nil
+	}
 	answer := verdict{Verdict: "unclear", Reason: "The transcript after delivery is unavailable."}
 	if excerptErr == nil {
 		answer, err = a.judgeNote(start, note, message, excerpt)
@@ -152,6 +161,9 @@ func (a app) retryFollowup(work followupWork) error {
 		return err
 	}
 	defer lock.Close()
+	if !a.learningEnabled() {
+		return nil
+	}
 	pending, err := a.readFollowups(work.Session)
 	if err != nil {
 		return err

@@ -44,6 +44,8 @@ printf '%s' '{"repeats":false,"useful":true,"kind":"existing-work","claim":"Pres
 }
 
 func TestReviewContinuesAfterMeteringStartCannotAppend(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	a := app{state: t.TempDir()}
 	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -99,6 +101,8 @@ func TestMeteringFinishWithoutStartCountsOnce(t *testing.T) {
 }
 
 func TestFollowupRetriesWhenJudgeAndMeteringFail(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	for _, phase := range []string{"start", "finish"} {
 		t.Run(phase, func(t *testing.T) {
 			h := newHookHarness(t)
@@ -137,6 +141,8 @@ func TestFollowupRetriesWhenJudgeAndMeteringFail(t *testing.T) {
 }
 
 func TestReviewContinuesAfterJudgeAndMeteringFinishFail(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	a := app{state: t.TempDir()}
 	workerEnv(t)
 	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)

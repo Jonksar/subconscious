@@ -43,6 +43,7 @@ type hookEvent struct {
 	ToolResponse   json.RawMessage `json:"tool_response"`
 	Source         string          `json:"source"`
 	Model          json.RawMessage `json:"model"`
+	ToolUseID      string          `json:"tool_use_id"`
 }
 
 func safeSession(session string) string {
@@ -108,6 +109,7 @@ func (a app) runHook(name string, in io.Reader, out, stderr io.Writer) {
 	if event.Session == "" || os.Getenv(childEnv) != "" {
 		return
 	}
+	defer a.scheduleSettle() // starts settlement detached when a window has ended; never waits
 	if name == "session" {
 		if err := a.recordSegment(*event); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -149,6 +151,10 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	}
 	defer lock.Close()
 	contractErr := a.recordSighting(event)
+	recoveryErr := a.recoverContract()
+	exp, expErr := a.readExperiment()
+	contractErr = errors.Join(contractErr, recoveryErr, expErr)
+	exp.Learning = exp.Learning && !learningOff() // the switch holds before any hook records it
 	session := safeSession(event.Session)
 	state, stateErr := a.readSession(session)
 	live := sync.OnceValue(a.liveLocks)
@@ -164,15 +170,19 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	if queueErr == nil {
 		queue = &pending
 	}
-	changed := a.scheduleFollowups(session, queue, via == "tool", live)
 	before := len(pending)
-	text := a.deliver(session, via, queue)
+	var text string
+	var changed bool
+	if recoveryErr == nil && expErr == nil {
+		changed = a.scheduleFollowups(session, queue, via == "tool", live)
+		text = a.deliver(session, via, queue, exp)
+	}
 	if changed || len(pending) != before {
 		_ = a.writeFollowups(session, pending)
 	}
 	if stateErr == nil {
-		if tool || enabled {
-			err = a.start(event, tool, enabled, &state, live)
+		if recoveryErr == nil && expErr == nil && (tool || enabled) {
+			err = a.start(event, tool, enabled, &state, live, exp)
 		}
 		_ = a.writeSession(session, state)
 	}
@@ -202,7 +212,7 @@ func (a app) spawnDetached(command, runDir string) (int, error) {
 	return pid, nil
 }
 
-func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, live func() map[string]bool) error {
+func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, live func() map[string]bool, exp experiment) error {
 	var prompt string
 	var long bool
 	if !tool {
@@ -234,6 +244,14 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	recent := sync.OnceValue(func() string { return recentWork(event.TranscriptPath) })
 	limit := parallelLimit()
 	session := safeSession(event.Session)
+	now := roundSeconds(a.clock())
+	assignment := a.contextAssignment(exp, session, event.Cwd, now)
+	if assignment.store.err != nil {
+		return assignment.store.err
+	}
+	if assignment.holdout() { // a holdout evaluates no stimulus; its turn counters stand still
+		return nil
+	}
 	var liveSnapshot map[string]bool
 	var groupBytes [8]byte
 	if _, err := rand.Read(groupBytes[:]); err != nil {
@@ -280,6 +298,23 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		}
 		stimuli[mind.Name] = stimulus{wake, steps}
 	}
+	// Every stimulus that occurs makes its rule eligible, before the parallel
+	// limit and the locks decide whether research starts.
+	for _, mind := range agents {
+		candidate, occurred := stimuli[mind.Name]
+		if !occurred {
+			continue
+		}
+		if candidate.wake != "word" {
+			assignment.stimulus(mind.Name, ruleStimulus(candidate.wake, ""), now)
+		}
+		for _, term := range wordMatches[mind.Name] {
+			assignment.stimulus(mind.Name, ruleStimulus("word", term), now)
+		}
+	}
+	if err := assignment.publish(); err != nil {
+		return err // no research runs under an arm that was not recorded
+	}
 	for _, mind := range agents {
 		candidate, eligible := stimuli[mind.Name]
 		if !eligible {
@@ -305,7 +340,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 					liveSnapshot = live()
 				}
 				for _, term := range common {
-					if (!liveSnapshot[agentLock(session, owner)] || state.Words[owner+"/"+term]) && a.wakes(owner, ruleStimulus("word", term), group) {
+					if !liveSnapshot[agentLock(session, owner)] || state.Words[owner+"/"+term] {
 						word, shared = term, true
 						break
 					}
@@ -313,7 +348,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			}
 			if !shared {
 				for _, term := range wordMatches[mind.Name] {
-					if !slices.Contains(wordMatches[mind.Rival], term) && a.wakes(mind.Name, ruleStimulus("word", term), group) {
+					if !slices.Contains(wordMatches[mind.Rival], term) {
 						word = term
 						break
 					}
@@ -336,15 +371,6 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if len(liveSnapshot) >= limit || liveSnapshot[name] {
 			continue
 		}
-		if wake != "word" && !a.wakes(mind.Name, wake, group) {
-			if wake == "turns" {
-				state.Turns[mind.Name] = 0
-				if shared {
-					state.Turns[mind.Rival] = 0
-				}
-			}
-			continue
-		}
 		request := prompt
 		if tool {
 			request = recent()
@@ -352,6 +378,10 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		version := mind.version()
 		j := job{Version: &version, Group: group, Session: session, Agent: mind.Name, Instructions: mind.Instructions, When: mind.When,
 			Stimulus: wake, Word: word, Steps: steps, Prompt: request, Cwd: event.Cwd, TranscriptPath: event.TranscriptPath}
+		j.Cluster, j.Arm = assignment.job(mind.Name, ruleStimulus(wake, word))
+		if j.Arm != nil && *j.Arm {
+			j.Group = "" // a withheld note is never bound, and its run never holds back a group
+		}
 		if started, _, _ := a.startAgent(j); started {
 			liveSnapshot[name] = true
 			state.Turns[mind.Name] = 0
@@ -390,14 +420,12 @@ func (a app) startAgent(j job) (bool, string, error) {
 		return false, "", err
 	}
 	if err := writeJSON(filepath.Join(runDir, "job.json"), j); err != nil {
+		_ = os.RemoveAll(runDir)
 		return false, "", err
 	}
-	started, err := a.startDetached("worker", runDir, agentLock(j.Session, j.Agent), a.spawn, runningLock{Job: j.ID, Group: j.Group})
-	if !started {
-		return false, "", err
-	}
+	// The contract clock: settlement places the job in its cluster's windows by this time.
 	row := map[string]any{"event": "started", "job": j.ID, "session": j.Session, "agent": j.Agent,
-		"prompt": cut(j.Prompt, 4000), "stimulus": j.Stimulus, "agent_version": j.Version, "group": j.Group}
+		"prompt": cut(j.Prompt, 4000), "stimulus": j.Stimulus, "agent_version": j.Version, "group": j.Group, "at": roundSeconds(a.clock())}
 	if j.When != "" {
 		row["when"] = j.When
 	}
@@ -407,13 +435,44 @@ func (a app) startAgent(j job) (bool, string, error) {
 	if j.Steps > 0 {
 		row["steps"] = j.Steps
 	}
+	if j.Cluster != "" {
+		row["cluster"] = j.Cluster
+	}
+	if j.Arm != nil {
+		row["arm"] = *j.Arm
+	}
 	if j.Cwd != nil && *j.Cwd != "" {
 		row["cwd"] = *j.Cwd
 	}
 	if j.TranscriptPath != nil && *j.TranscriptPath != "" {
 		row["transcript"] = *j.TranscriptPath
 	}
-	return true, j.ID, errors.Join(err, a.ledger(row))
+	failed := func(err error) map[string]any {
+		return map[string]any{"event": "finished", "job": j.ID, "session": j.Session, "agent": j.Agent,
+			"cause": "launch_failed", "exit": fmt.Sprint(err), "woke": false, "useful": false,
+			"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "agent_version": j.Version, "at": roundSeconds(a.clock())}
+	}
+	if err := a.publishContract(contractPublication{Rows: []map[string]any{row}}); err != nil {
+		var pending contractPublication
+		path := filepath.Join(a.state, "contract-pending.json")
+		if pendingErr := readJSON(path, &pending); pendingErr == nil {
+			if slices.ContainsFunc(pending.Rows, func(row map[string]any) bool { return row["event"] == "started" && row["job"] == j.ID }) {
+				pending.Rows = append(pending.Rows, failed(err))
+				err = errors.Join(err, a.writeState(path, pending))
+			}
+		} else if errors.Is(pendingErr, os.ErrNotExist) {
+			err = errors.Join(err, a.publishContract(contractPublication{Rows: []map[string]any{failed(err)}}))
+		}
+		_ = os.RemoveAll(runDir)
+		return false, "", err
+	}
+	started, err := a.startDetached("worker", runDir, agentLock(j.Session, j.Agent), a.spawn, runningLock{Job: j.ID, Group: j.Group})
+	if !started {
+		finishErr := a.publishContract(contractPublication{Rows: []map[string]any{failed(err)}})
+		_ = os.RemoveAll(runDir)
+		return false, "", errors.Join(err, finishErr)
+	}
+	return true, j.ID, err
 }
 
 // The caller holds the state lock until the worker PID and job are published.
@@ -458,6 +517,8 @@ type noteRecord struct {
 	Stimulus string   `json:"stimulus,omitempty"`
 	Word     string   `json:"word,omitempty"`
 	Steps    int      `json:"steps,omitempty"`
+	Cluster  string   `json:"cluster,omitempty"`
+	Arm      *bool    `json:"arm,omitempty"` // true: the withheld arm of Cluster
 	Agent    string   `json:"agent"`
 	Job      string   `json:"job"`
 	Prompt   string   `json:"prompt"`
@@ -474,7 +535,7 @@ func (a app) saveNote(j job, result outcome) error {
 	tmp := filepath.Join(notes, "."+j.ID+".tmp")
 	defer os.Remove(tmp)
 	note := noteRecord{Group: j.Group, Kind: result.Kind, Claim: result.Claim, Action: result.Action, Agent: agentName(j.Agent), Job: j.ID, Prompt: j.Prompt, Note: result.Note, Sources: result.Sources, Created: nowSeconds(),
-		Stimulus: j.Stimulus, Word: j.Word, Steps: j.Steps}
+		Stimulus: j.Stimulus, Word: j.Word, Steps: j.Steps, Cluster: j.Cluster, Arm: j.Arm}
 	if err := writeJSON(tmp, note); err != nil {
 		return err
 	}
@@ -510,7 +571,11 @@ func formatNote(note noteRecord, age float64) string {
 	return text
 }
 
-func (a app) deliver(session, via string, pending *[]followup) string {
+func (a app) deliver(session, via string, pending *[]followup, exp experiment) string {
+	assignment := a.contextAssignment(exp, session, nil, a.clock())
+	if assignment.store.err != nil || assignment.holdout() {
+		return ""
+	}
 	a.pruneBindings()
 	notes := filepath.Join(a.state, "notes", session)
 	if _, err := os.Stat(notes); err != nil && (via == "tool" || !errors.Is(err, os.ErrNotExist)) {
@@ -542,14 +607,12 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 		if len(kept) == 0 {
 			continue
 		}
-		// A few finished notes are held back at random, so that what follows a
-		// note can be compared with what follows none.
+		// A note whose rule drew the withheld arm of its cluster is never shown.
 		var shown []noteRecord
 		var rows []map[string]any
 		for _, note := range kept {
-			p, held := a.withhold(note)
-			if held {
-				rows = append(rows, map[string]any{"event": "withheld", "job": note.Job, "agent": agentName(note.Agent), "withhold_p": p, "at": delivered})
+			if a.withheldNote(exp, session, note) {
+				rows = append(rows, map[string]any{"event": "withheld", "job": note.Job, "agent": agentName(note.Agent), "cluster": note.Cluster, "at": delivered})
 			} else {
 				shown = append(shown, note)
 			}
@@ -559,8 +622,10 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 			message = formatNotes(shown, delivered)
 		}
 		for _, note := range shown {
-			p := a.withholdRate(note)
-			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered, "withhold_p": p}
+			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered}
+			if note.Cluster != "" {
+				row["cluster"] = note.Cluster
+			}
 			if len(shown) > 1 || shown[0].bound {
 				row["message"] = message
 			}
@@ -575,8 +640,8 @@ func (a app) deliver(session, via string, pending *[]followup) string {
 		if message != "" {
 			texts = append(texts, message)
 		}
-		for _, note := range kept {
-			if turns := followupTurns(); turns > 0 && pending != nil {
+		for _, note := range shown { // a withheld note is not judged
+			if turns := followupTurns(); turns > 0 && pending != nil && a.learningEnabled() {
 				*pending = append(*pending, followup{Job: note.Job, Agent: agentName(note.Agent), Delivered: delivered, TurnsLeft: turns})
 			}
 		}
@@ -653,18 +718,17 @@ func (a app) pruneNotes(terminal map[string]bool) {
 		}
 		protected, changed := false, false
 		for _, entry := range entries {
-			marker := strings.LastIndex(entry.Name(), ".claimed-")
-			if marker < 0 || strings.HasSuffix(entry.Name(), ".json") || !entry.Type().IsRegular() {
+			job, pid, claimed := noteFileIdentity(entry.Name())
+			if !claimed || !entry.Type().IsRegular() {
 				continue
 			}
-			pid, err := strconv.Atoi(entry.Name()[marker+len(".claimed-"):])
-			if err != nil || pid <= 0 || !processGone(pid) {
+			if pid <= 0 || !processGone(pid) {
 				protected = true
 				continue
 			}
 			claimedPath := filepath.Join(path, entry.Name())
 			var note noteRecord
-			if readJSON(claimedPath, &note) != nil {
+			if readJSON(claimedPath, &note) != nil || job == "" || note.Job != job {
 				if os.Remove(claimedPath) != nil {
 					protected = true
 				} else {
@@ -676,7 +740,7 @@ func (a app) pruneNotes(terminal map[string]bool) {
 			case a.noteTerminal(note.Job) || terminal[note.Job]:
 				err = os.Remove(claimedPath)
 			case terminal != nil:
-				err = os.Rename(claimedPath, filepath.Join(path, entry.Name()[:marker]+".json"))
+				err = os.Rename(claimedPath, filepath.Join(path, job+".json"))
 			default:
 				// The receipt may be absent after upgrading or if the hook exited just after appending.
 				protected, needsRecovery = true, true

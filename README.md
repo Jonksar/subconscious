@@ -67,15 +67,16 @@ replace `subconscious` in each command with the quoted absolute path to the bina
 | `subconscious log [-n N]` | Show recent jobs and their outcomes |
 | `subconscious research "TEXT"` | Run a sub-mind in the foreground and print its outcome |
 | `subconscious stats` | Runs, notes, cost and verdicts for the last seven days |
-| `subconscious dashboard [--addr HOST:PORT]` | Watch local research activity, spend and rule utility |
+| `subconscious dashboard [--addr HOST:PORT]` | Watch the estimate, its checks and coverage, and local research activity and spend |
 | `subconscious review` | Judge recent notes against what the main agent did next |
 | `subconscious record [NAME]` | Show the ledger record for one or all sub-minds |
 | `subconscious tune NAME [--apply]` | Rewrite a struggling sub-mind from its record |
 | `subconscious revive NAME` | Bring a retired sub-mind back |
 | `subconscious eval FILE` | Run an eval set against the decision bar |
 | `subconscious utility` | Report recorded spend and comparable decision evidence; [price, record and replay](docs/inventor-utility.md#record-and-replay-comparable-decisions) |
-| `subconscious value [DAYS]` | Estimate each rule's utility per wake from logs alone; without DAYS, also publish the learned wake shares; [method](docs/inventor-utility.md#rule-value), [paper](docs/paper/proactive-agents.html) |
-| `subconscious experiment show [SESSION]` | Inspect recorded segments and tasks; [observation rules](docs/how-it-works.md#sessions-segments-and-tasks) |
+| `subconscious estimate [--refresh] [--json]` | Print the experiment's estimate: the system saving N and each rule's G, C and U with intervals, whether each is trusted and what blocks it, every check, and coverage and pricing; `--refresh` also writes the dashboard's cache; `--checks` prints the checks alone |
+| `subconscious experiment show [SESSION\|--audit]` | Inspect recorded assignments and tasks, or audit cluster replay; [observation rules](docs/how-it-works.md#sessions-segments-and-tasks) |
+| `subconscious settle [--dry-run\|--reconcile DAYS]` | Settle ended outcomes, preview them, or reconcile recorded spend; [details](docs/how-it-works.md#checking-that-it-earns-its-cost) |
 | `subconscious inventor` | Inspect, run and explicitly admit optional inventor candidates; [runbook](docs/inventor-utility.md#run-the-inventor) |
 | `subconscious off` / `on` | Stop or resume research |
 
@@ -105,7 +106,7 @@ Notes that changed the work in real use:
 
 ## Sub-minds
 
-A researcher is called a *sub-mind*. Four come built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Each rule (a sub-mind under one stimulus or trigger word) is valued in dollars from the logs alone. That value alone decides its share of wakes, whether it retires and whether a writer model tries a variant. See [Persistence](docs/how-it-works.md#persistence) for the refresh schedule and selection rules. `subconscious revive NAME` brings a retired sub-mind back with a seven-day grace period.
+A researcher is called a *sub-mind*. Four come built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Each rule (a sub-mind under one stimulus or trigger word) is estimated in dollars from logged cluster outcomes. Stage 1 reports these estimates and their checks; every eligible stimulus runs at full wake share, subject to experiment assignments and available slots. Learned wake shares and policy-driven retirement are planned for stage 2, and automatic variants for later stages. Existing ledger retirements remain in force until `subconscious revive NAME`. See [Persistence](docs/how-it-works.md#persistence) for the current behavior and retained manual commands.
 
 Woken sub-minds get [shared context](docs/how-it-works.md#notes-awareness-and-binding) to avoid repeating notes
 and research, and notes woken together can arrive as one message.
@@ -128,7 +129,7 @@ After delivering a note, the sub-mind watches the agent's next ten tool calls by
 
 - Sub-minds read your project in a read-only sandbox and send web queries off the machine.
 - A note can carry something false from a web page; it is framed as context, not instruction.
-- Research and judging use your Codex plan. Tuning, automatic variation and the opt-in inventor use Claude. Cost grows
+- Research and judging use your Codex plan. Manual tuning and the opt-in inventor use Claude. Cost grows
   with the number of sub-minds and model calls.
 
 [Commands and settings](docs/how-it-works.md) · [The model behind sub-minds](docs/model.md) · [Prior art](docs/prior-art.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

@@ -1,0 +1,407 @@
+package subconscious
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// clusterClock is a fake clock for the hook; advance moves it forward.
+type clusterClock struct{ at float64 }
+
+func (c *clusterClock) advance(d time.Duration) { c.at += d.Seconds() }
+
+func clusterHarness(t *testing.T) (*hookHarness, *clusterClock) {
+	t.Helper()
+	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_WORKSPACE_GROUP", "")
+	clock := &clusterClock{at: 1_800_000_000}
+	h.a.now = func() float64 { return clock.at }
+	return h, clock
+}
+
+// clusterWorktree adds a linked worktree of repo on branch under its own name.
+func clusterWorktree(t *testing.T, repo, name, branch string) string {
+	t.Helper()
+	gitDir := filepath.Join(repo, ".git", "worktrees", name)
+	contractFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/"+branch+"\n")
+	contractFile(t, filepath.Join(gitDir, "commondir"), "../..\n")
+	checkout := filepath.Join(t.TempDir(), name)
+	contractFile(t, filepath.Join(checkout, ".git"), "gitdir: "+gitDir+"\n")
+	return checkout
+}
+
+func clusterStep(t *testing.T, h *hookHarness, session, cwd string) {
+	t.Helper()
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent(session, cwd))
+}
+
+func clusterSession(t *testing.T, h *hookHarness, session, source string) {
+	t.Helper()
+	hookRun(t, h.a, []string{"hook", "session"}, map[string]any{"session_id": session, "source": source})
+}
+
+func clusterFiles(t *testing.T, state string) map[string]cluster {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(state, "clusters", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := map[string]cluster{}
+	for _, path := range paths {
+		var c cluster
+		if err := readJSON(path, &c); err != nil {
+			t.Fatal(err)
+		}
+		result[c.ID] = c
+	}
+	return result
+}
+
+func clusterContext(t *testing.T, a app, session string) contextState {
+	t.Helper()
+	var ctx contextState
+	if err := readJSON(a.contextPath(session), &ctx); err != nil {
+		t.Fatal(err)
+	}
+	return ctx
+}
+
+// clusterAgree checks that replaying the ledger rebuilds the hook's cluster files
+// and that the audit finds no difference. It returns the clusters.
+func clusterAgree(t *testing.T, a app) []cluster {
+	t.Helper()
+	rows, err := a.readLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp, err := a.readExperiment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := clusterReplay(rows, exp.clusterSettings())
+	files := clusterFiles(t, a.state)
+	if len(replayed) != len(files) {
+		t.Fatalf("replay has %d clusters, hook wrote %d: %+v vs %+v", len(replayed), len(files), replayed, files)
+	}
+	for _, c := range replayed {
+		if got, ok := files[c.ID]; !ok || !reflect.DeepEqual(got, c) {
+			t.Fatalf("cluster %s: replay %+v, hook %+v", c.ID, c, got)
+		}
+	}
+	if diffs, _ := clusterAudit(rows, exp.clusterSettings()); len(diffs) != 0 {
+		t.Fatalf("audit differences: %v", diffs)
+	}
+	return replayed
+}
+
+func TestClusterSecondSessionOnBranchJoins(t *testing.T) {
+	h, _ := clusterHarness(t)
+	repo := contractRepo(t, "main")
+	x1 := clusterWorktree(t, repo, "x1", "feat/x")
+	x2 := clusterWorktree(t, repo, "x2", "feat/x")
+	clusterStep(t, h, "s1", x1)
+	clusterStep(t, h, "s1", x1)
+	clusterStep(t, h, "s2", x2)
+	started := hookEvents(t, h.a.state, "cluster_started")
+	joined := hookEvents(t, h.a.state, "cluster_joined")
+	admitted := hookEvents(t, h.a.state, "task_admitted")
+	if len(started) != 1 || started[0]["holdout"] != false || started[0]["session"] != "s1" {
+		t.Fatalf("started = %v", started)
+	}
+	id := started[0]["cluster"]
+	if len(joined) != 1 || joined[0]["cluster"] != id || joined[0]["session"] != "s2" || joined[0]["segment"] != 1.0 {
+		t.Fatalf("joined = %v", joined)
+	}
+	if len(admitted) != 1 || admitted[0]["group"] != "open" || admitted[0]["cluster"] != id {
+		t.Fatalf("admitted = %v", admitted)
+	}
+	features, _ := started[0]["features"].(map[string]any)
+	if features["kind"] != "branch" || features["open_tasks"] != 1.0 || features["workspace"] == "" {
+		t.Fatalf("features = %v", features)
+	}
+	for _, seen := range hookEvents(t, h.a.state, "task_seen") {
+		if seen["cluster"] != id {
+			t.Fatalf("task_seen without cluster: %v", seen)
+		}
+	}
+	clusters := clusterAgree(t, h.a)
+	if len(clusters) != 1 || !slices.Equal(clusters[0].Sessions, []string{"s1", "s2"}) || clusters[0].Closed != "" {
+		t.Fatalf("clusters = %+v", clusters)
+	}
+	if clusters[0].AdmissionEnds-clusters[0].Started != (24*time.Hour).Seconds() ||
+		clusters[0].WindowEnds-clusters[0].Started != (7*24*time.Hour).Seconds() {
+		t.Fatalf("ends = %+v", clusters[0])
+	}
+}
+
+func TestClusterCompactionKeepsCluster(t *testing.T) {
+	h, clock := clusterHarness(t)
+	x := clusterWorktree(t, contractRepo(t, "main"), "x", "feat/x")
+	clusterStep(t, h, "s1", x)
+	clock.advance(time.Hour)
+	clusterSession(t, h, "s1", "compact")
+	clusterStep(t, h, "s1", x)
+	if got := hookEvents(t, h.a.state, "cluster_started"); len(got) != 1 {
+		t.Fatalf("started = %v", got)
+	}
+	id := hookEvents(t, h.a.state, "cluster_started")[0]["cluster"]
+	seen := hookEvents(t, h.a.state, "task_seen")
+	if len(seen) != 2 || seen[1]["segment"] != 2.0 || seen[1]["cluster"] != id {
+		t.Fatalf("seen = %v", seen)
+	}
+	if segments := hookEvents(t, h.a.state, "segment_started"); segments[1]["cluster"] != id {
+		t.Fatalf("segments = %v", segments)
+	}
+	clusterAgree(t, h.a)
+}
+
+func TestClusterAdmitsStartedThenLate(t *testing.T) {
+	h, clock := clusterHarness(t)
+	repo := contractRepo(t, "main")
+	clusterStep(t, h, "s1", clusterWorktree(t, repo, "x", "feat/x"))
+	clock.advance(time.Hour)
+	clusterStep(t, h, "s1", clusterWorktree(t, repo, "y", "feat/y"))
+	clock.advance(24 * time.Hour)
+	clusterStep(t, h, "s1", clusterWorktree(t, repo, "z", "feat/z"))
+	var groups []any
+	for _, row := range hookEvents(t, h.a.state, "task_admitted") {
+		groups = append(groups, row["group"])
+	}
+	if !reflect.DeepEqual(groups, []any{"open", "started", "late"}) {
+		t.Fatalf("groups = %v", groups)
+	}
+	clusters := clusterAgree(t, h.a)
+	if len(clusters) != 1 || len(clusters[0].Tasks) != 3 || clusters[0].Tasks[2].Group != "late" {
+		t.Fatalf("clusters = %+v", clusters)
+	}
+}
+
+func TestClusterCollisionClosesBoth(t *testing.T) {
+	h, clock := clusterHarness(t)
+	repo := contractRepo(t, "main")
+	x := clusterWorktree(t, repo, "x", "feat/x")
+	clusterStep(t, h, "a", x)
+	clusterStep(t, h, "b", clusterWorktree(t, repo, "y", "feat/y"))
+	clock.advance(time.Minute)
+	clusterStep(t, h, "b", x)
+	collided := hookEvents(t, h.a.state, "cluster_collided")
+	closed := hookEvents(t, h.a.state, "cluster_closed")
+	if len(collided) != 1 || len(collided[0]["clusters"].([]any)) != 2 || collided[0]["session"] != "b" {
+		t.Fatalf("collided = %v", collided)
+	}
+	if len(closed) != 2 || closed[0]["reason"] != "collision" || closed[1]["reason"] != "collision" {
+		t.Fatalf("closed = %v", closed)
+	}
+	for _, session := range []string{"a", "b"} {
+		if ctx := clusterContext(t, h.a, session); ctx.Cluster != "" || ctx.Unmeasured != "collision" {
+			t.Fatalf("%s context = %+v", session, ctx)
+		}
+	}
+	clusterStep(t, h, "a", clusterWorktree(t, repo, "w", "feat/w"))
+	if got := hookEvents(t, h.a.state, "task_admitted"); len(got) != 2 {
+		t.Fatalf("admitted after collision: %v", got)
+	}
+	clusterSession(t, h, "b", "clear")
+	clusterStep(t, h, "b", x)
+	started := hookEvents(t, h.a.state, "cluster_started")
+	if len(started) != 3 || started[2]["session"] != "b" || started[2]["segment"] != 2.0 {
+		t.Fatalf("started = %v", started)
+	}
+	clusters := clusterAgree(t, h.a)
+	if len(clusters) != 3 || clusters[0].Closed != "collision" || clusters[1].Closed != "collision" || clusters[2].Closed != "" {
+		t.Fatalf("clusters = %+v", clusters)
+	}
+}
+
+func TestClusterClosesAfterWindow(t *testing.T) {
+	h, clock := clusterHarness(t)
+	repo := contractRepo(t, "main")
+	x := clusterWorktree(t, repo, "x", "feat/x")
+	clusterStep(t, h, "s1", x)
+	clock.advance(8 * 24 * time.Hour)
+	clusterStep(t, h, "s1", x)
+	closed := hookEvents(t, h.a.state, "cluster_closed")
+	if len(closed) != 1 || closed[0]["reason"] != "complete" {
+		t.Fatalf("closed = %v", closed)
+	}
+	if ctx := clusterContext(t, h.a, "s1"); ctx.Cluster != "" || ctx.Unmeasured != "after-window" {
+		t.Fatalf("context = %+v", ctx)
+	}
+	clusterStep(t, h, "s1", clusterWorktree(t, repo, "y", "feat/y"))
+	if seen := hookEvents(t, h.a.state, "task_seen"); seen[len(seen)-1]["cluster"] != "" {
+		t.Fatalf("after-window step joined a cluster: %v", seen)
+	}
+	clusterSession(t, h, "s1", "compact")
+	clusterStep(t, h, "s1", x)
+	started := hookEvents(t, h.a.state, "cluster_started")
+	if len(started) != 2 || !reflect.DeepEqual(started[1]["tasks"], started[0]["tasks"]) {
+		t.Fatalf("started = %v", started)
+	}
+	clusters := clusterAgree(t, h.a)
+	if len(clusters) != 2 || clusters[0].Closed != "complete" || clusters[1].Tasks[0].Group != "open" {
+		t.Fatalf("clusters = %+v", clusters)
+	}
+}
+
+func TestClusterHookPathDoesNotReadLedger(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a write-only file")
+	}
+	h, clock := clusterHarness(t)
+	repo := contractRepo(t, "main")
+	x := clusterWorktree(t, repo, "x", "feat/x")
+	ledger := filepath.Join(h.a.state, "ledger.jsonl")
+	contractFile(t, ledger, "")
+	if err := os.Chmod(ledger, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	clusterStep(t, h, "a", x)
+	clusterStep(t, h, "b", clusterWorktree(t, repo, "y", "feat/y"))
+	clusterStep(t, h, "b", x)
+	clusterSession(t, h, "a", "clear")
+	clusterStep(t, h, "a", x)
+	clock.advance(8 * 24 * time.Hour)
+	clusterStep(t, h, "a", x)
+	if err := os.Chmod(ledger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(hookEvents(t, h.a.state, "cluster_closed")); got != 3 {
+		t.Fatalf("closed %d clusters, want 3", got)
+	}
+	if len(h.calls) != 0 {
+		t.Fatalf("spawned %d workers", len(h.calls))
+	}
+}
+
+func TestExperimentAuditReplaysClusters(t *testing.T) {
+	h, clock := clusterHarness(t)
+	repo := contractRepo(t, "main")
+	x := clusterWorktree(t, repo, "x", "feat/x")
+	clusterStep(t, h, "a", x)
+	clusterStep(t, h, "b", clusterWorktree(t, repo, "x2", "feat/x"))
+	clusterStep(t, h, "c", clusterWorktree(t, repo, "y", "feat/y"))
+	clusterStep(t, h, "c", x)
+	clusterStep(t, h, "d", t.TempDir())
+	clusterSession(t, h, "e", "startup")
+	clock.advance(8 * 24 * time.Hour)
+	clusterStep(t, h, "d", t.TempDir())
+	audit := func() (string, int) {
+		var out, stderr bytes.Buffer
+		code := h.a.run([]string{"experiment", "show", "--audit"}, nil, &out, &stderr)
+		return out.String() + stderr.String(), code
+	}
+	text, code := audit()
+	if code != 0 || !strings.Contains(text, "no differences") {
+		t.Fatalf("audit exited %d:\n%s", code, text)
+	}
+	for _, want := range []string{"in a cluster", "collided segment", "after the last window", "no segment yet"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("audit lacks %q:\n%s", want, text)
+		}
+	}
+	ledger := filepath.Join(h.a.state, "ledger.jsonl")
+	data, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	removed := false
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if !removed && strings.Contains(line, `"cluster_started"`) {
+			removed = true
+			continue
+		}
+		kept = append(kept, line)
+	}
+	contractFile(t, ledger, strings.Join(kept, "\n")+"\n")
+	text, code = audit()
+	if code == 0 || !strings.Contains(text, "1 difference") || !strings.Contains(text, "cluster_started") {
+		t.Fatalf("audit after removal exited %d:\n%s", code, text)
+	}
+}
+
+// A hook interrupted between the ledger append and the state writes of a
+// cluster-starting sighting is finished by the next hook: the cluster rows are
+// logged once and the cluster, task and context files match the ledger.
+func TestClusterInterruptedPublicationRecovers(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs directory write permissions")
+	}
+	for _, phase := range []string{"after-append", "partial-append", "before-append"} {
+		t.Run(phase, func(t *testing.T) {
+			h, clock := clusterHarness(t)
+			x := clusterWorktree(t, contractRepo(t, "main"), "x", "feat/x")
+			ledger := filepath.Join(h.a.state, "ledger.jsonl")
+			prefix := "{\"event\":\"existing\"}\n"
+			contractFile(t, ledger, prefix)
+			blocked := filepath.Join(h.a.state, "clusters")
+			if err := os.MkdirAll(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+			if err := os.Chmod(blocked, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			clusterStep(t, h, "s1", x)
+			pending := filepath.Join(h.a.state, "contract-pending.json")
+			if _, err := os.Stat(pending); err != nil {
+				t.Fatalf("interrupted publication left no pending record: %v", err)
+			}
+			if started := hookEvents(t, h.a.state, "cluster_started"); len(started) != 1 {
+				t.Fatalf("rows were not appended before the state write: %v", started)
+			}
+			if len(clusterFiles(t, h.a.state)) != 0 {
+				t.Fatal("cluster file written ahead of a failed publication")
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, "contexts", "s1.json")); !os.IsNotExist(err) {
+				t.Fatalf("context written ahead of the cluster file: %v", err)
+			}
+			appended, err := os.ReadFile(ledger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch phase {
+			case "partial-append":
+				contractFile(t, ledger, string(appended[:len(appended)-10]))
+			case "before-append":
+				contractFile(t, ledger, prefix)
+			}
+			if err := os.Chmod(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			clock.advance(time.Minute)
+			clusterStep(t, h, "s1", x)
+			got, err := os.ReadFile(ledger)
+			if err != nil || !bytes.HasPrefix(got, appended) {
+				t.Fatalf("recovery did not restore the published rows: %q, %v", got, err)
+			}
+			if _, err := os.Stat(pending); !os.IsNotExist(err) {
+				t.Fatalf("pending publication remains: %v", err)
+			}
+			started := hookEvents(t, h.a.state, "cluster_started")
+			if len(started) != 1 || len(hookEvents(t, h.a.state, "task_started")) != 1 ||
+				len(hookEvents(t, h.a.state, "task_admitted")) != 1 || len(hookEvents(t, h.a.state, "task_seen")) != 1 {
+				t.Fatalf("cluster rows duplicated or lost: %s", got)
+			}
+			clusters := clusterAgree(t, h.a)
+			id := started[0]["cluster"]
+			if len(clusters) != 1 || clusters[0].ID != id {
+				t.Fatalf("clusters = %+v, started %v", clusters, started)
+			}
+			if ctx := clusterContext(t, h.a, "s1"); ctx.Cluster != id || len(ctx.Tasks) != 1 || ctx.Segment != 1 {
+				t.Fatalf("context = %+v", ctx)
+			}
+			var task taskState
+			if err := readJSON(h.a.taskPath(clusters[0].Tasks[0].Task), &task); err != nil || task.Cluster != id {
+				t.Fatalf("task = %+v, %v", task, err)
+			}
+		})
+	}
+}

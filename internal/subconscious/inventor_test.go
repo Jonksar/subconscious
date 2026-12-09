@@ -211,8 +211,8 @@ func TestInventorAdmissionKeepsBuiltinsAndChildRetiresNormally(t *testing.T) {
 	if err != nil || len(list) != 5 || list[4].version() != child.Lineage {
 		t.Fatalf("lineage or population changed: %v %v", list, err)
 	}
-	valueCalls(t, a, map[string]string{child.Lineage.Agent: "retire"})
-	if err := a.saveVerdict(ledgerRow{Agent: child.Lineage.Agent, Version: &child.Lineage}, child.Lineage.Agent, "fixture", verdict{Verdict: "ignored", Cause: "off-topic"}); err != nil {
+	// The value report retires nothing since S4; a retirement in the ledger stays in force.
+	if err := a.ledger(map[string]any{"event": "retired", "agent": child.Lineage.Agent, "selected_by": "value"}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err = a.readLedger()
@@ -268,8 +268,7 @@ func TestInventorQueuesOnlyNewScopedDecisions(t *testing.T) {
 func TestInventorProtectionHasNoAgentFilenameExemption(t *testing.T) {
 	a, _ := fixtureInventor(t)
 	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "inventor.md", tuneOriginal)
-	valueCalls(t, a, map[string]string{"inventor": "retire"})
-	if err := a.saveVerdict(ledgerRow{Agent: "inventor"}, "inventor", "fixture", verdict{Verdict: "ignored", Cause: "off-topic"}); err != nil {
+	if err := a.ledger(map[string]any{"event": "retired", "agent": "inventor", "selected_by": "value"}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := a.readLedger()

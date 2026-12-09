@@ -6,8 +6,8 @@ change. The [delivery plan](../plans/goal-delivery.md) owns implementation work 
 
 ## Measured state (7 December 2026)
 
-- The report then valued one rule of 38; utility of valued rules −$0.0055 per wake.
-- G then read $0 [$0, $0]: only 8 discard events in 7 days across 840 priced sessions (7 corrected
+- Last report of the removed discard-window estimator: one rule of 38 valued; utility of valued
+  rules −$0.0055 per wake. Its G read $0 [$0, $0]: only 8 discard events in 7 days across 840 priced sessions (7 corrected
   turns, 1 reversed edit, 0.27% of spend), none inside a note's 30-minute window, so all 69
   withheld and 79 delivered notes scored $0. About 45% of 440 settled verdicts are "used".
 - Of 75 sessions that received notes, the main agent's model was claude-opus-5-5 in 31,
@@ -21,85 +21,22 @@ change. The [delivery plan](../plans/goal-delivery.md) owns implementation work 
 
 ## How today's code differs from goal.md
 
-- Valuation runs as a batch over the last 7 days, at most every 6 hours, from the detached worker.
+- Stage 1 only: the estimate reports N, G, C and U with their checks, and makes no calls. Every rule
+  wakes on every stimulus at the full level; nothing is kept, retired or varied automatically.
+- The estimate is computed offline: the detached settle run rewrites `estimate.json` after it writes
+  an outcome, and `subconscious estimate --refresh` does so on demand. The dashboard shows the cache
+  and its age and never fits a model in a request.
+- The report's holdout and non-holdout means are observed means of complete system outcomes, beside
+  the model's N; the model's posterior arm means are not reported separately.
+- A rule's operating cost C and its learning cost carry the same checks as its G; utility per wake
+  divides U by the rule's research jobs per settled cluster.
+- The workspace dependence check reads its residual correlation from the fitted cost model's cell
+  terms, so it is not shown until the model has been fitted.
+- The old discard-window estimator (`subconscious value`, `value.json`, `value-history.jsonl`) is
+  removed. Sub-mind statuses, retirement and `vary` still read per-rule calls from `value.json`, which
+  nothing writes until the stage-2 learning policy does.
 - The follow-up judge runs after about 10 main-agent tool calls; quiet sessions have no timeout.
-- Withholding is drawn per note with p = 0.5 × the rule's own need (`withhold_p`), not per rule
-  and cluster. Separate `SUBCONSCIOUS_WITHHOLD=0` and `SUBCONSCIOUS_VARY=0` switches exist instead of
-  one `SUBCONSCIOUS_LEARNING` switch.
-- G is the inverse-probability-weighted difference of discarded work in the 30 minutes after a
-  note (corrected turns matched by an English phrase list, exactly reversed edits). It switches
-  from the missed-minus-used contrast at 20 withheld and 20 delivered notes. Each arm is
-  bootstrapped separately (2,000 samples, seed 1); G's interval is low minus high, about 1.4× too
-  wide.
-- G is one population number applied to every rule; there is no per-rule G.
-- Utility multiplies P(note) by (G − attention − judging) and subtracts research; attention is
-  note characters ÷ 4 at the next step's cache-write rate plus cache reads on every later step.
-  Attention is unknown when cache creation is absent or mixes 5-minute and 1-hour writes.
-- Rule calls: keep / retire after 20 wakes / explore; wake share floor 5%; Beta shrinkage with 4
-  pseudo-observations.
 - Notes carry claim (≤600 characters), an `action` field ("the main agent should …") and sources.
 - Built-in sub-minds: existing-work, premise, known-failure, external-fact. Trigger words are
   written by hand.
-- Stimuli: prompt, trigger words, turns counter; variants split stimuli by a hash of the wake and
-  are written by Claude Fable 5.2 (Opus 5.5 fallback), at most one per report, each at most once a
-  week.
-- Retired rules keep a 5% wake share; a sub-mind with all rules retired gets no wakes.
 - The binder's Codex runs failed on two config overrides until PR 27 (7 December).
-
-## Current per-component estimates
-
-These notes describe the current estimator, not the target utility calculation. The
-[target design](goal.md#utility) owns that calculation; the [delivery plan](../plans/goal-delivery.md)
-owns its implementation. The earlier per-task estimator draft is superseded by the design's
-[cluster assignment](goal.md#assignment) and [outcomes](goal.md#outcome).
-
-Shared rules:
-
-- **Unknown stays unknown.** A term missing a price, a timestamp or an observation is unknown,
-  never zero, and its rule is not valued.
-- **Logs only.** Everything comes from the ledger and the main agent's transcripts,
-  over the last seven days. No main-agent rerun; the only model call is the judge.
-- **Deterministic code first.** Each estimate is computed by deterministic code wherever possible:
-  counting, matching identifiers, pricing usage, bootstrapping with a fixed seed. The same logs
-  always give the same numbers, which makes estimates cheap, testable and reproducible. A model is
-  used only where no rule can decide (the verdict, or matching a claim that shares no identifier),
-  and its output is recorded so reruns reuse it.
-- **Intervals.** $P(\text{note})$, $P(\text{used})$ and $G$ carry 90% intervals. The cost terms are
-  point means today. Calls use the pessimistic end of utility for keep and the optimistic end for
-  retire.
-
-#### $P(\text{note})$: how often a wake produces a note
-
-- **Today.** Notes over wakes per rule, as a Beta posterior shrunk toward the population rate with
-  4 pseudo-observations; the 5th and 95th percentiles give the interval.
-- **Certainty: high.** Both counts are ledger rows; shrinkage keeps small rules from extremes.
-
-#### $R^{S}$: research and binding per wake
-
-- **Today.** Mean over the rule's wakes of every research call and binding attempt charged to the
-  waking job, declines and failures included, priced from recorded usage and the dated price card.
-- **Certainty: high once priced.** The gap is coverage: one unpriced run or usage-less binding
-  attempt in the window leaves the rule unknown.
-
-#### $T^{S}$: trigger cost per wake
-
-- **Today.** Zero: today's triggers are string and counter checks. The sub-mind's "worth
-  researching?" check runs inside the research call and is already in $R^{S}$.
-- **Certainty: high.**
-
-#### $J^{S}$: judging per note
-
-- **Today.** Mean priced cost of judge calls over notes that have judge attempts.
-- **Certainty: high once priced.** Same coverage gap as research.
-
-#### $A_M^{-}$: attention
-
-- **Today.** Note tokens (estimated as characters ÷ 4) at the next main-agent step's cache-write
-  rate, or its uncached input rate when that step reports zero cache creation, plus the cache-read
-  rate on every later step in the session. Unknown when cache creation is absent or mixes 5-minute
-  and 1-hour writes. A rule with unknown attention gets no utility, which is why most rules are
-  unvalued today.
-- **Certainty: medium.** Exact arithmetic on an approximate token count; it charges the rest of the
-  session even after context compaction. The main gap is coverage: of the 75 sessions that received
-  notes in the last week, 21 run mainly on `gpt-6.2-sol`, which has no row on the price card, so
-  every attention cost there is unknown.

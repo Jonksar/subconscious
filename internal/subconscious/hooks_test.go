@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -17,8 +18,9 @@ const hookPrompt = "Please add retry handling to the invoice export job and chec
 const hookNote = "Queue X dropped retries in March (2026-03-02)."
 
 type hookHarness struct {
-	a     app
-	calls []string
+	a       app
+	calls   []string
+	periods []string // directories the detached period command was started in
 }
 
 func newHookHarness(t *testing.T) *hookHarness {
@@ -30,28 +32,15 @@ func newHookHarness(t *testing.T) *hookHarness {
 	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "")
 	t.Setenv("SUBCONSCIOUS_TIMEOUT", "300")
 	h := &hookHarness{a: app{state: t.TempDir()}}
-	hookDeliveryPolicy(t, h.a, "research/")
 	h.a.spawn = func(runDir string) (int, error) {
 		h.calls = append(h.calls, runDir)
 		return os.Getpid(), nil
 	}
+	h.a.spawnPeriod = func(dir string) (int, error) {
+		h.periods = append(h.periods, dir)
+		return os.Getpid(), nil
+	}
 	return h
-}
-
-func hookDeliveryPolicy(t *testing.T, a app, rules ...string) {
-	t.Helper()
-	policy := a.policy()
-	for _, rule := range rules {
-		p, known := policy[rule]
-		p.Need = 0
-		if !known {
-			p.Wake = 1
-		}
-		policy[rule] = p
-	}
-	if err := writeJSON(filepath.Join(a.state, "rules.json"), policy); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func hookRun(t *testing.T, a app, args []string, event any) string {
@@ -126,6 +115,407 @@ func hookToolText(t *testing.T, output string) string {
 		t.Fatalf("hook event = %q", result.Output.Event)
 	}
 	return result.Output.Context
+}
+
+func TestHookRecoversPendingAssignmentBeforeResearch(t *testing.T) {
+	h, clock, _ := assignmentHarness(t, assignSettings(0, 1))
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	if err := h.a.writeState(h.a.contextPath("s1"), contextState{Segment: 1, Cluster: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	c := cluster{ID: "current", Measured: true, Started: clock.at, Arms: map[string]ruleArm{"research/prompt": {Withheld: true}}}
+	value, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := contractPublication{Session: "s1", Context: contextState{Segment: 2, Cluster: "current"},
+		States: []stateWrite{{Path: "clusters/current.json", Value: value}}}
+	if err := h.a.writeState(filepath.Join(h.a.state, "contract-pending.json"), pending); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+	rows := hookEvents(t, h.a.state, "started")
+	if len(rows) != 1 || rows[0]["cluster"] != "current" || rows[0]["arm"] != true {
+		t.Fatalf("research used stale assignment: %v", rows)
+	}
+	if _, err := os.Stat(filepath.Join(h.a.state, "contract-pending.json")); !os.IsNotExist(err) {
+		t.Fatalf("pending publication remains: %v", err)
+	}
+}
+
+func TestHookPendingRecoveryFailureDefersResearch(t *testing.T) {
+	h := newHookHarness(t)
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	if err := h.a.writeState(h.a.contextPath("s1"), contextState{Segment: 1, Cluster: "stale", Unmeasured: "collision"}); err != nil {
+		t.Fatal(err)
+	}
+	blocked := h.a.taskPath("blocked")
+	if err := os.MkdirAll(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pending := contractPublication{TaskID: "blocked", Task: &taskState{Key: "original"}}
+	path := filepath.Join(h.a.state, "contract-pending.json")
+	if err := h.a.writeState(path, pending); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+	rows := hookEvents(t, h.a.state, "started")
+	if len(rows) != 0 || len(h.calls) != 0 {
+		t.Fatalf("failed recovery started research: %v", rows)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("fallback replaced pending state: %s, %v", after, err)
+	}
+}
+
+func TestHookFailedHoldoutPublicationDefersResearch(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires directory write permissions")
+	}
+	for _, directory := range []string{"tasks", "contexts"} {
+		t.Run(directory, func(t *testing.T) {
+			h, _, cwd := assignmentHarness(t, assignSettings(1, 1))
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+			state := sessionState{Turns: map[string]int{"research": defaultInterval() - 1}}
+			if err := h.a.writeSession("s1", state); err != nil {
+				t.Fatal(err)
+			}
+			blocked := filepath.Join(h.a.state, directory)
+			if err := os.MkdirAll(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+			if err := os.Chmod(blocked, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent("s1", cwd))
+			clusters := hookEvents(t, h.a.state, "cluster_started")
+			if len(clusters) != 1 || clusters[0]["holdout"] != true {
+				t.Fatalf("holdout was not recorded before state failure: %v", clusters)
+			}
+			for _, via := range []string{"prompt", "tool"} {
+				hookRun(t, h.a, []string{"hook", via}, hookTestEvent("s1"))
+			}
+			if len(h.calls) != 0 || len(hookEvents(t, h.a.state, "started")) != 0 || len(hookEvents(t, h.a.state, "rule_eligible")) != 0 {
+				t.Fatalf("failed holdout publication started research: %v", h.calls)
+			}
+			if got, err := h.a.readSession("s1"); err != nil || got.Turns["research"] != defaultInterval()-1 {
+				t.Fatalf("failed recovery changed stimuli: %+v, %v", got, err)
+			}
+			if err := os.Chmod(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+			if len(h.calls) != 0 {
+				t.Fatal("recovered holdout started research")
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, "contract-pending.json")); !os.IsNotExist(err) {
+				t.Fatalf("pending publication remains: %v", err)
+			}
+			t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+			hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+			if len(h.calls) != 1 {
+				t.Fatalf("safe unassigned research did not resume: %v", h.calls)
+			}
+		})
+	}
+}
+
+func TestHookHoldoutDefersNotesFromEarlierCluster(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, grouped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/grouped=%t", via, grouped), func(t *testing.T) {
+				h, _, cwd := assignmentHarness(t, assignSettings(1, 0))
+				clusterStep(t, h, "s1", cwd)
+				path := hookPlant(t, h.a.state, "s1", "old", 0)
+				var note noteRecord
+				if err := readJSON(path, &note); err != nil {
+					t.Fatal(err)
+				}
+				note.Cluster = "old-nonholdout"
+				arm := false
+				note.Arm = &arm
+				if grouped {
+					note.Group = "old-group"
+				}
+				if err := writeJSON(path, note); err != nil {
+					t.Fatal(err)
+				}
+				if output := hookRun(t, h.a, []string{"hook", via}, contractEvent("s1", cwd)); output != "" {
+					t.Fatalf("old note entered holdout: %q", output)
+				}
+				if rows := hookEvents(t, h.a.state, "delivered"); len(rows) != 0 {
+					t.Fatalf("holdout recorded delivery: %v", rows)
+				}
+				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+					t.Fatalf("holdout scheduled judging: %v, %v", pending, err)
+				}
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("deferred note lost: %v", err)
+				}
+				t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+				if output := hookRun(t, h.a, []string{"hook", via}, contractEvent("s1", cwd)); !strings.Contains(output, hookNote) {
+					t.Fatalf("ordinary delivery did not resume: %q", output)
+				}
+				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+					t.Fatalf("learning-off delivery queued judging: %v, %v", pending, err)
+				}
+			})
+		}
+	}
+}
+
+func TestHookNoCwdRecoversHoldoutBeforeDelivery(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, blocked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/blocked=%t", via, blocked), func(t *testing.T) {
+				h, clock, _ := assignmentHarness(t, assignSettings(1, 0))
+				exp, err := h.a.readExperiment()
+				if err != nil {
+					t.Fatal(err)
+				}
+				value, err := json.Marshal(exp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				exp.Learning = false
+				if err := writeJSON(filepath.Join(h.a.state, experimentFile), exp); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.a.writeState(h.a.contextPath("s1"), contextState{Segment: 1, Cluster: "old"}); err != nil {
+					t.Fatal(err)
+				}
+				c := cluster{ID: "holdout", Measured: true, Holdout: true, Started: clock.at}
+				clusterValue, err := json.Marshal(c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				publication := contractPublication{Session: "s1", Context: contextState{Segment: 2, Cluster: c.ID},
+					States: []stateWrite{{Path: "clusters/holdout.json", Value: clusterValue}, {Path: experimentFile, Value: value}}}
+				if blocked {
+					publication.TaskID, publication.Task = "blocked", &taskState{Key: "blocked"}
+					if err := os.MkdirAll(h.a.taskPath("blocked"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				pendingPath := filepath.Join(h.a.state, "contract-pending.json")
+				if err := h.a.writeState(pendingPath, publication); err != nil {
+					t.Fatal(err)
+				}
+				notePath := hookPlant(t, h.a.state, "s1", "earlier", 0)
+				event := hookTestEvent("s1")
+				if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+					t.Fatalf("no-cwd hook delivered into interrupted holdout: %q", output)
+				}
+				if len(hookEvents(t, h.a.state, "delivered")) != 0 {
+					t.Fatal("interrupted holdout recorded note delivery")
+				}
+				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+					t.Fatalf("interrupted holdout scheduled judging: %v, %v", pending, err)
+				}
+				if _, err := os.Stat(notePath); err != nil {
+					t.Fatalf("queued note lost: %v", err)
+				}
+				if blocked {
+					if _, err := os.Stat(pendingPath); err != nil {
+						t.Fatalf("failed publication lost: %v", err)
+					}
+					if err := os.Remove(h.a.taskPath("blocked")); err != nil {
+						t.Fatal(err)
+					}
+					if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+						t.Fatalf("recovered holdout delivered earlier note: %q", output)
+					}
+				}
+				if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
+					t.Fatalf("recoverable publication remains: %v", err)
+				}
+				t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+				if output := hookRun(t, h.a, []string{"hook", via}, event); !strings.Contains(output, hookNote) {
+					t.Fatalf("ordinary delivery did not resume: %q", output)
+				}
+			})
+		}
+	}
+}
+
+func TestHookDefersDeliveryUntilExperimentReadable(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		t.Run(via, func(t *testing.T) {
+			h := newHookHarness(t)
+			path := hookPlant(t, h.a.state, "s1", "queued", 0)
+			experimentPath := filepath.Join(h.a.state, experimentFile)
+			contractFile(t, experimentPath, "{")
+			event := hookTestEvent("s1")
+			if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+				t.Fatalf("unreadable experiment delivered note: %q", output)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("queued note lost: %v", err)
+			}
+			if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+				t.Fatalf("unreadable experiment scheduled judging: %v, %v", pending, err)
+			}
+			if err := writeJSON(experimentPath, experiment{}); err != nil {
+				t.Fatal(err)
+			}
+			if output := hookRun(t, h.a, []string{"hook", via}, event); !strings.Contains(output, hookNote) {
+				t.Fatalf("delivery did not resume after experiment repair: %q", output)
+			}
+		})
+	}
+}
+
+func TestHookDefersDeliveryUntilReceivingAssignmentReadable(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, broken := range []string{"context", "cluster", "missing cluster"} {
+			t.Run(via+"/"+broken, func(t *testing.T) {
+				h, _, cwd := assignmentHarness(t, assignSettings(1, 0))
+				clusterStep(t, h, "s1", cwd)
+				var ctx contextState
+				if err := readJSON(h.a.contextPath("s1"), &ctx); err != nil {
+					t.Fatal(err)
+				}
+				path := h.a.contextPath("s1")
+				if broken != "context" {
+					path = h.a.clusterPath(ctx.Cluster)
+				}
+				original, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if broken == "missing cluster" {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					contractFile(t, path, "{")
+				}
+				notePath := hookPlant(t, h.a.state, "s1", "queued", 0)
+				event := hookTestEvent("s1")
+				if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+					t.Fatalf("unreadable %s delivered note: %q", broken, output)
+				}
+				if _, err := os.Stat(notePath); err != nil {
+					t.Fatalf("queued note lost: %v", err)
+				}
+				if pending, err := h.a.readFollowups("s1"); err != nil || len(pending) != 0 {
+					t.Fatalf("unreadable assignment scheduled judging: %v, %v", pending, err)
+				}
+				if err := os.WriteFile(path, original, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if output := hookRun(t, h.a, []string{"hook", via}, event); output != "" {
+					t.Fatalf("repaired holdout delivered note: %q", output)
+				}
+				t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+				if output := hookRun(t, h.a, []string{"hook", via}, event); !strings.Contains(output, hookNote) {
+					t.Fatalf("ordinary delivery did not resume: %q", output)
+				}
+			})
+		}
+	}
+}
+
+func TestHookUnresolvedAssignmentStartsNothing(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, holdout := range []bool{false, true} {
+			for _, broken := range []string{"context", "cluster", "missing cluster"} {
+				t.Run(fmt.Sprintf("%s/holdout=%t/%s", via, holdout, broken), func(t *testing.T) {
+					h, _, cwd := assignmentHarness(t, assignSettings(boolF64(holdout), 1))
+					clusterStep(t, h, "s1", cwd)
+					var ctx contextState
+					if err := readJSON(h.a.contextPath("s1"), &ctx); err != nil {
+						t.Fatal(err)
+					}
+					var c cluster
+					if err := readJSON(h.a.clusterPath(ctx.Cluster), &c); err != nil {
+						t.Fatal(err)
+					}
+					c.Arms = map[string]ruleArm{"research/prompt": {Withheld: true}, "research/turns": {Withheld: true}}
+					if err := writeJSON(h.a.clusterPath(c.ID), c); err != nil {
+						t.Fatal(err)
+					}
+					writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+					state := sessionState{Turns: map[string]int{"research": defaultInterval() - 1}, Words: map[string]bool{}}
+					if err := h.a.writeSession("s1", state); err != nil {
+						t.Fatal(err)
+					}
+					path := h.a.contextPath("s1")
+					if broken != "context" {
+						path = h.a.clusterPath(c.ID)
+					}
+					original, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if broken == "missing cluster" {
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						contractFile(t, path, "{")
+					}
+					event := hookTestEvent("s1")
+					hookRun(t, h.a, []string{"hook", via}, event)
+					if len(h.calls) != 0 || len(hookEvents(t, h.a.state, "started")) != 0 || len(hookEvents(t, h.a.state, "rule_eligible")) != 0 {
+						t.Fatalf("unresolved assignment started research: %v", h.calls)
+					}
+					if got, err := h.a.readSession("s1"); err != nil || got.Turns["research"] != defaultInterval()-1 || len(got.Words) != 0 {
+						t.Fatalf("unresolved assignment changed stimuli: %+v, %v", got, err)
+					}
+					if err := os.WriteFile(path, original, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					hookRun(t, h.a, []string{"hook", via}, event)
+					if holdout {
+						if len(h.calls) != 0 {
+							t.Fatal("repaired holdout started research")
+						}
+					} else {
+						rows := hookEvents(t, h.a.state, "started")
+						if len(rows) != 1 || rows[0]["cluster"] != c.ID || rows[0]["arm"] != true {
+							t.Fatalf("repaired assignment was not retained: %v", rows)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestHookKnownUnassignedContextStillStartsResearch(t *testing.T) {
+	for _, via := range []string{"prompt", "tool"} {
+		for _, unmeasured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/unmeasured=%t", via, unmeasured), func(t *testing.T) {
+				h, _, cwd := assignmentHarness(t, assignSettings(1, 1))
+				if unmeasured {
+					clusterStep(t, h, "s1", cwd)
+					var ctx contextState
+					if err := readJSON(h.a.contextPath("s1"), &ctx); err != nil {
+						t.Fatal(err)
+					}
+					ctx.Unmeasured = "collision"
+					if err := writeJSON(h.a.contextPath("s1"), ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+				if err := h.a.writeSession("s1", sessionState{Turns: map[string]int{"research": defaultInterval() - 1}}); err != nil {
+					t.Fatal(err)
+				}
+				hookRun(t, h.a, []string{"hook", via}, hookTestEvent("s1"))
+				rows := hookEvents(t, h.a.state, "started")
+				if len(h.calls) != 1 || len(rows) != 1 || rows[0]["arm"] != nil {
+					t.Fatalf("known unassigned context blocked research: %v, %v", h.calls, rows)
+				}
+			})
+		}
+	}
 }
 
 func TestHookPromptEligibility(t *testing.T) {
@@ -250,7 +640,6 @@ printf '{"repeats":false,"useful":true,"kind":"premise","claim":"%s","action":"c
 			}
 		}
 	}
-	hookDeliveryPolicy(t, h.a, "history/prompt", "upstream/prompt")
 	text := hookToolText(t, hookRun(t, h.a, []string{"hook", "tool"}, event))
 	for _, want := range []string{"Subconscious notes (history, upstream)", "(history, premise) History fact.", "(upstream, premise) Upstream fact."} {
 		if !strings.Contains(text, want) {
@@ -546,14 +935,18 @@ func TestHookDeliverySurvivesFailedStartAndLockIsReleased(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(h.a.state, "running", "s1.lock")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed start left lock: %v", err)
 	}
-	h.a.spawn = func(string) (int, error) { return os.Getpid(), nil }
+	h.a.spawn = func(runDir string) (int, error) {
+		h.calls = append(h.calls, runDir)
+		return os.Getpid(), nil
+	}
 	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
-	if started := hookEvents(t, h.a.state, "started"); len(started) != 1 {
-		t.Fatalf("retry did not start once: %v", started)
+	started := hookEvents(t, h.a.state, "started")
+	if len(started) != 2 || started[0]["job"] == started[1]["job"] || len(h.calls) != 1 {
+		t.Fatalf("failed launch and successful retry = %v, workers %v", started, h.calls)
 	}
 }
 
-func TestSpawnedJobKeepsItsSlotIfLedgerWriteFails(t *testing.T) {
+func TestHookDoesNotSpawnJobsIfLedgerWriteFails(t *testing.T) {
 	h := newHookHarness(t)
 	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "1")
 	for _, file := range []string{"history.md", "upstream.md"} {
@@ -565,8 +958,8 @@ func TestSpawnedJobKeepsItsSlotIfLedgerWriteFails(t *testing.T) {
 	for _, session := range []string{"s1", "s2"} {
 		hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent(session))
 	}
-	if len(h.calls) != 1 {
-		t.Fatalf("spawned %d workers with one slot and an unwritable ledger", len(h.calls))
+	if len(h.calls) != 0 {
+		t.Fatalf("spawned %d workers with an unwritable ledger", len(h.calls))
 	}
 }
 
@@ -687,47 +1080,12 @@ func TestHookConcurrentDeliveryClaimsEachNoteOnce(t *testing.T) {
 	}
 }
 
-func TestHookPeriodicPolicySuppressionConsumesInterval(t *testing.T) {
-	h := newHookHarness(t)
-	t.Setenv("SUBCONSCIOUS_EVERY", "25")
-	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
-	rules := map[string]rulePolicy{"research/turns": {Wake: 0}}
-	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
-		t.Fatal(err)
-	}
-	for range 24 {
-		hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
-	}
-	hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
-	if started := hookEvents(t, h.a.state, "started"); len(started) != 0 {
-		t.Fatalf("suppressed periodic rule woke: %v", started)
-	}
-	rules["research/turns"] = rulePolicy{Wake: 1}
-	if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
-		t.Fatal(err)
-	}
-	for range 24 {
-		hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
-	}
-	if started := hookEvents(t, h.a.state, "started"); len(started) != 0 {
-		t.Fatalf("periodic policy retried before next interval: %v", started)
-	}
-	hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
-	if started := hookEvents(t, h.a.state, "started"); len(started) != 1 || started[0]["stimulus"] != "turns" || started[0]["steps"] != float64(25) {
-		t.Fatalf("next periodic wake = %v", started)
-	}
-}
-
 func TestHookPeriodicCapacityDeferralKeepsInterval(t *testing.T) {
 	for _, deferred := range []string{"parallel cap", "running agent"} {
 		t.Run(deferred, func(t *testing.T) {
 			h := newHookHarness(t)
 			t.Setenv("SUBCONSCIOUS_EVERY", "25")
 			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
-			rules := map[string]rulePolicy{"research/turns": {Wake: 1}}
-			if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
-				t.Fatal(err)
-			}
 			for range 24 {
 				hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("s"))
 			}
@@ -749,42 +1107,6 @@ func TestHookPeriodicCapacityDeferralKeepsInterval(t *testing.T) {
 			started := hookEvents(t, h.a.state, "started")
 			if len(started) != 1 || started[0]["stimulus"] != "turns" || started[0]["steps"] != float64(25) {
 				t.Fatalf("next periodic wake = %v", started)
-			}
-		})
-	}
-}
-
-func TestHookWordPolicyDoesNotHideLaterMatches(t *testing.T) {
-	for _, via := range []string{"prompt", "tool"} {
-		t.Run(via, func(t *testing.T) {
-			h := newHookHarness(t)
-			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "---\nwords: deadlock, oomkilled\n---\nFind a fact.")
-			rules := map[string]rulePolicy{"research/word:deadlock": {Wake: 0}, "research/word:oomkilled": {Wake: 1}}
-			if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
-				t.Fatal(err)
-			}
-			event := hookTestEvent("s")
-			event["prompt"], event["tool_response"] = "deadlock oomkilled", "deadlock oomkilled"
-			hookRun(t, h.a, []string{"hook", via}, event)
-			started := hookEvents(t, h.a.state, "started")
-			if len(started) != 1 || started[0]["word"] != "oomkilled" {
-				t.Fatalf("later eligible word did not wake: %v", started)
-			}
-			if err := os.Remove(filepath.Join(h.a.state, "running", "s.lock")); err != nil {
-				t.Fatal(err)
-			}
-			hookRun(t, h.a, []string{"hook", via}, event)
-			if started := hookEvents(t, h.a.state, "started"); len(started) != 1 {
-				t.Fatalf("started word was not consumed: %v", started)
-			}
-			rules["research/word:deadlock"] = rulePolicy{Wake: 1}
-			if err := writeJSON(filepath.Join(h.a.state, "rules.json"), rules); err != nil {
-				t.Fatal(err)
-			}
-			hookRun(t, h.a, []string{"hook", via}, event)
-			started = hookEvents(t, h.a.state, "started")
-			if len(started) != 2 || started[1]["word"] != "deadlock" {
-				t.Fatalf("suppressed word was consumed: %v", started)
 			}
 		})
 	}

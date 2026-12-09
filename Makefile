@@ -1,4 +1,4 @@
-.PHONY: build test install release-clean release-build release
+.PHONY: build lint test install release-clean release-build release
 
 PKG = github.com/Jonksar/subconscious/internal/subconscious
 # A release build needs VERSION=vX.Y.Z. Source builds stay "dev" and never update themselves.
@@ -10,7 +10,10 @@ DIST ?= dist
 build:
 	go build -o subconscious ./cmd/subconscious
 
-test:
+lint:
+	sh scripts/lint-statistical-domain.sh
+
+test: lint
 	go vet ./...
 	GOOS=linux go vet ./...
 	GOOS=windows go vet ./...

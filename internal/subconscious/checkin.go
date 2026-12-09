@@ -44,11 +44,20 @@ func (a app) showStats(out io.Writer) error {
 	delivered, reviewed := map[string]string{}, map[string]ledgerRow{}
 	wakes := map[string]int{}
 	started := map[string]bool{}
+	failed := map[string]bool{}
+	for _, row := range rows {
+		if row.launchFailed() {
+			failed[row.Job] = true
+		}
+	}
 	var runs, expired, measured, finishedRuns, declined int
 	var bound, merged, conflicts, bindFailed int
 	var input, cached int64
 	var seconds []float64
 	for _, row := range rows {
+		if failed[row.Job] {
+			continue
+		}
 		if row.Event == "reviewed" {
 			reviewed[row.Job] = row
 		}
@@ -185,7 +194,7 @@ func (a app) reviewNotes(out io.Writer) error {
 	}
 	for _, row := range rows {
 		id := row.Job
-		if (row.Event != "delivered" && row.Event != "withheld") || row.At < since || row.At > until || reviewed[id] ||
+		if row.Event != "delivered" || row.At < since || row.At > until || reviewed[id] || // withheld notes are not judged
 			id == "" || id != safeSession(id) || finished[id].Note == "" {
 			continue
 		}
@@ -207,6 +216,9 @@ func (a app) reviewNotes(out io.Writer) error {
 }
 
 func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
+	if !a.learningEnabled() {
+		return false, nil
+	}
 	lock, err := a.lockReview(delivered.Job)
 	if err != nil {
 		return false, err
@@ -272,9 +284,7 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 			note = row.Note
 		case "delivered":
 			message = row.Message
-		case "withheld":
-			start.Via = "withheld"
-		case "reviewed", "checked", "merged":
+		case "withheld", "reviewed", "checked", "merged": // a withheld note is not judged
 			return start, "", "", true, nil
 		}
 	}
@@ -303,17 +313,16 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 		return err
 	}
 	defer lock.Close()
+	if !a.learningEnabled() {
+		return nil
+	}
 	if start.Agent != "" {
 		agent = start.Agent
 	}
 	row := map[string]any{"event": "reviewed", "job": start.Job, "agent": agent, "by": by,
 		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence,
 		"retirement_check": true, "agent_version": start.Version}
-	if start.Via == "withheld" { // a comparison point, not evidence about the sub-mind's notes
-		row["event"] = "checked"
-		delete(row, "retirement_check")
-		return a.ledger(row)
-	}
+
 	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
 		return err
 	}
@@ -405,6 +414,9 @@ type verdict struct {
 }
 
 func (a app) judgeNote(start ledgerRow, note, message, excerpt string) (verdict, error) {
+	if !a.learningEnabled() {
+		return verdict{}, errors.New("learning is disabled")
+	}
 	dir, err := os.MkdirTemp("", "subconscious-review-")
 	if err != nil {
 		return verdict{}, err
