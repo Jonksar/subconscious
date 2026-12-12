@@ -89,12 +89,69 @@ func TestDesignNeedsUncensoredValuesInBothArms(t *testing.T) {
 	if got := d.requireUncensored(); d.unsupported["c"] != "" || got != thinModelReason {
 		t.Errorf("two uncensored values per arm: unsupported %q, model reason %q", d.unsupported["c"], got)
 	}
-	// A comparison with no observed value keeps its own reason downstream.
-	missing := obsRow{Unit: "f", Child: "m", Parent: "p", Missing: true}
-	if d, err = newDesign(append(rows, missing)); err != nil {
-		t.Fatal(err)
+	for _, child := range []string{"m", ""} {
+		missing := obsRow{Unit: "f", Child: child, Parent: "p", Missing: true}
+		if d, err = newDesign(append(rows, missing)); err != nil {
+			t.Fatal(err)
+		}
+		if d.requireUncensored(); d.unsupported[child] != thinArmReason || !d.rows[len(rows)].unsupported {
+			t.Errorf("all-missing comparison %q: unsupported %q, want %q", child, d.unsupported[child], thinArmReason)
+		}
 	}
-	if d.requireUncensored(); d.unsupported["m"] != "" {
-		t.Errorf("all-missing comparison: unsupported %q", d.unsupported["m"])
+}
+
+func TestModelLeavesAllMissingComparisonsUnknown(t *testing.T) {
+	t.Parallel()
+	for _, comparison := range []string{"child", "overall"} {
+		t.Run(comparison, func(t *testing.T) {
+			p := fixedSim(180, 1, testRules(2, 1), 0.1)
+			p.OperatingShare, p.SpendShare = 0.05, 0.1
+			rows := simulate(p, 31)
+			bad := p.ruleNames()[0]
+			units := map[string]bool{}
+			missing := 0
+			supportedCensored := false
+			for i := range rows {
+				unsupported := rows[i].system()
+				if comparison == "child" {
+					unsupported = !rows[i].system() && rows[i].rule() == bad
+				}
+				if unsupported {
+					rows[i].Status, rows[i].USD = statusMissing, 0
+					missing++
+				} else {
+					if !supportedCensored && !rows[i].system() {
+						rows[i].USD, rows[i].Status, supportedCensored = rows[i].USD/2, statusCensored, true
+					}
+					if rows[i].Status == statusComplete {
+						units[rows[i].Cluster] = true
+					}
+				}
+			}
+			if missing == 0 || len(units) < 30 {
+				t.Fatalf("fixture has %d missing outcomes and %d supported units", missing, len(units))
+			}
+			o := testModelOptions(7)
+			o.SkipAcceptance = true
+			fit, err := fitModel(rows, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unknown := []string{"G/" + bad, "C/" + bad, "U/" + bad}
+			if comparison == "overall" {
+				unknown = []string{"N/gross", "S", "N"}
+			}
+			for _, key := range unknown {
+				if len(fit.Draws[key]) != 0 || fit.Unknown[key] != thinArmReason {
+					t.Errorf("all-missing %s: %d draws, reason %q, want none and %q", key, len(fit.Draws[key]), fit.Unknown[key], thinArmReason)
+				}
+			}
+			for _, prefix := range []string{"G/", "C/", "U/"} {
+				key := prefix + p.ruleNames()[1]
+				if len(fit.Draws[key]) == 0 {
+					t.Errorf("supported sibling %s has no draws: %q", key, fit.Unknown[key])
+				}
+			}
+		})
 	}
 }

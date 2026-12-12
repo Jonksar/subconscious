@@ -50,18 +50,14 @@ const (
 
 // requireUncensored marks every comparison with a thin arm unsupported, and
 // returns thinModelReason when the comparisons left have too few units with an
-// uncensored value to fit at all. A comparison with no observed value is left
-// alone: it has nothing to fit and keeps its caller's reason.
+// uncensored value to fit at all.
 func (d *design) requireUncensored() string {
 	uncensored := map[string]*[2]int{}
 	for _, o := range d.observations {
-		if o.Missing {
-			continue
-		}
 		if uncensored[o.Child] == nil {
 			uncensored[o.Child] = new([2]int)
 		}
-		if !o.Censored {
+		if !o.Missing && !o.Censored {
 			arm := 0
 			if o.Treated {
 				arm = 1
