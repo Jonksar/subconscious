@@ -630,8 +630,6 @@ type multilevelOutput struct {
 	Completion map[int][]float64
 	Treated    map[string][]float64
 	Variance   varianceTerms
-	// Reason says why nothing was fitted, when the caller skipped the fit.
-	Reason string
 }
 
 // fitMultilevel samples the model and adds draws of each arm contrast to ds,
