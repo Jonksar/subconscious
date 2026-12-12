@@ -165,6 +165,9 @@ the system saving N. A number is trusted only when every check of
 is reported unknown with the blocking check. Any unknown cost makes the quantity built on it unknown,
 never zero.
 
+Cost fitting waits for [uncensored support](plans/goal-delivery.md#s6-the-model). Without it,
+the affected cost quantities stay unknown with a support reason rather than a model error.
+
 C carries U's checks, including spend support; learning cost carries G's checks. Utility per wake
 divides U by the rule's observed wakes per eligible cluster in its latest assignment period with
 complete settled rule-cost windows. Both counts use only those windows and exclude failed launches.
