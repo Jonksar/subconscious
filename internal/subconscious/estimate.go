@@ -350,9 +350,12 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 		}
 		return "G/" + child
 	}
-	cost, err := fitMultilevel(d, o.Priors.cost(), o.IgnoreCensoring, o.sampler(0), gain, &fit.drawSet)
-	if err != nil {
-		return nil, fmt.Errorf("cost %w", err)
+	modelReason := d.requireUncensored()
+	var cost multilevelOutput
+	if modelReason == "" {
+		if cost, err = fitMultilevel(d, o.Priors.cost(), o.IgnoreCensoring, o.sampler(0), gain, &fit.drawSet); err != nil {
+			return nil, fmt.Errorf("cost %w", err)
+		}
 	}
 	fit.completion, fit.Variance = cost.Completion, cost.Variance
 	fit.treated = cost.Treated
@@ -365,6 +368,9 @@ func fitModel(rows []clusterOutcome, o modelOptions) (*modelFit, error) {
 			continue
 		}
 		reason := d.unsupported[child]
+		if reason == "" {
+			reason = modelReason
+		}
 		if reason == "" {
 			reason = "no supported cost observations"
 		}

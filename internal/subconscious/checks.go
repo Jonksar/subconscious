@@ -1581,6 +1581,9 @@ func modelContrast(o modelOptions, child string) contrastFitter {
 		if err != nil {
 			return comparisonDraws{}, err
 		}
+		if reason := d.requireUncensored(); reason != "" || d.unsupported[child] != "" {
+			return comparisonDraws{}, nil
+		}
 		if o.TargetPeriod != 0 {
 			d.predict(o.TargetPeriod)
 		}

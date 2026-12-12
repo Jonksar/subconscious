@@ -765,6 +765,24 @@ func TestChecksInteriorTaskMissingnessHasFiniteEvidence(t *testing.T) {
 	}
 }
 
+func TestChecksBalanceLeavesThinCostModelNotShown(t *testing.T) {
+	for _, child := range []string{"", "m/s"} {
+		t.Run("comparison/"+child, func(t *testing.T) {
+			rows := logNormalRows(24, 6, 1, 0.9, 31)
+			for i := range rows {
+				rows[i].Child, rows[i].Parent = child, "m"
+			}
+			res, err := aaBalance(rows, modelContrast(testModelOptions(7), child), 2, 2, 0.9, 7, child)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Verdict != verdictNotShown || res.Reason != "a split failed the fit gate" {
+				t.Fatalf("24 uncensored units gave %s (%s), want not shown at the fit gate", res.Verdict, res.Reason)
+			}
+		})
+	}
+}
+
 func TestChecksModelReplayMatchesReportingFit(t *testing.T) {
 	t.Parallel()
 	rows := logNormalRows(240, 4, 3, 0.25, 17)

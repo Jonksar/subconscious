@@ -246,6 +246,17 @@ closed clusters, and three are checked by hand against the transcripts.
 
 ### S6. The model
 
+- `design.requireUncensored`, called before cost fitting by `fitModel` and the A/A balance
+  check's `modelContrast`, requires at least two observed, uncensored values in each arm of a
+  comparison. Comparisons below that minimum, including all-missing comparisons, leave their
+  cost quantities unknown with "an arm has fewer than 2 uncensored values"; an existing
+  zero-valued-cost reason takes precedence. After unsupported comparisons are excluded, at
+  least 30 distinct units must have an observed, uncensored value across the remaining
+  comparisons. Below that minimum, their cost quantities stay unknown with "fewer than 30
+  units have an uncensored value". These are support limits, not model errors. Supported
+  comparisons can still fit when a sibling is unsupported; acceptance fitting is unchanged.
+  An A/A split that cannot fit leaves the balance check not shown. Regression coverage is in
+  `model_support_test.go` and `TestChecksBalanceLeavesThinCostModelNotShown`.
 - `multilevel.go`: the cost likelihood and priors of "Inference" for stage 1: log-scale location
   with period effect, rule effect nested in sub-mind, arm effect per rule and period drawn around a long-run
   effect, a cluster term shared by a cluster's outcomes, a workspace-period term, covariates; a

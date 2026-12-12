@@ -60,7 +60,7 @@ arm-dependent. The checks slice reuses it.
   distinguishes model-prior quantities from bootstrapped spend and utility.
 - A known effect is recovered when injected as a shift and when injected into the top decile only.
 - 90% intervals for $G_r$ cover the truth in 86% to 94% of 500 simulated data sets.
-- With zero true effect and small evidence, the posterior for $G_r$ stays centred on zero.
+- Limited cost evidence follows the [support requirements](../goal-delivery.md#s6-the-model).
 - Censored rows: dropping them biases the estimate in the simulator's known direction, modelling
   them does not.
 - An unknown operating cost gives an unknown $U_r$ and a known $G_r$.
