@@ -34,6 +34,60 @@ type obsRow struct {
 
 const zeroCostReason = "zero-valued observations are unsupported by the log-normal model"
 
+// A comparison is fitted only when each of its arms has minArmUncensored
+// uncensored values, and the model only when minUncensoredUnits units have
+// one. A censored value is a lower bound: without uncensored values an arm's
+// location and scale come from the prior alone, and the sampler diverges or,
+// worse, returns the prior as if it were an estimate. Below about thirty units
+// roughly one fit in ten diverged on simulated data (2026-12-12 sweep); with
+// both minimums none of 192 fits over 30 to 90 units did.
+const (
+	minArmUncensored   = 2
+	minUncensoredUnits = 30
+	thinArmReason      = "an arm has fewer than 2 uncensored values"
+	thinModelReason    = "fewer than 30 units have an uncensored value"
+)
+
+// requireUncensored marks every comparison with a thin arm unsupported, and
+// returns thinModelReason when the comparisons left have too few units with an
+// uncensored value to fit at all. A comparison with no observed value is left
+// alone: it has nothing to fit and keeps its caller's reason.
+func (d *design) requireUncensored() string {
+	uncensored := map[string]*[2]int{}
+	for _, o := range d.observations {
+		if o.Missing {
+			continue
+		}
+		if uncensored[o.Child] == nil {
+			uncensored[o.Child] = new([2]int)
+		}
+		if !o.Censored {
+			arm := 0
+			if o.Treated {
+				arm = 1
+			}
+			uncensored[o.Child][arm]++
+		}
+	}
+	for child, n := range uncensored {
+		if d.unsupported[child] == "" && (n[0] < minArmUncensored || n[1] < minArmUncensored) {
+			d.unsupported[child] = thinArmReason
+		}
+	}
+	units := map[string]bool{}
+	for i, o := range d.observations {
+		if d.unsupported[o.Child] != "" {
+			d.rows[i].unsupported = true
+		} else if !o.Missing && !o.Censored {
+			units[o.Unit] = true
+		}
+	}
+	if len(units) > 0 && len(units) < minUncensoredUnits {
+		return thinModelReason
+	}
+	return ""
+}
+
 type designRow struct {
 	overall, treated  bool
 	child, parent     int // -1 for overall rows
