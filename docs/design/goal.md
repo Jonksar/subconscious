@@ -457,11 +457,11 @@ cold start there are no trusted values, so every rule is unvalued and runs withi
 | Balance (A/A) | Many random splits of one arm in two give posterior differences centred on zero | For the system's comparison, all learning decisions, since every number rests on that model. For a rule's comparison, decisions for that rule, so a rule with little data holds back no other |
 | Calibration | Simulating the actual sequential decision rule, period-by-period assignment probabilities included, on A/A splits and on splits with a known injected effect, keeps wrong keeps and wrong retirements below their targets, and posterior intervals cover at their stated rate | As balance: the system's blocks all learning decisions, a rule's blocks that rule |
 | Placebo | Main-agent spend in a rule's clusters before its eligibility doesn't differ between its arms | Decisions for that rule |
-| Assignment audit | The realised arm and level shares match the recorded probabilities in each period. Holdout draws are tested per period, and withholding draws per period over all rules together. A rule is also tested alone once it has enough draws; one that rarely becomes eligible is covered by the pooled test | All learning decisions |
+| Assignment audit | The realised arm and level shares match the recorded probabilities in each period. Holdout draws are tested per period, and withholding draws per period over all rules together. A period with too few draws to test alone is tested together with the other periods. A rule is also tested alone once it has enough draws; one that rarely becomes eligible is covered by the pooled test | All learning decisions |
 | Outcome and missing-data guards | The later-work and cohort-agreement guards in [[#Outcome]] and the guards in [[#Missing Data]] pass | Every call for that rule, since its estimate is unknown; for the system, success claims |
 | Acceptance | The acceptance guard in [[#Outcome]] has passed | Savings claimed for that rule, meaning a keep call; for the system, success claims. Shown harmful retires the rule |
 | Power | The smallest detectable effect, and the smallest difference the equivalence guards can rule out, are smaller than what would change a decision. For the system, the holdout share is set so $N$ can reach this | Retirement of that rule; for the system, success claims. A rule that can't reach power stays in explore within the budget, or enters the underpowered regime in [[#Assignment]] |
-| Cluster size | Clusters stay small and numerous enough that a few don't dominate the effective sample, and the share of spend left unmeasured since recording began stays below a threshold. A context already running when recording began counts from its first recorded row. A step of unknown cost counts at the largest step cost seen, so the share is an upper bound | All learning decisions |
+| Cluster size | Clusters stay small and numerous enough that a few don't dominate the effective sample, and the share of spend left unmeasured over the report window stays below a threshold. Each context counts from the later of the window's start and its first recorded row. A step of unknown cost counts at the largest step cost seen, so the share is an upper bound | All learning decisions |
 | Workspace dependence | The correlation between clusters left after the workspace term is within a margin, wherever two workspaces span two periods so it can be measured | All learning decisions |
 
 **Scope.** Assignment is randomised cluster by cluster inside a workspace, so the effect in the
@@ -471,8 +471,8 @@ clusters, every number is **scoped to this deployment**: it is the effect here, 
 work, and the report says so beside the workspace check. A single-owner machine whose repositories
 share memory is one workspace and is always scoped. Balance and calibration, run on the
 deployment's own clusters, are what show the intervals hold under whatever dependence those
-clusters have. With one workspace the cross-period correlation can't be measured, and that limit is
-part of the scope.
+clusters have. When too few workspaces span two periods to measure the cross-period correlation,
+that limit is part of the scope.
 
 ## Learning Policy
 

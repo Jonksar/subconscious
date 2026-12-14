@@ -677,9 +677,7 @@ func (d *checkData) workspaceDependence() checkResult {
 	ev["scoped to this deployment"] = boolF64(scoped)
 	parts = append(parts, part{s: verdictPassed})
 	residual := d.residualCorrelation(ev)
-	if scoped && len(perWorkspace) < 2 && residual.s == verdictNotShown && residual.why == residualNeedsWorkspaces {
-		// One workspace has no second workspace to compare its periods with.
-		// That limit is part of the scope, not something more data can lift.
+	if scoped && residual.s == verdictNotShown && residual.why == residualNeedsWorkspaces {
 		residual = part{s: verdictPassed}
 	}
 	parts = append(parts, residual)

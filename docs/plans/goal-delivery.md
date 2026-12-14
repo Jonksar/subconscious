@@ -530,7 +530,7 @@ these places, and the sampler, the model and its priors did not:
 | Steps of sessions older than the install made their task's start unknown | Work from before the host began recording is outside every window |
 | 294 of 347 clusters are in one workspace, so workspace dependence failed | Numbers are scoped to this deployment; the check passes with that scope in its reason |
 | A rule with too little data blocked every decision | A rule's balance and calibration block that rule's quantities only; the assignment audit pools thin rules |
-| Unmeasured spend counted months of history from before the install | The share is measured since recording began |
+| Unmeasured spend counted months of history from before the install | The share is measured over the report window, counting each context from the later of the window's start and its first recorded row |
 | New clusters made a fresh estimate stale within minutes | An estimate is stale when what it measured changed, not when later work began |
 
 **Stage 2, acting on the estimate.** Calls (unvalued, keep, retire, explore) at full level;

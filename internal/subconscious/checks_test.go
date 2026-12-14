@@ -1487,3 +1487,45 @@ func TestChecksOneWorkspaceIsScopedNotFailed(t *testing.T) {
 		}
 	}
 }
+
+func TestChecksTwoWorkspacesWithSparsePeriodsAreScoped(t *testing.T) {
+	t.Parallel()
+	outs := []clusterOutcome{
+		{Cluster: "a1", Workspace: "a", Period: 1, Status: statusComplete, USD: 1},
+		{Cluster: "a2", Workspace: "a", Period: 2, Status: statusComplete, USD: 1},
+		{Cluster: "b2", Workspace: "b", Period: 2, Status: statusComplete, USD: 1},
+	}
+	fit := &modelFit{
+		drawSet: drawSet{Draws: map[string][]float64{"N/gross": {1}}},
+		Variance: varianceTerms{Draws: 1, SigmaOverall: .1, CellSD: 1,
+			Cells: []string{"a\x001", "a\x002", "b\x002"}, Cell: []float64{-10, -10.01, 10}},
+	}
+	for _, tc := range []struct {
+		name   string
+		fit    *modelFit
+		status checkStatus
+		reason string
+	}{
+		{"no fit", nil, checkNotShown, "needs the model fit"},
+		{"unsupported system fit", &modelFit{Variance: fit.Variance}, checkNotShown, "needs a supported system cost fit"},
+		{"one workspace spans two periods", fit, checkPass, "scoped to this deployment: 2 workspace(s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := quickCheckSettings()
+			s.Fit = tc.fit
+			r := newCheckData(outs, nil, s).workspaceDependence()
+			if r.Status != tc.status || !strings.Contains(r.Reason, tc.reason) || r.Evidence["workspaces"] != 2 || r.Evidence["scoped to this deployment"] != 1 {
+				t.Fatalf("sparse workspace periods: %+v, want %s with %q", r, tc.status, tc.reason)
+			}
+		})
+	}
+	outs = append(outs, clusterOutcome{Cluster: "b1", Workspace: "b", Period: 1, Status: statusComplete, USD: 1})
+	fit.Variance.Cells = append(fit.Variance.Cells, "b\x001")
+	fit.Variance.Cell = append(fit.Variance.Cell, 10.01)
+	s := quickCheckSettings()
+	s.Fit = fit
+	r := newCheckData(outs, nil, s).workspaceDependence()
+	if r.Status != checkFail || !strings.Contains(r.Reason, "residual correlation") || r.Evidence["scoped to this deployment"] != 1 {
+		t.Fatalf("measurable dependence passed in a scoped deployment: %+v", r)
+	}
+}
