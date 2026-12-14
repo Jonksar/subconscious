@@ -218,6 +218,9 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	in.coverage = &coverage
 	x := newSettleIndex(in)
 	recon, reconErr := reconcile(x, from, now)
+	// The share of spend left unmeasured is taken since the contract's first
+	// row: spend from before anything was recorded is not the experiment's.
+	since, sinceErr := reconcile(x, max(from, min(x.contractStart(), now)), now)
 	rep.Inputs = a.reportInputs(exp, x, coverage, recon, rep.Window, bookErr, reconErr)
 	rep.Acceptance.Coverage = reportCoverageOf(coverage, recon, reconErr)
 	rep.Acceptance.Accuracy.Models = modelTable(steps)
@@ -225,7 +228,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 
 	outcomes := settledOutcomes(rows)
 	cs := opts.Checks
-	cs.UnmeasuredShare = unmeasuredShare(coverage, recon, reconErr)
+	cs.UnmeasuredShare = unmeasuredShare(coverage, since, sinceErr)
 	var fit *modelFit
 	mo := opts.Model
 	mo.Holdout = exp.Settings.HoldoutP
@@ -518,12 +521,16 @@ func waitingFor(rows []settleRow, set clusterSettings) *reportWaiting {
 	return w
 }
 
+// unmeasuredShare is the share of main-agent spend outside every measured
+// window, over the reconciled period. A step of unknown cost outside the
+// windows leaves it unknown; one inside a window makes that outcome missing,
+// which the missing-share guard counts, and does not hide the share.
 func unmeasuredShare(c stepCoverage, r reconcileReport, err error) *float64 {
-	if err != nil || c.incomplete() || r.StepTotal.UnknownSteps > 0 || r.StepTotal.USD <= 0 {
+	if err != nil || c.incomplete() || r.StepTotal.USD <= 0 {
 		return nil
 	}
 	measured := r.Steps[bucketMeasured]
-	if measured == nil {
+	if measured == nil || r.StepTotal.UnknownSteps > measured.UnknownSteps {
 		return nil
 	}
 	share := (r.StepTotal.USD - measured.USD) / r.StepTotal.USD

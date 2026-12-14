@@ -854,11 +854,13 @@ func (a app) refreshAfterSettle(run settleRun, opts reportOptions) error {
 }
 
 func (a app) reconcileDays(days int) (reconcileReport, error) {
-	report, _, err := a.reconcileDaysCoverage(days)
+	report, _, err := a.reconcileDaysCoverage(days, false)
 	return report, err
 }
 
-func (a app) reconcileDaysCoverage(days int) (reconcileReport, stepCoverage, error) {
+// reconcileDaysCoverage reconciles the last days days, or with sinceContract
+// only the part of them after the contract's first row.
+func (a app) reconcileDaysCoverage(days int, sinceContract bool) (reconcileReport, stepCoverage, error) {
 	rows, err := a.settleLedger()
 	if err != nil {
 		return reconcileReport{}, stepCoverage{}, err
@@ -876,6 +878,10 @@ func (a app) reconcileDaysCoverage(days int) (reconcileReport, stepCoverage, err
 	var coverage stepCoverage
 	in.steps, coverage = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Unix(int64(now)+1, 0), in.book)
 	in.coverage = &coverage
-	report, err := reconcile(newSettleIndex(in), from, now)
+	x := newSettleIndex(in)
+	if sinceContract {
+		from = max(from, min(x.contractStart(), now))
+	}
+	report, err := reconcile(x, from, now)
 	return report, coverage, err
 }

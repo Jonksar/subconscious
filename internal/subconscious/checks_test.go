@@ -1181,8 +1181,38 @@ func TestAssignmentAuditRetainsThinMissingAndLaterGroups(t *testing.T) {
 		{"missing", 0, 20, 6, false}, {"thin", 0, 4, 1, true}, {"ordinary", 0, 100, 30, true},
 	})
 	got = d.assignmentAudit()
-	if got.Status != checkNotShown || !strings.Contains(got.Reason, "m/missing") || !strings.Contains(got.Reason, "m/thin") {
+	if got.Status != checkNotShown || !strings.Contains(got.Reason, "m/missing") {
 		t.Fatalf("unvalidated sibling groups passed: %+v", got)
+	}
+}
+
+// A rule that rarely becomes eligible has too few draws to test alone. Its
+// draws are audited with every other rule's, so it blocks nothing by itself.
+func TestAssignmentAuditPoolsThinRules(t *testing.T) {
+	d := assignmentAuditFixture(t, []assignmentAuditGroup{
+		{"thin", 0, 4, 1, true}, {"rare", 0, 2, 0, true}, {"ordinary", 0, 100, 30, true},
+	})
+	got := d.assignmentAudit()
+	if got.Status != checkPass || got.Evidence["period 0 withheld, all rules p"] < d.s.AuditAlpha {
+		t.Fatalf("thin rules blocked a sound audit: %+v", got)
+	}
+	if _, tested := got.Evidence["period 0 withheld m/thin p"]; tested {
+		t.Errorf("a rule with 4 draws was tested alone: %+v", got.Evidence)
+	}
+	// Thin rules alone, in periods too small to test, are tested over all periods.
+	d = assignmentAuditFixture(t, []assignmentAuditGroup{{"thin", 0, 8, 2, true}, {"thin", 1, 12, 4, true}})
+	if got = d.assignmentAudit(); got.Status != checkPass || got.Evidence["all periods withheld, all rules p"] < d.s.AuditAlpha {
+		t.Fatalf("thin periods were not pooled: %+v", got)
+	}
+	// Too few draws overall is not shown, never passed.
+	d = assignmentAuditFixture(t, []assignmentAuditGroup{{"thin", 0, 6, 2, true}})
+	if got = d.assignmentAudit(); got.Status != checkNotShown {
+		t.Fatalf("six draws passed the audit: %+v", got)
+	}
+	// A pooled imbalance still fails.
+	d = assignmentAuditFixture(t, []assignmentAuditGroup{{"a", 0, 4, 4, true}, {"b", 0, 4, 4, true}, {"c", 0, 40, 30, true}})
+	if got = d.assignmentAudit(); got.Status != checkFail {
+		t.Fatalf("pooled imbalance passed: %+v", got)
 	}
 }
 

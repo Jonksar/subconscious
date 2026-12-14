@@ -85,7 +85,8 @@ func TestSettleLaterTasksRequireKnownStartsNotPricedSteps(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/censored=%v", fault, censored), func(t *testing.T) {
 				f := newSettleFixture(t)
 				c := clusterID("s1", 1, settleT+10)
-				f.rows(segmentStarted("s1", 1, settleT))
+				// An earlier session's row, so the contract predates every step here.
+				f.rows(segmentStarted("s0", 1, settleT-day), segmentStarted("s1", 1, settleT))
 				if fault != "missing cohort start" {
 					f.rows(taskStarted(taskA, "feat/a", settleT+10, "s1"))
 				}

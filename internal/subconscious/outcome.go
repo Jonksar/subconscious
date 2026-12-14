@@ -132,6 +132,7 @@ type settleIndex struct {
 	segStarts     map[string][]settleRow // segment_started per session, in ledger order
 	started       map[string]settleRow   // first task_started per task
 	unknownStarts map[string]string
+	seen          map[string][]settleRow // task_seen rows per session
 	jobs          map[string]*settleJob
 	jobOrder      []string
 	stepTask      []stepTask // parallel to in.steps
@@ -155,7 +156,7 @@ type settleBinding struct {
 func newSettleIndex(in settleInput) *settleIndex {
 	x := &settleIndex{in: in, byID: map[string]*settleCluster{}, segStarts: map[string][]settleRow{},
 		started: map[string]settleRow{}, jobs: map[string]*settleJob{}, written: map[string]bool{},
-		accepts: map[string][]settleRow{}, unknownStarts: map[string]string{}}
+		accepts: map[string][]settleRow{}, unknownStarts: map[string]string{}, seen: map[string][]settleRow{}}
 	ledger := make([]ledgerRow, len(in.rows))
 	for i, row := range in.rows {
 		ledger[i] = row.ledgerRow
@@ -187,6 +188,7 @@ func newSettleIndex(in settleInput) *settleIndex {
 				x.started[row.Task] = row
 			}
 		case "task_seen":
+			x.seen[row.Session] = append(x.seen[row.Session], row)
 			if c := x.byID[clusterID(row.Session, row.Segment, row.At)]; c != nil && c.createdLine < 0 {
 				c.createdLine = row.line
 			}
@@ -597,9 +599,19 @@ func (x *settleIndex) dropBeforeTaskStart() {
 			first[id] = seconds(x.in.steps[i].at)
 		}
 	}
+	// Steps from before the contract's first row belong to no window: a task
+	// they show was open before anything was recorded, which is all a later
+	// window needs to know about its start.
+	contract := x.contractStart()
 	for i, st := range x.in.steps {
 		id := x.stepTask[i].task
 		if id == "" || st.boundary {
+			continue
+		}
+		if seconds(st.at) < contract {
+			if _, known := first[id]; !known {
+				x.stepTask[i] = stepTask{unknownStart: true}
+			}
 			continue
 		}
 		if start, known := first[id]; !known || seconds(st.at) < start {
@@ -612,6 +624,17 @@ func (x *settleIndex) dropBeforeTaskStart() {
 }
 
 func seconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
+
+// contractStart is the time of the contract's first row, +Inf with none.
+func (x *settleIndex) contractStart() float64 {
+	contract := math.Inf(1)
+	for _, starts := range x.segStarts {
+		if len(starts) > 0 {
+			contract = min(contract, starts[0].At)
+		}
+	}
+	return contract
+}
 
 // windowCost sums the cluster's steps in [from, to). With any step unpriced or
 // unattributed it reports why and no cost. cohort, when not nil, also sums the
@@ -787,16 +810,52 @@ func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spe
 
 // acceptance counts the cohort's tasks accepted before to. A task whose
 // checks leave part of the window unreported is missing, as is every
-// unaccepted task of a truncated window and every context task.
+// unaccepted task of a truncated window. A context task has no acceptance
+// event of its own: it is accepted when a branch task sighted in its session
+// within the window is, and not accepted when every such task is fully
+// reported and none is, or when none was sighted.
 func (x *settleIndex) acceptance(cohort []string, from, to float64, censored bool) (accepted, missing int, lines []int) {
 	for _, id := range cohort {
 		row, ok := x.started[id]
-		if !ok || row.Kind != "branch" || x.unknownStarts[id] != "" {
+		if !ok || x.unknownStarts[id] != "" {
 			missing++
 			continue
 		}
+		done, complete := false, true
+		if row.Kind == "branch" {
+			var used []int
+			done, complete, used = x.branchAccepted(id, from, to)
+			lines = append(lines, used...)
+		} else {
+			checked := map[string]bool{}
+			for _, seen := range x.seen[row.Session] {
+				other, ok := x.started[seen.Task]
+				if !ok || other.Kind != "branch" || seen.At < from || seen.At >= to || checked[seen.Task] {
+					continue
+				}
+				checked[seen.Task] = true
+				lines = append(lines, seen.line)
+				d, c, used := x.branchAccepted(seen.Task, max(from, seen.At), to)
+				lines = append(lines, used...)
+				done = done || d
+				complete = complete && c && x.unknownStarts[seen.Task] == ""
+			}
+		}
+		switch {
+		case done:
+			accepted++
+		case censored || !complete:
+			missing++
+		}
+	}
+	return accepted, missing, lines
+}
+
+// branchAccepted reports whether a branch task was accepted before to, and
+// whether its acceptance checks report the whole of [from, to).
+func (x *settleIndex) branchAccepted(id string, from, to float64) (done, complete bool, lines []int) {
+	{
 		var covered [][2]float64
-		done := false
 		for _, check := range x.accepts[id] {
 			lines = append(lines, check.line)
 			cf, ct := check.extra.CoveredFrom, check.extra.CoveredTo
@@ -812,14 +871,8 @@ func (x *settleIndex) acceptance(cohort []string, from, to float64, censored boo
 				covered = append(covered, [2]float64{*cf, min(*ct, *check.extra.AcceptedAt)})
 			}
 		}
-		switch {
-		case done:
-			accepted++
-		case censored || !coversWindow(covered, from, to):
-			missing++
-		}
+		return done, coversWindow(covered, from, to), lines
 	}
-	return accepted, missing, lines
 }
 
 func coversWindow(spans [][2]float64, from, to float64) bool {

@@ -143,6 +143,17 @@ type checkScope struct {
 	keep       []string // blocked by acceptance and power (keep and retire calls)
 }
 
+// modelBlocks is what a failed or unshown balance or calibration check blocks.
+// The system's check tests the model every number rests on, so it blocks every
+// decision. A rule's check tests that rule's own comparison and blocks only
+// that rule, so a rule with little data does not hold back the others.
+func (sc checkScope) modelBlocks() []string {
+	if sc.system {
+		return []string{allDecisions}
+	}
+	return slices.Clone(sc.quantities)
+}
+
 func (o clusterOutcome) treated() bool {
 	if o.system() {
 		return !o.Holdout
@@ -494,7 +505,40 @@ func weighted(w []float64, v []float64) float64 {
 func (d *checkData) assignmentAudit() checkResult {
 	ev := map[string]float64{}
 	var parts []part
-	audit := func(label string, recs []assignRecord) {
+	// test compares the realised untreated count with the recorded
+	// probabilities. ok is false when the expected counts are too small.
+	test := func(tag string, rs []assignRecord) (ok bool) {
+		untreated, expected, same := 0.0, 0.0, true
+		for _, r := range rs {
+			expected += *r.p
+			untreated += boolF64(!r.treated)
+			same = same && *r.p == *rs[0].p
+		}
+		n := float64(len(rs))
+		if n == 0 || expected < 5 || n-expected < 5 {
+			return false
+		}
+		ev[tag+" share"], ev[tag+" expected share"] = untreated/n, expected/n
+		var p float64
+		if same {
+			p = binomialTwoSided(int(untreated), len(rs), *rs[0].p)
+		} else {
+			_, p = chiSquareGoodness([]float64{untreated, n - untreated}, []float64{expected, n - expected})
+		}
+		ev[tag+" p"] = p
+		if p < d.s.AuditAlpha {
+			parts = append(parts, part{verdictFailed, fmt.Sprintf("%s: %.0f of %.0f against %.1f expected (p %.3g)", tag, untreated, n, expected, p)})
+		} else {
+			parts = append(parts, part{s: verdictPassed})
+		}
+		return true
+	}
+	// audit tests recs period by period. A required audit that has a period
+	// too thin to test also tests all its periods together, and is not shown
+	// only when that is too thin as well. An audit that is not required (one
+	// rule's own draws, which the pooled audit already covers) skips thin
+	// periods, so a rule that rarely becomes eligible blocks nothing.
+	audit := func(label string, recs []assignRecord, required bool) {
 		periods := map[int][]assignRecord{}
 		for _, r := range recs {
 			periods[r.period] = append(periods[r.period], r)
@@ -504,51 +548,37 @@ func (d *checkData) assignmentAudit() checkResult {
 			keys = append(keys, p)
 		}
 		slices.Sort(keys)
+		thin := false
+		var known []assignRecord
 		for _, period := range keys {
-			rs := periods[period]
-			tag := fmt.Sprintf("period %d %s", period, label)
-			untreated, expected, same := 0.0, 0.0, true
-			missing := false
-			for _, r := range rs {
-				if r.p == nil {
-					parts = append(parts, part{verdictNotShown, tag + ": probability not recorded"})
-					missing = true
-					break
-				}
-				expected += *r.p
-				untreated += boolF64(!r.treated)
-				same = same && *r.p == *rs[0].p
-			}
-			if missing {
+			rs, tag := periods[period], fmt.Sprintf("period %d %s", period, label)
+			if slices.ContainsFunc(rs, func(r assignRecord) bool { return r.p == nil }) {
+				parts = append(parts, part{verdictNotShown, tag + ": probability not recorded"})
 				continue
 			}
-			n := float64(len(rs))
-			ev[tag+" share"], ev[tag+" expected share"] = untreated/n, expected/n
-			if expected < 5 || n-expected < 5 {
-				parts = append(parts, part{verdictNotShown, fmt.Sprintf("%s: expected counts %.1f and %.1f, need 5", tag, expected, n-expected)})
-				continue
-			}
-			var p float64
-			if same {
-				p = binomialTwoSided(int(untreated), len(rs), *rs[0].p)
-			} else {
-				_, p = chiSquareGoodness([]float64{untreated, n - untreated}, []float64{expected, n - expected})
-			}
-			ev[tag+" p"] = p
-			if p < d.s.AuditAlpha {
-				parts = append(parts, part{verdictFailed, fmt.Sprintf("%s: %.0f of %.0f against %.1f expected (p %.3g)", tag, untreated, n, expected, p)})
-			} else {
-				parts = append(parts, part{s: verdictPassed})
+			known = append(known, rs...)
+			if !test(tag, rs) {
+				thin = true
 			}
 		}
+		if required && thin && !test("all periods "+label, known) {
+			expected := 0.0
+			for _, r := range known {
+				expected += *r.p
+			}
+			parts = append(parts, part{verdictNotShown, fmt.Sprintf("%s: expected counts %.1f and %.1f over all periods, need 5", label, expected, float64(len(known))-expected)})
+		}
 	}
-	audit("holdout", d.clusters)
+	audit("holdout", d.clusters, true)
+	if len(d.eligible) > 0 {
+		audit("withheld, all rules", d.eligible, true)
+	}
 	byChild := map[string][]assignRecord{}
 	for _, row := range d.eligible {
 		byChild[row.child] = append(byChild[row.child], row)
 	}
 	for _, child := range sortedKeys(byChild) {
-		audit("withheld "+child, byChild[child])
+		audit("withheld "+child, byChild[child], false)
 	}
 	return result("assignment audit", "system", []string{allDecisions}, ev, parts)
 }
@@ -1180,7 +1210,7 @@ func (d *checkData) rerunSettings(extra map[string]any) map[string]any {
 
 func (d *checkData) balance(sc checkScope) checkResult {
 	seed := d.seed("balance", sc.name)
-	r := checkResult{Name: "balance", Scope: sc.name, Status: checkNotShown, Blocks: []string{allDecisions},
+	r := checkResult{Name: "balance", Scope: sc.name, Status: checkNotShown, Blocks: sc.modelBlocks(),
 		Evidence: map[string]float64{}, Seed: seed, InputsHash: d.hash,
 		Settings: d.rerunSettings(map[string]any{"splits": d.s.BalanceSplits, "interval": d.s.Interval, "min units": d.s.MinPerArm})}
 	if d.unsupportedCost(sc) {
@@ -1388,7 +1418,7 @@ func (d *checkData) replayProbabilities(pool []obsRow, source map[string]cluster
 
 func (d *checkData) calibration(sc checkScope) checkResult {
 	seed := d.seed("calibration", sc.name)
-	r := checkResult{Name: "calibration", Scope: sc.name, Status: checkNotShown, Blocks: []string{allDecisions},
+	r := checkResult{Name: "calibration", Scope: sc.name, Status: checkNotShown, Blocks: sc.modelBlocks(),
 		Evidence: map[string]float64{}, Seed: seed, InputsHash: d.hash,
 		Settings: d.rerunSettings(map[string]any{"replicates": d.s.Replicates, "keep": d.s.Keep, "retire": d.s.Retire,
 			"min units": d.s.MinPerArm, "minimum source periods": 2, "interval": d.s.Interval, "target": d.s.WrongCallTarget, "assignment": "recorded system holdout and per-rule withholding probabilities"})}
@@ -1529,7 +1559,7 @@ func (a app) checksCLI(args []string, out io.Writer) error {
 		return err
 	}
 	outcomes := settledOutcomes(rows)
-	report, coverage, reconcileErr := a.reconcileDaysCoverage(14)
+	report, coverage, reconcileErr := a.reconcileDaysCoverage(14, true)
 	s.UnmeasuredShare = unmeasuredShare(coverage, report, reconcileErr)
 	s.Model.Seed = s.Seed
 	s.Model.TargetPeriod, s.Model.Holdout = experiment.Period, experiment.Settings.HoldoutP
