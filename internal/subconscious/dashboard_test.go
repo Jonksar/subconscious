@@ -47,6 +47,105 @@ func TestDashboardProgress(t *testing.T) {
 	if progress(rows[1:]).FirstEnd != nil || progress(rows[:3]).FirstEnd != nil {
 		t.Fatal("invented a horizon")
 	}
+	const (
+		period   = `{"event":"period_started","period":1,"settings":{"horizon_days":7}}`
+		started  = `{"event":"cluster_started","cluster":"a","period":1,"at":1767225600}`
+		eligible = `{"event":"rule_eligible","cluster":"a","period":1,"at":1767290400}`
+	)
+	for _, tc := range []struct {
+		name   string
+		ledger []string
+		end    string
+	}{
+		{
+			name: "later eligibility extends window", ledger: []string{period, started, eligible},
+			end: "2026-01-08T18:00:00Z",
+		},
+		{
+			name: "latest eligibility wins",
+			ledger: []string{period, started, eligible,
+				`{"event":"rule_eligible","cluster":"a","period":1,"at":1767268800}`},
+			end: "2026-01-08T18:00:00Z",
+		},
+		{
+			name: "minimum across extended open clusters",
+			ledger: []string{period, started,
+				`{"event":"cluster_started","cluster":"b","period":1,"at":1767268800}`, eligible},
+			end: "2026-01-08T12:00:00Z",
+		},
+		{
+			name: "eligibility uses its own period",
+			ledger: []string{`{"event":"period_started","period":1,"settings":{"horizon_days":1}}`, started,
+				`{"event":"period_started","period":2,"settings":{"horizon_days":2}}`,
+				`{"event":"rule_eligible","cluster":"a","period":2,"at":1767290400}`},
+			end: "2026-01-03T18:00:00Z",
+		},
+		{
+			name: "admission floor survives eligibility",
+			ledger: []string{`{"event":"period_started","period":1,"settings":{"horizon_days":1,"admission_hours":72}}`,
+				started, eligible},
+			end: "2026-01-04T00:00:00Z",
+		},
+		{
+			name:   "default admission floor",
+			ledger: []string{`{"event":"period_started","period":1,"settings":{"horizon_days":0.25}}`, started},
+			end:    "2026-01-02T00:00:00Z",
+		},
+		{
+			name:   "nonpositive admission defaults",
+			ledger: []string{`{"event":"period_started","period":1,"settings":{"horizon_days":0.25,"admission_hours":-1}}`, started},
+			end:    "2026-01-02T00:00:00Z",
+		},
+		{
+			name: "closed clusters stay excluded",
+			ledger: []string{period, started, `{"event":"cluster_closed","cluster":"a","reason":"collision"}`, eligible,
+				`{"event":"cluster_started","cluster":"b","period":1,"at":1767312000}`},
+			end: "2026-01-09T00:00:00Z",
+		},
+		{
+			name: "unknown start stays unknown after eligibility",
+			ledger: []string{period, `{"event":"cluster_started","cluster":"a","period":1}`, eligible,
+				`{"event":"cluster_started","cluster":"b","period":1,"at":1767312000}`},
+		},
+		{
+			name:   "unknown eligibility stays unknown",
+			ledger: []string{period, started, `{"event":"rule_eligible","cluster":"a","period":1}`, eligible},
+		},
+		{
+			name:   "unknown eligibility period",
+			ledger: []string{period, started, `{"event":"rule_eligible","cluster":"a","period":2,"at":1767290400}`},
+		},
+		{
+			name:   "unrepresentable eligibility end",
+			ledger: []string{period, started, `{"event":"rule_eligible","cluster":"a","period":1,"at":253402214400}`},
+		},
+		{
+			name: "unrepresentable admission end",
+			ledger: []string{`{"event":"period_started","period":1,"settings":{"horizon_days":0.25,"admission_hours":72}}`,
+				`{"event":"cluster_started","cluster":"a","period":1,"at":253402214400}`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []json.RawMessage
+			if err := json.Unmarshal([]byte("["+strings.Join(tc.ledger, ",")+"]"), &events); err != nil {
+				t.Fatal(err)
+			}
+			got := progress(events).FirstEnd
+			if tc.end == "" {
+				if got != nil {
+					t.Fatalf("first end = %s, want unknown", got)
+				}
+				return
+			}
+			want, err := time.Parse(time.RFC3339, tc.end)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got == nil || !got.Equal(want) {
+				t.Fatalf("first end = %v, want %s", got, tc.end)
+			}
+		})
+	}
 }
 
 func TestDashboardAppBehavior(t *testing.T) {

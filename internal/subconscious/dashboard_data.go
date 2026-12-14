@@ -140,21 +140,33 @@ type dashboardProgress struct {
 
 func liveProgress(rows []ledgerRow) dashboardProgress {
 	var p dashboardProgress
-	horizons := map[int]float64{}
+	settings := map[int]clusterSettings{}
 	open := map[string]float64{}
 	for i := range rows {
 		r := &rows[i]
 		switch r.Event {
 		case "period_started":
 			if r.Settings != nil {
-				horizons[r.Period] = r.Settings.HorizonDays * 24 * time.Hour.Seconds()
+				settings[r.Period] = (experiment{Settings: *r.Settings}).clusterSettings()
 			}
 		case "cluster_started":
 			p.Started++
-			if horizon := horizons[r.Period]; horizon > 0 && r.At > 0 && r.At+horizon < 253402300800 {
-				open[r.Cluster] = r.At + horizon
+			set, known := settings[r.Period]
+			end := r.At + max(set.Horizon, set.Admission)
+			if known && r.At > 0 && end < 253402300800 {
+				open[r.Cluster] = end
 			} else {
 				open[r.Cluster] = 0
+			}
+		case "rule_eligible":
+			if end, exists := open[r.Cluster]; exists && end > 0 {
+				set, known := settings[r.Period]
+				window := r.At + set.Horizon
+				if known && r.At > 0 && window < 253402300800 {
+					open[r.Cluster] = max(end, window)
+				} else {
+					open[r.Cluster] = 0
+				}
 			}
 		case "cluster_closed":
 			p.Closed++

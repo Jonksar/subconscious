@@ -145,10 +145,6 @@ select:hover {
 .loss {
   color: var(--loss);
 }
-.tile-lead {
-  background: var(--lead);
-  border-radius: 7px 0 0 7px;
-}
 .detail,
 .scope {
   font-size: 12px;
@@ -395,14 +391,8 @@ footer {
   main {
     padding: 24px 20px;
   }
-  .tile-lead {
-    border-radius: 7px 0 0 0;
-  }
   .tile:nth-child(3) {
     border-left: 0;
-    border-top: 1px solid var(--grid);
-  }
-  .tile:nth-child(4) {
     border-top: 1px solid var(--grid);
   }
 }
@@ -803,7 +793,8 @@ footer {
   margin-bottom: 8px;
 }
 @media (max-width: 899px) {
-  .chart-grid {
+  .chart-grid,
+  .estimate-grid {
     grid-template-columns: 1fr;
   }
   .page-header {
