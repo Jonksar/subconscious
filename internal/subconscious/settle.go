@@ -886,6 +886,7 @@ func (a app) reconcileDaysCoverage(days int, sinceContract bool) (reconcileRepor
 	x := newSettleIndex(in)
 	if sinceContract {
 		from = max(from, min(x.contractStart(), now))
+		coverage = x.coverageSinceContract(coverage)
 	}
 	report, err := reconcile(x, from, now)
 	return report, coverage, err

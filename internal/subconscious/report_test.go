@@ -182,6 +182,78 @@ func TestUnmeasuredSpendIgnoresDatedGapsOutsideWindow(t *testing.T) {
 	}
 }
 
+func TestUnmeasuredSpendCoverageStartsAtSessionRecording(t *testing.T) {
+	for _, tc := range []struct {
+		name, session string
+		at            float64
+		known         bool
+	}{
+		{"before session", "s1", settleT - day, true},
+		{"at session start", "s1", settleT, false},
+		{"after session start", "s1", settleT + 1, false},
+		{"before global fallback", "s2", settleT - 3*day, true},
+		{"at global fallback", "s2", settleT - 2*day, false},
+		{"after global fallback", "s2", settleT - day, false},
+		{"undated", "s1", 0, false},
+	} {
+		for _, agent := range []string{"", "helper"} {
+			t.Run(tc.name+"/"+agent, func(t *testing.T) {
+				f := newSettleFixture(t)
+				f.clock = settleT + day
+				c := clusterID("s1", 1, settleT)
+				f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT - 2*day},
+					segmentStarted("s0", 1, settleT-2*day), segmentStarted("s1", 1, settleT),
+					taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+					map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+					map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete, "usd": 1})
+				f.step("s1", "", "measured", settleT+100, "feat/a", 1, "m")
+				f.step("s2", "", "outside", settleT+100, "feat/a", 1, "m")
+				at := time.Time{}
+				if tc.at != 0 {
+					at = dashboardTime(tc.at)
+				}
+				path := filepath.Join(f.root, "p", tc.session+".jsonl")
+				line := stepLine("", "m", at, nil)
+				if agent != "" {
+					path = filepath.Join(f.root, "p", tc.session, "subagents", "agent-"+agent+".jsonl")
+					line = subagentLine("", "m", at)
+				}
+				f.files[path] = append(f.files[path], line)
+				f.flush()
+				rep, err := f.a.buildEstimate(quickReportOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rep.Acceptance.Coverage.Skipped.NoID != 1 {
+					t.Fatal("raw missing-ID coverage was discarded")
+				}
+				found := false
+				for _, check := range rep.Checks {
+					if check.Name == "cluster size" {
+						found = true
+						share, known := check.Evidence["unmeasured spend share"]
+						if known != tc.known || known && share != .5 {
+							t.Errorf("report spend share = %v, known %v; want .5, known %v", share, known, tc.known)
+						}
+					}
+				}
+				if !found {
+					t.Fatal("cluster-size check missing")
+				}
+				r, coverage, err := f.a.reconcileDaysCoverage(14, true)
+				share := unmeasuredShare(coverage, r, err)
+				if (share != nil) != tc.known || share != nil && *share != .5 {
+					t.Errorf("checks spend share = %v, want .5, known %v", share, tc.known)
+				}
+				_, raw, err := f.a.reconcileDaysCoverage(14, false)
+				if err != nil || !raw.incomplete() {
+					t.Fatalf("ordinary reconciliation lost its coverage gap: %+v, %v", raw, err)
+				}
+			})
+		}
+	}
+}
+
 func TestEstimateDoesNotClaimSpendShareWithUnknownOutsideCost(t *testing.T) {
 	_, rows := newDeployment(2).rows(t)
 	a := reportState(t, rows, float64(valueT0.Add(time.Hour).Unix()))
@@ -1163,11 +1235,13 @@ func TestEstimateCacheIgnoresUnrelatedAndFutureSessionRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	futureCluster := clusterID("s2", 1, f.clock+1)
 	for _, row := range []map[string]any{
 		segmentStarted("s2", 1, f.clock),
 		taskStarted("other-task", "feat/other", f.clock, "s2"),
-		{"event": "cluster_started", "cluster": clusterID("s2", 1, f.clock), "at": f.clock + 1, "learning": true},
-		{"event": "rule_eligible", "cluster": clusterID("s2", 1, f.clock), "agent": "ma", "stimulus": "saa", "period": 1, "at": f.clock + 2},
+		{"event": "cluster_started", "cluster": futureCluster, "at": f.clock + 1, "learning": true},
+		{"event": "task_seen", "task": "other-task", "session": "s2", "segment": 1, "cluster": futureCluster, "at": f.clock + 1},
+		{"event": "rule_eligible", "cluster": futureCluster, "agent": "ma", "stimulus": "saa", "period": 1, "at": f.clock + 2},
 		{"event": "acceptance_checked", "task": "other-task", "accepted": true, "at": f.clock},
 		segmentStarted("s1", 2, f.clock+10),
 		taskStarted("future-task", "feat/future", f.clock+10, "s1"),
@@ -1189,6 +1263,49 @@ func TestEstimateCacheIgnoresUnrelatedAndFutureSessionRows(t *testing.T) {
 	}
 }
 
+func TestEstimateCacheTracksRecordingCoverageChanges(t *testing.T) {
+	f := newSettleFixture(t)
+	f.clock = settleT + day
+	c := clusterID("s1", 1, settleT)
+	f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT},
+		segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+		map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+		map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete, "usd": 1})
+	f.step("s1", "", "measured", settleT+100, "feat/a", 1, "m")
+	f.files[filepath.Join(f.root, "p", "s2.jsonl")] = []string{stepLine("", "m", dashboardTime(settleT+20), nil)}
+	f.flush()
+	before, err := f.a.refreshEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rows(segmentStarted("s2", 1, settleT+50))
+	if cached := f.a.cachedEstimate(); cached.Cache != "stale" {
+		t.Fatalf("changed recording coverage retained current trust: %+v", cached)
+	}
+	after, err := f.a.buildEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Model.InputsHash != after.Model.InputsHash || !slices.Equal(before.Acceptance.Coverage.StepBuckets, after.Acceptance.Coverage.StepBuckets) {
+		t.Fatal("fixture changed model inputs or step buckets instead of only gap relevance")
+	}
+	for i, rep := range []estimateReport{before, after} {
+		found := false
+		for _, check := range rep.Checks {
+			if check.Name == "cluster size" {
+				found = true
+				share, known := check.Evidence["unmeasured spend share"]
+				if known != (i == 1) || share != 0 {
+					t.Errorf("recording coverage spend share = %v, known %v, inputs %s", share, known, rep.Inputs)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("cluster-size check missing")
+		}
+	}
+}
+
 func TestEstimateCacheTracksFutureAssignmentOfHistoricalSegment(t *testing.T) {
 	f := newSettleFixture(t)
 	f.clock = settleT + day
@@ -1205,7 +1322,9 @@ func TestEstimateCacheTracksFutureAssignmentOfHistoricalSegment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.rows(taskSeen(taskA, "s2", 1, f.clock+10))
+	seen := taskSeen(taskA, "s2", 1, f.clock+10)
+	seen["cluster"] = c
+	f.rows(seen)
 	if cached := f.a.cachedEstimate(); cached.Cache != "stale" {
 		t.Fatalf("historical segment reassignment retained current trust: %+v", cached)
 	}

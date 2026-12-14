@@ -228,7 +228,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 
 	outcomes := settledOutcomes(rows)
 	cs := opts.Checks
-	cs.UnmeasuredShare = unmeasuredShare(coverage, since, sinceErr)
+	cs.UnmeasuredShare = unmeasuredShare(x.coverageSinceContract(coverage), since, sinceErr)
 	var fit *modelFit
 	mo := opts.Model
 	mo.Holdout = exp.Settings.HoldoutP
@@ -521,6 +521,18 @@ func waitingFor(rows []settleRow, set clusterSettings) *reportWaiting {
 	return w
 }
 
+func (x *settleIndex) coverageSinceContract(c stepCoverage) stepCoverage {
+	contract := x.contractStart()
+	c.gaps = slices.DeleteFunc(slices.Clone(c.gaps), func(gap stepGap) bool {
+		from := contract
+		if starts := x.segStarts[gap.session]; len(starts) > 0 {
+			from = starts[0].At
+		}
+		return !gap.at.IsZero() && seconds(gap.at) < from
+	})
+	return c
+}
+
 // unmeasuredShare is the share of main-agent spend outside every measured
 // window, over the reconciled period, as an upper bound. A context that was
 // already running when recording began has no contract row until it next
@@ -663,7 +675,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v2")
+	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v3")
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
 	// An eligibility drawn after the window is not evidence this report used.
@@ -687,6 +699,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 			_ = enc.Encode([]any{gap.session, gap.at, gap.reason})
 		}
 	}
+	_ = enc.Encode(x.coverageSinceContract(coverage).incomplete())
 	card, _, err := priceCardPath()
 	_ = enc.Encode([]any{card, fmt.Sprint(err)})
 	if card != "" {
@@ -811,7 +824,7 @@ func rowsAsOf(rows []settleRow, t float64) []settleRow {
 		}
 		switch row.Event {
 		case "segment_started", "task_seen":
-			return laterSegment[segment{row.Session, row.Segment}]
+			return laterSegment[segment{row.Session, row.Segment}] || laterCluster[row.Cluster]
 		}
 		return row.Cluster != "" && laterCluster[row.Cluster]
 	})
