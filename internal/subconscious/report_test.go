@@ -91,9 +91,9 @@ func TestRuleLearningCostUnknownHasNoInterval(t *testing.T) {
 		entries []map[string]any
 	}{
 		{"unknown cost", []map[string]any{{"cluster": "c1", "learning_usd": 1}, {"cluster": "c2"}}},
-		{"acceptance without cost", []map[string]any{{"cluster": "c1", "learning_usd": 1}, {"cluster": "c2", "kind": "rule_acceptance", "tasks": 1, "accepted": 1}}},
+		{"acceptance with unknown learning cost", []map[string]any{{"cluster": "c1", "learning_usd": 1}, {"cluster": "c2"}, {"cluster": "c2", "kind": "rule_acceptance", "tasks": 1, "accepted": 1}}},
 		{"negative cost", []map[string]any{{"cluster": "c1", "learning_usd": -1}}},
-		{"no cost outcomes", []map[string]any{{"cluster": "c1", "kind": "rule_acceptance", "tasks": 1, "accepted": 1}}},
+		{"all learning costs unknown", []map[string]any{{"cluster": "c1"}, {"cluster": "c1", "kind": "rule_acceptance", "tasks": 1, "accepted": 1}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := learningCostReport(t, 42, tc.entries...)
