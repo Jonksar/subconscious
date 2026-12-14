@@ -180,24 +180,23 @@ func taskOf(session, cwd string) task {
 	return t
 }
 
-// borrowedBranch reports whether t is a branch another context is working on
-// in a repository's main working tree. A branch checked out there shows in
-// every context that runs a step in that tree, whoever switched to it, so a
-// sighting is no evidence that this context took the task up. The step counts
-// as the context's own work instead, and no clusters collide over it.
-func (a app) borrowedBranch(store *fileClusters, session, cwd string, t task, now float64) bool {
+func (a app) effectiveTask(store *fileClusters, session, cwd string, now float64) task {
+	t := taskOf(session, cwd)
 	if t.Kind != "branch" {
-		return false
+		return t
 	}
 	if _, _, _, linked, ok := gitCheckout(cwd); !ok || linked {
-		return false
+		return t
 	}
 	owner := store.task(t.id()).Cluster
 	if owner == "" {
-		return false
+		return t
 	}
 	c, found := store.cluster(owner)
-	return found && c.Closed == "" && !c.due(now) && !slices.Contains(c.Sessions, session)
+	if found && c.Closed == "" && !c.due(now) && !slices.Contains(c.Sessions, session) {
+		t.Kind, t.Branch, t.Key = "context", "", "session\x00"+session
+	}
+	return t
 }
 
 type contextState struct {
@@ -402,10 +401,7 @@ func (a app) recordSighting(event hookEvent) error {
 	if err != nil {
 		return err
 	}
-	t := taskOf(session, cwd)
-	if a.borrowedBranch(store, session, cwd, t, now) {
-		t.Kind, t.Branch, t.Key = "context", "", "session\x00"+session
-	}
+	t := a.effectiveTask(store, session, cwd, now)
 	id := t.id()
 	first := !slices.Contains(ctx.Tasks, id)
 	rows = append(rows, segment...)

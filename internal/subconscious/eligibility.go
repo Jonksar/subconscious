@@ -38,7 +38,7 @@ func (a app) contextAssignment(exp experiment, session string, cwd *string, now 
 	if cwd == nil || *cwd == "" || now >= c.AdmissionEnds {
 		return r
 	}
-	id := taskOf(session, *cwd).id()
+	id := a.effectiveTask(r.store, session, *cwd, now).id()
 	for _, t := range c.Tasks {
 		if t.Task == id && (t.Group == "open" || t.Group == "started") {
 			r.task = id

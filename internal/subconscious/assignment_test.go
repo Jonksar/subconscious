@@ -207,6 +207,58 @@ func TestAssignmentHoldoutClusterStartsNothing(t *testing.T) {
 	clusterAgree(t, h.a)
 }
 
+func TestAssignmentBorrowedBranchUsesContextForEveryStimulus(t *testing.T) {
+	for _, stimulus := range []string{"prompt", "turns", "word:deadlock"} {
+		t.Run(stimulus, func(t *testing.T) {
+			h, clock, _ := assignmentHarness(t, assignSettings(0, 1))
+			repo := contractRepo(t, "main")
+			clusterStep(t, h, "borrower", repo)
+			ctx := hookEvents(t, h.a.state, "task_started")[0]["task"]
+			c := hookEvents(t, h.a.state, "cluster_started")[0]["cluster"]
+			clock.advance(time.Minute)
+			contractFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/feat/x\n")
+			clusterStep(t, h, "owner", repo)
+			clock.advance(time.Minute)
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "---\nwords: deadlock\n---\nFind a fact.")
+			t.Setenv("SUBCONSCIOUS_EVERY", "25")
+			event := contractEvent("borrower", repo)
+			if stimulus == "prompt" {
+				assignPrompt(t, h, "borrower", repo)
+			} else {
+				steps := 1
+				if stimulus == "turns" {
+					steps = 25
+				} else {
+					event["tool_response"] = "deadlock"
+				}
+				for range steps {
+					hookRun(t, h.a, []string{"hook", "tool"}, event)
+				}
+			}
+			eligible := hookEvents(t, h.a.state, "rule_eligible")
+			if len(eligible) != 1 || eligible[0]["cluster"] != c || eligible[0]["task"] != ctx || eligible[0]["stimulus"] != stimulus || eligible[0]["arm"] != true {
+				t.Fatalf("borrowed-branch eligibility = %v", eligible)
+			}
+			cohort, _ := eligible[0]["cohort"].([]any)
+			if len(cohort) != 1 || cohort[0] != ctx {
+				t.Fatalf("borrowed-branch cohort = %v, want the borrower's context", cohort)
+			}
+			started := hookEvents(t, h.a.state, "started")
+			if len(started) != 1 || started[0]["cluster"] != c || started[0]["arm"] != true {
+				t.Fatalf("borrowed-branch job = %v", started)
+			}
+			jobID, _ := started[0]["job"].(string)
+			var j job
+			if err := readJSON(filepath.Join(h.a.state, "runs", jobID, "job.json"), &j); err != nil || j.Cluster != c || j.Arm == nil || !*j.Arm {
+				t.Fatalf("serialized borrowed-branch job = %+v, %v", j, err)
+			}
+			if got := hookEvents(t, h.a.state, "cluster_collided"); len(got) != 0 {
+				t.Fatalf("borrowed branch collided: %v", got)
+			}
+		})
+	}
+}
+
 func TestAssignmentDrawsNothingOutsideAdmission(t *testing.T) {
 	for _, tc := range []string{"after admission", "late task"} {
 		t.Run(tc, func(t *testing.T) {

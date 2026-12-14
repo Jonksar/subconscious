@@ -581,7 +581,7 @@ func (x *settleIndex) attributeSteps() {
 	}
 	for i, st := range x.in.steps {
 		id := x.stepTask[i].task
-		if row, ok := x.started[id]; !ok || row.Kind != "branch" || row.At > seconds(st.at) {
+		if row, ok := x.started[id]; !ok || row.Kind != "branch" || row.At > seconds(st.at) && row.Session == st.session {
 			continue
 		}
 		context, branchSeen := "", false
@@ -1012,7 +1012,7 @@ func (x *settleIndex) closed(c *settleCluster) bool {
 // settleLogic numbers the rules outcomes are settled by. It rises when a
 // change would settle an already written outcome differently. The ledger is
 // append-only, so the outcome is written again and the later row stands.
-const settleLogic = 3
+const settleLogic = 4
 
 // supersededEvent replaces the event of an outcome row a later row replaced.
 const supersededEvent = "outcome_superseded"
