@@ -14,22 +14,23 @@ import (
 
 type dashboardPayload struct {
 	dashboardAnalytics
-	Mind             string           `json:"mind"`
-	Project          string           `json:"project"`
-	MindOptions      []string         `json:"mind_options"`
-	ProjectOptions   []string         `json:"project_options"`
-	Basis            string           `json:"basis"`
-	Days             int              `json:"days"`
-	Spend            dashboardSpend   `json:"spend"`
-	Used             int              `json:"used"`
-	MissingRateModel string           `json:"missing_rate_model"`
-	PriceCard        string           `json:"price_card"`
-	PriceError       string           `json:"price_error"`
-	Trend            []dashboardDay   `json:"trend"`
-	Minds            []dashboardMind  `json:"minds"`
-	Causes           []dashboardCause `json:"causes"`
-	Utility          dashboardUtility `json:"utility"`
-	Estimate         cachedEstimate   `json:"estimate"` // read from estimate.json, never computed here
+	Progress         dashboardProgress `json:"progress"`
+	Mind             string            `json:"mind"`
+	Project          string            `json:"project"`
+	MindOptions      []string          `json:"mind_options"`
+	ProjectOptions   []string          `json:"project_options"`
+	Basis            string            `json:"basis"`
+	Days             int               `json:"days"`
+	Spend            dashboardSpend    `json:"spend"`
+	Used             int               `json:"used"`
+	MissingRateModel string            `json:"missing_rate_model"`
+	PriceCard        string            `json:"price_card"`
+	PriceError       string            `json:"price_error"`
+	Trend            []dashboardDay    `json:"trend"`
+	Minds            []dashboardMind   `json:"minds"`
+	Causes           []dashboardCause  `json:"causes"`
+	Utility          dashboardUtility  `json:"utility"`
+	Estimate         cachedEstimate    `json:"estimate"` // read from estimate.json, never computed here
 
 	LedgerRows      int        `json:"ledger_rows"`
 	UnreadableLines int        `json:"unreadable_lines"`
@@ -122,6 +123,85 @@ type dashboardCause struct {
 	Count int    `json:"count"`
 }
 
+// Count recorded events across the whole ledger, independent of Activity's
+// filters and of the estimate's older, narrower evidence window.
+type dashboardProgress struct {
+	Started      int        `json:"started"`
+	Closed       int        `json:"closed"`
+	Collisions   int        `json:"collisions"`
+	FirstEnd     *time.Time `json:"first_end,omitempty"`
+	Total        int        `json:"total"`
+	Complete     int        `json:"complete"`
+	Censored     int        `json:"censored"`
+	NoStart      int        `json:"no_start"`
+	NoAcceptance int        `json:"no_acceptance"`
+	Other        int        `json:"other"`
+}
+
+func liveProgress(rows []ledgerRow) dashboardProgress {
+	var p dashboardProgress
+	settings := map[int]clusterSettings{}
+	open := map[string]float64{}
+	for i := range rows {
+		r := &rows[i]
+		switch r.Event {
+		case "period_started":
+			if r.Settings != nil {
+				settings[r.Period] = (experiment{Settings: *r.Settings}).clusterSettings()
+			}
+		case "cluster_started":
+			p.Started++
+			set, known := settings[r.Period]
+			end := r.At + max(set.Horizon, set.Admission)
+			if known && r.At > 0 && end < 253402300800 {
+				open[r.Cluster] = end
+			} else {
+				open[r.Cluster] = 0
+			}
+		case "rule_eligible":
+			if end, exists := open[r.Cluster]; exists && end > 0 {
+				set, known := settings[r.Period]
+				window := r.At + set.Horizon
+				if known && r.At > 0 && window < 253402300800 {
+					open[r.Cluster] = max(end, window)
+				} else {
+					open[r.Cluster] = 0
+				}
+			}
+		case "cluster_closed":
+			p.Closed++
+			delete(open, r.Cluster)
+			if r.Reason == "collision" {
+				p.Collisions++
+			}
+		case "outcome_settled":
+			p.Total++
+			switch {
+			case r.OutcomeStatus == statusComplete:
+				p.Complete++
+			case r.OutcomeStatus == statusCensored:
+				p.Censored++
+			case r.OutcomeStatus == statusMissing && r.Reason == "unknown task start":
+				p.NoStart++
+			case r.OutcomeStatus == statusMissing && r.Reason == "acceptance unreported":
+				p.NoAcceptance++
+			default:
+				p.Other++
+			}
+		}
+	}
+	// An undated open cluster (end zero) could be the earliest.
+	first := math.Inf(1)
+	for _, end := range open {
+		first = min(first, end)
+	}
+	if len(open) > 0 && first > 0 {
+		t := dashboardTime(first).UTC()
+		p.FirstEnd = &t
+	}
+	return p
+}
+
 func dashboardTime(at float64) time.Time {
 	seconds := int64(at)
 	return time.Unix(seconds, int64(math.Round((at-float64(seconds))*1e9)))
@@ -145,7 +225,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time, estimate cache
 	if err != nil {
 		return dashboardPayload{}, err
 	}
-	statuses := a.mindStatuses(rows)
+	statuses := ledgerMindStatuses(rows)
 	configured, err := a.loadMinds(retiredAgents(statuses), false)
 	if err != nil {
 		return dashboardPayload{}, err
@@ -341,7 +421,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time, estimate cache
 		case status.isRetired():
 			mind.Group, mind.Status = 1, "retired"
 		case active[name]:
-			mind.Status = status.String()
+			mind.Status = "configured"
 		default:
 			mind.Group, mind.Status = 2, "ledger only"
 		}
@@ -368,6 +448,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time, estimate cache
 	data.Utility = dashboardEvidence(rows, filter, dayIndex, jobIndex)
 	analytics.finish(&data)
 
+	data.Progress = liveProgress(rows)
 	data.Estimate = estimate
 	return data, nil
 }

@@ -96,8 +96,8 @@ func TestStatusesCountOnlyValuedConfiguredRules(t *testing.T) {
 				t.Fatalf("stats = %q", got)
 			}
 			data := dashboardJSON(t, a, "")
-			if len(data.Minds) != 1 || data.Minds[0].Name != "cache" || data.Minds[0].Status != tc.status {
-				t.Fatalf("dashboard minds = %+v, want status %q", data.Minds, tc.status)
+			if len(data.Minds) != 1 || data.Minds[0].Name != "cache" || data.Minds[0].Status != "configured" {
+				t.Fatalf("dashboard must ignore legacy value calls: %+v", data.Minds)
 			}
 		})
 	}

@@ -397,8 +397,8 @@ func (a app) dashboardEstimateSources() string {
 }
 
 func (a app) dashboardSnapshot(now time.Time, estimate cachedEstimate) (string, error) {
-	paths := []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "value.json"), a.estimatePath(),
-		filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)} // value.json: the calls the statuses read
+	paths := []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(),
+		filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)}
 	agents, err := agentsPath()
 	if err != nil {
 		return "", err

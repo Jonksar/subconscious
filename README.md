@@ -67,7 +67,7 @@ replace `subconscious` in each command with the quoted absolute path to the bina
 | `subconscious log [-n N]` | Show recent jobs and their outcomes |
 | `subconscious research "TEXT"` | Run a sub-mind in the foreground and print its outcome |
 | `subconscious stats` | Runs, notes, cost and verdicts for the last seven days |
-| `subconscious dashboard [--addr HOST:PORT]` | Watch the estimate, its checks and coverage, and local research activity and spend |
+| `subconscious dashboard [--addr HOST:PORT]` | Watch the saved estimate, recorded clusters and outcomes, pricing coverage, and local research activity and spend |
 | `subconscious review` | Judge recent notes against what the main agent did next |
 | `subconscious record [NAME]` | Show the ledger record for one or all sub-minds |
 | `subconscious tune NAME [--apply]` | Rewrite a struggling sub-mind from its record |

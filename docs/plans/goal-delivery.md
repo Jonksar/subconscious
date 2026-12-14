@@ -343,17 +343,10 @@ checks report honestly, including "not yet shown".
 
 ### S9. Report
 
-The report lands in the existing analytics dashboard (`subconscious dashboard`, the rule-value
-board from PR 27), built from the live ledger and never from synthetic data. `subconscious
-estimate` prints the same payload. The dashboard shows:
-
-- per rule and for the system: $G_r$, $C_r$, $U_r$, learning cost and $N$ with posterior intervals;
-- each number's status, trusted or unknown, and when unknown the check or guard that blocks it;
-- every check in "Trusting the Estimate" with pass, fail or not yet shown, and its evidence;
-- the [orchestrator acceptance](#orchestrator-acceptance) results: coverage reconciliation (A1 to
-  A4) and billed-usage accuracy (B1 to B3), with their current numbers.
-
-Cached-report validation and trust labels follow the [dashboard runbook](../inventor-utility.md#dashboard).
+`subconscious estimate` reports the system and rule quantities, their checks and the
+[orchestrator acceptance](#orchestrator-acceptance) results from recorded evidence.
+The dashboard's presentation and cached-report validation follow the
+[dashboard runbook](../inventor-utility.md#dashboard).
 
 Timing evidence (2026-12-09): a copy-only run used 13,885 JSONL files and a 14-day report
 window (2026-11-25 to 2026-12-09). A real CLI refresh built the report in 68.591 s. The first
@@ -368,8 +361,7 @@ grew during copying, so this was a non-atomic snapshot; these measurements descr
 
 Live check: the orchestrator opens the running dashboard (`http://127.0.0.1:8765`) in the browser
 on the live ledger and verifies each panel against `subconscious estimate` and the raw logs before
-S9 is called done. The coverage and accuracy panels are added to the dashboard as their slices
-land (S1, S3, S5), so they can be reviewed before the estimate exists.
+S9 is called done.
 
 ## Abstract modules
 
