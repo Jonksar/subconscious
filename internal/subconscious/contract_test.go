@@ -508,7 +508,7 @@ func TestHookTaskSeenInTwoSessionsStartsOnce(t *testing.T) {
 	contractFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/feat/x\n")
 	hookRun(t, h.a, []string{"hook", "prompt"}, contractEvent("s1", worktree))
 	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s1", worktree))
-	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s2", repo))
+	hookRun(t, h.a, []string{"hook", "tool"}, contractEvent("s2", worktree))
 	started := hookEvents(t, h.a.state, "task_started")
 	seen := hookEvents(t, h.a.state, "task_seen")
 	if len(started) != 1 || started[0]["kind"] != "branch" || started[0]["branch"] != "feat/x" ||

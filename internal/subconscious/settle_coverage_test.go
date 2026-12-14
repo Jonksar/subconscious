@@ -36,11 +36,11 @@ func TestSettleTranscriptGapsOnlyAffectTheirSession(t *testing.T) {
 				case "malformed":
 					line = "{invalid\n"
 				case "no-id":
-					line = stepLine("", "m", time.Unix(int64(settleT+200), 0), nil) + "\n"
+					line = stepLine("", "m", time.Unix(int64(settleT+200), 0), map[string]any{"sessionId": "s2"}) + "\n"
 				case "untimed":
-					line = stepLine("untimed", "m", time.Time{}, nil) + "\n"
+					line = stepLine("untimed", "m", time.Time{}, map[string]any{"sessionId": "s2"}) + "\n"
 				case "unreadable":
-					line = stepLine("locked", "m", time.Unix(int64(settleT+200), 0), nil) + "\n"
+					line = stepLine("locked", "m", time.Unix(int64(settleT+200), 0), map[string]any{"sessionId": "s2"}) + "\n"
 				}
 				contractFile(t, path, line)
 				if fault == "unreadable" {

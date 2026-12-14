@@ -46,12 +46,20 @@ func readLine(path string) string {
 // gitHead walks up from cwd to a .git entry and reads HEAD, following a linked
 // worktree's gitdir and commondir files.
 func gitHead(cwd string) (commonDir, branch, head string, ok bool) {
+	commonDir, branch, head, _, ok = gitCheckout(cwd)
+	return commonDir, branch, head, ok
+}
+
+// gitCheckout is gitHead plus whether cwd is in a linked worktree. A linked
+// worktree has its branch to itself. The main working tree does not: any
+// context working in the repository can switch it.
+func gitCheckout(cwd string) (commonDir, branch, head string, linked, ok bool) {
 	if cwd == "" {
-		return "", "", "", false
+		return "", "", "", false, false
 	}
 	dir, err := filepath.Abs(cwd)
 	if err != nil {
-		return "", "", "", false
+		return "", "", "", false, false
 	}
 	for {
 		dotGit := filepath.Join(dir, ".git")
@@ -60,18 +68,19 @@ func gitHead(cwd string) (commonDir, branch, head string, ok bool) {
 			if !info.IsDir() {
 				target, found := strings.CutPrefix(readLine(dotGit), "gitdir:")
 				if !found {
-					return "", "", "", false
+					return "", "", "", false, false
 				}
 				gitDir = filepath.FromSlash(strings.TrimSpace(target))
 				if !filepath.IsAbs(gitDir) {
 					gitDir = filepath.Join(dir, gitDir)
 				}
 			}
-			return readHead(gitDir)
+			commonDir, branch, head, ok = readHead(gitDir)
+			return commonDir, branch, head, !info.IsDir(), ok
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", "", "", false
+			return "", "", "", false, false
 		}
 		dir = parent
 	}
@@ -169,6 +178,26 @@ func taskOf(session, cwd string) task {
 	}
 	t.Kind, t.Key = "context", "session\x00"+session
 	return t
+}
+
+// borrowedBranch reports whether t is a branch another context is working on
+// in a repository's main working tree. A branch checked out there shows in
+// every context that runs a step in that tree, whoever switched to it, so a
+// sighting is no evidence that this context took the task up. The step counts
+// as the context's own work instead, and no clusters collide over it.
+func (a app) borrowedBranch(store *fileClusters, session, cwd string, t task) bool {
+	if t.Kind != "branch" {
+		return false
+	}
+	if _, _, _, linked, ok := gitCheckout(cwd); !ok || linked {
+		return false
+	}
+	owner := store.task(t.id()).Cluster
+	if owner == "" {
+		return false
+	}
+	c, found := store.cluster(owner)
+	return found && c.Closed == "" && !slices.Contains(c.Sessions, session)
 }
 
 type contextState struct {
@@ -374,6 +403,9 @@ func (a app) recordSighting(event hookEvent) error {
 		return err
 	}
 	t := taskOf(session, cwd)
+	if a.borrowedBranch(store, session, cwd, t) {
+		t.Kind, t.Branch, t.Key = "context", "", "session\x00"+session
+	}
 	id := t.id()
 	first := !slices.Contains(ctx.Tasks, id)
 	rows = append(rows, segment...)

@@ -211,6 +211,12 @@ wake share, and make no draws of their own in that cluster.
 A sub-mind's outcome, cost and acceptance are defined like a rule's, over its cohort and clusters.
 See [[#Cost Boundary]].
 
+**Shared checkouts.** A task belongs to a context that takes it up. On a coding host a branch
+checked out in a repository's main working tree shows in every context that runs a step there,
+whoever switched to it, so seeing it is no evidence of taking it up. While another context's open
+cluster owns that branch, a step there counts as the context's own work and no clusters meet. A
+linked worktree has its branch to itself, so a step there does take the task up.
+
 **Collisions.** When tasks of two clusters meet in one segment, every open outcome in both is
 **truncated** at once, whatever the assignments. [[#Missing Data]] defines truncation. Truncating
 only where assignments differ would hit the rarer arm more often by construction. Delivery can still
