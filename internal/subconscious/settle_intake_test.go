@@ -96,3 +96,33 @@ func TestSettleContextTaskAcceptanceFollowsBranchWorkInItsSession(t *testing.T) 
 		})
 	}
 }
+
+func TestSettleWritesAgainWhatOlderLogicSettled(t *testing.T) {
+	f, c := ruleFixture(t)
+	old := map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusMissing,
+		"reason": "unknown task start", "holdout": false, "period": 1, "at": settleT + week}
+	f.rows(old)
+	run, _ := f.settle(false, &fakeRunner{})
+	if row := outcomesBy(run.rows)["system_cost "]; row["status"] != statusComplete || row["logic"] != settleLogic {
+		t.Fatalf("older outcome was not settled again: %v", row)
+	}
+	rows, err := f.a.settleLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	standing := 0
+	for _, row := range rows {
+		if row.Event == "outcome_settled" && row.Kind == "system_cost" && row.Cluster == c {
+			standing++
+			if row.extra.Status != statusComplete {
+				t.Fatalf("the older row still stands: %s", row.raw)
+			}
+		}
+	}
+	if standing != 1 {
+		t.Fatalf("%d rows stand for one outcome", standing)
+	}
+	if again, _ := f.settle(true, &fakeRunner{}); len(outcomesBy(again.rows)) != 0 {
+		t.Fatalf("a current outcome was settled again: %v", again.rows)
+	}
+}

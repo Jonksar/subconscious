@@ -61,10 +61,12 @@ One coherent piece of the main agent's work. The host supplies the following, lo
 | Features | What the host knows about a task before research could affect it. The model uses them as covariates and works without them |
 
 A task is **open** from its start until accepted. Fix-up work after acceptance counts in its outcome
-but doesn't reopen it. A step assigned to no task, or a task with no start event, leaves the
-outcomes it touches unknown. Work before a context's first contract row is outside every window. A
-task it shows was already open when recording began, and that is all a later window needs to know
-about its start.
+but doesn't reopen it. A cluster's cost is what its contexts spent in the window, so it needs no
+step assigned to a task. The host's task events say which tasks exist and when each started; a
+step's own label is weaker evidence. If the start event identifies a recorded triggering step for
+that task, its timestamp marks the start. A step that names a task with no start event, or predates
+that start, is assigned to no task. Such a step in the window leaves only the cohort's cost and the
+count of later tasks unknown. Work before a context's first contract row is outside every window.
 
 ### Cluster
 
@@ -226,13 +228,13 @@ ends.
 
 | Outcome | Population | Measured over | Window |
 |---|---|---|---|
-| Rule cost $Y_{r}$ | Non-holdout clusters where rule $r$ became eligible | All the cluster's tasks | $H$ from $r$'s eligibility |
+| Rule cost $Y_{r}$ | Non-holdout clusters where rule $r$ became eligible | All steps in the cluster's contexts | $H$ from $r$'s eligibility |
 | Rule acceptance $A_{r}$ | Same | $r$'s cohort | Same |
-| System cost, $Y$ | All clusters | All the cluster's tasks | $H$ from the cluster's start |
+| System cost, $Y$ | All clusters | All steps in the cluster's contexts | $H$ from the cluster's start |
 | System acceptance, $A$ | All clusters | The system cohort: tasks open when the cluster started, meaning the task that opened it and any that continued in | Same |
 
-- **Cost outcome.** The main agent's total token cost on the cluster's tasks in the window, wherever
-  they run, reading notes and fix-up work after acceptance included. Tasks that start later in the
+- **Cost outcome.** The main agent's total token cost in the cluster's contexts in the window,
+  reading notes and fix-up work after acceptance included. Tasks that start later in the
   window count too, since a note can save work on them. The rule's spend on them is charged as well.
 - **Acceptance outcome.** The share of its tasks accepted in the window. Host events that cover the
   whole window and show no acceptance mean not accepted. Incomplete reporting means missing.
@@ -316,7 +318,8 @@ Incomplete outcomes stay in the model, each kind under one stated assumption.
   under one assumption. Spend after truncation, under the stricter assignment, is learning cost. The
   assumption is uninformative censoring: within an arm, given the cost so far and the features known
   before eligibility, a truncated window would have gone on like an untruncated one.
-- **Missing.** An outcome is missing if any step in its window can't be priced or attributed.
+- **Missing.** A cost outcome is missing if a step in its window can't be priced or its transcript
+  data is incomplete. Missing task assignments affect only the figures defined in [[#Task]].
   Assumption: within an arm, given the features known before eligibility, a missing outcome is
   distributed like a complete one. The data can't check this, and cost has no natural upper bound,
   so worst-case bounds can't replace it.

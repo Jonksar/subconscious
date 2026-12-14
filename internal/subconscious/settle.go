@@ -40,6 +40,17 @@ func (a app) settleLedger() ([]settleRow, error) {
 			rows = append(rows, row)
 		}
 	}
+	latest := map[string]bool{}
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].Event != "outcome_settled" {
+			continue
+		}
+		key := outcomeKey(rows[i].Kind, rows[i].Cluster, rows[i].Agent, rows[i].Stimulus)
+		if latest[key] {
+			rows[i].Event = supersededEvent
+		}
+		latest[key] = true
+	}
 	return rows, nil
 }
 
@@ -173,7 +184,7 @@ func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
 }
 
 // settle checks acceptance for open tasks of unsettled clusters and writes the
-// outcomes whose windows have ended, each once.
+// outcomes whose windows have ended, each once under the current settlement logic.
 func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 	var run settleRun
 	rows, err := a.settleLedger()
@@ -471,10 +482,11 @@ func (a app) publishSettlement(run *settleRun) error {
 	}
 	for _, id := range run.settled {
 		var c cluster
-		if err := readJSON(a.clusterPath(id), &c); err != nil || c.Settled {
+		if err := readJSON(a.clusterPath(id), &c); err != nil || c.Settled && c.SettleLogic >= settleLogic {
 			continue
 		}
 		c.Settled = true
+		c.SettleLogic = settleLogic
 		raw, err := json.Marshal(c)
 		if err != nil {
 			return err
@@ -503,7 +515,7 @@ var spawnSettle = func(a app, dir string) (int, error) {
 const settleScanEvery = 10 * time.Minute
 
 // scheduleSettle starts settlement detached when a cluster state file shows
-// windows ended and no settled marker. It reads only small state files, never
+// windows ended and no current settled marker. It reads only small state files, never
 // the ledger, takes no lock and never waits.
 func (a app) scheduleSettle() {
 	if a.disabled() {
@@ -525,7 +537,7 @@ func (a app) scheduleSettle() {
 	now := a.clock()
 	for _, path := range paths {
 		var c cluster
-		if readJSON(path, &c) != nil || c.Settled || (c.Closed == "" && !c.due(now)) {
+		if readJSON(path, &c) != nil || c.Settled && c.SettleLogic >= settleLogic || (c.Closed == "" && !c.due(now)) {
 			continue
 		}
 		_ = os.Remove(lock)

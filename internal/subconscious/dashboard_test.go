@@ -22,11 +22,12 @@ func TestDashboardProgress(t *testing.T) {
  {"event":"cluster_started","cluster":"a","period":1,"at":10},
  {"event":"cluster_closed","cluster":"a","reason":"collision"},
  {"event":"cluster_started","cluster":"b","period":1,"at":20},
- {"event":"outcome_settled","cluster":"a","status":"missing","reason":"unknown task start"},
- {"event":"outcome_settled","cluster":"a","status":"missing","reason":"acceptance unreported"},
- {"event":"outcome_settled","cluster":"a","status":"censored"},
- {"event":"outcome_settled","cluster":"a","status":"complete"},
- {"event":"outcome_settled","cluster":"a"},
+ {"event":"outcome_settled","kind":"rule_cost","agent":"m","stimulus":"turns","cluster":"a","status":"complete"},
+ {"event":"outcome_settled","kind":"rule_cost","agent":"m","stimulus":"prompt","cluster":"a","status":"missing","reason":"unknown task start"},
+ {"event":"outcome_settled","kind":"system_acceptance","cluster":"a","status":"missing","reason":"acceptance unreported"},
+ {"event":"outcome_settled","kind":"system_cost","cluster":"a","status":"censored"},
+ {"event":"outcome_settled","kind":"rule_cost","agent":"m","stimulus":"turns","cluster":"a","status":"complete"},
+ {"event":"outcome_settled","kind":"rule_acceptance","agent":"m","stimulus":"turns","cluster":"a"},
  {"event":"utility_decision","status":"complete"}]`), &rows); err != nil {
 		t.Fatal(err)
 	}

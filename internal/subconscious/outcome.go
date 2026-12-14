@@ -47,7 +47,8 @@ type settleExtra struct {
 	OperatingUSD *float64        `json:"operating_usd"`
 	WatchingUSD  *float64        `json:"watching_usd"`
 	MissingTasks int             `json:"missing_tasks"`
-	Step         string          `json:"step"` // task_started, task_seen: the tool_use id of the sighting's step
+	Logic        int             `json:"logic"` // outcome_settled: the settleLogic that wrote it
+	Step         string          `json:"step"`  // task_started, task_seen: the tool_use id of the sighting's step
 	Features     json.RawMessage `json:"features"`
 }
 
@@ -120,28 +121,26 @@ type settleJob struct {
 }
 
 type stepTask struct {
-	task         string // empty when unattributed
-	unknownStart bool
+	task string // empty when unattributed
 }
 
 type settleIndex struct {
-	in            settleInput
-	clusters      []*settleCluster
-	byID          map[string]*settleCluster
-	owner         map[segKey]string
-	segStarts     map[string][]settleRow // segment_started per session, in ledger order
-	started       map[string]settleRow   // first task_started per task
-	unknownStarts map[string]string
-	seen          map[string][]settleRow // task_seen rows per session
-	jobs          map[string]*settleJob
-	jobOrder      []string
-	stepTask      []stepTask // parallel to in.steps
-	written       map[string]bool
-	accepts       map[string][]settleRow // acceptance_checked per task
-	switches      []settleRow
-	bindings      []settleBinding
-	attempts      []settleAttempt
-	orphanJobs    []settleRow
+	in         settleInput
+	clusters   []*settleCluster
+	byID       map[string]*settleCluster
+	owner      map[segKey]string
+	segStarts  map[string][]settleRow // segment_started per session, in ledger order
+	started    map[string]settleRow   // first task_started per task
+	seen       map[string][]settleRow // task_seen rows per session
+	jobs       map[string]*settleJob
+	jobOrder   []string
+	stepTask   []stepTask // parallel to in.steps
+	written    map[string]bool
+	accepts    map[string][]settleRow // acceptance_checked per task
+	switches   []settleRow
+	bindings   []settleBinding
+	attempts   []settleAttempt
+	orphanJobs []settleRow
 }
 
 type settleBinding struct {
@@ -156,7 +155,7 @@ type settleBinding struct {
 func newSettleIndex(in settleInput) *settleIndex {
 	x := &settleIndex{in: in, byID: map[string]*settleCluster{}, segStarts: map[string][]settleRow{},
 		started: map[string]settleRow{}, jobs: map[string]*settleJob{}, written: map[string]bool{},
-		accepts: map[string][]settleRow{}, unknownStarts: map[string]string{}, seen: map[string][]settleRow{}}
+		accepts: map[string][]settleRow{}, seen: map[string][]settleRow{}}
 	ledger := make([]ledgerRow, len(in.rows))
 	for i, row := range in.rows {
 		ledger[i] = row.ledgerRow
@@ -219,7 +218,8 @@ func newSettleIndex(in settleInput) *settleIndex {
 		case "acceptance_checked":
 			x.accepts[row.Task] = append(x.accepts[row.Task], row)
 		case "outcome_settled":
-			x.written[outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)] = true
+			// An outcome settled under older logic is settled again.
+			x.written[outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)] = row.extra.Logic >= settleLogic
 		}
 	}
 	for _, c := range x.clusters {
@@ -599,30 +599,18 @@ func (x *settleIndex) dropBeforeTaskStart() {
 			first[id] = seconds(x.in.steps[i].at)
 		}
 	}
-	// Steps from before the contract's first row belong to no window: a task
-	// they show was open before anything was recorded, which is all a later
-	// window needs to know about its start.
-	contract := x.contractStart()
+	// The contract's task rows say which tasks exist and when each started. A
+	// step's own branch label is weaker evidence: a transcript can carry the
+	// branch of a checkout another context switched. So a step that names a
+	// task with no start row, or predates its established start, is assigned to no
+	// task. It still counts in its cluster's cost, never in a cohort's.
 	for i, st := range x.in.steps {
 		id := x.stepTask[i].task
 		if id == "" || st.boundary {
 			continue
 		}
-		from := contract
-		if starts := x.segStarts[st.session]; len(starts) > 0 {
-			from = starts[0].At
-		}
-		if seconds(st.at) < from {
-			if _, known := first[id]; !known {
-				x.stepTask[i] = stepTask{unknownStart: true}
-			}
-			continue
-		}
 		if start, known := first[id]; !known || seconds(st.at) < start {
-			if x.unknownStarts[id] == "" {
-				x.unknownStarts[id] = fmt.Sprintf("%s\x00%s\x00%s\x00%.9f", st.session, st.agentID, st.id, seconds(st.at))
-			}
-			x.stepTask[i] = stepTask{unknownStart: true}
+			x.stepTask[i] = stepTask{}
 		}
 	}
 }
@@ -641,25 +629,19 @@ func (x *settleIndex) contractStart() float64 {
 }
 
 // windowCost sums the cluster's steps in [from, to). With any step unpriced or
-// unattributed it reports why and no cost. cohort, when not nil, also sums the
-// steps of those tasks.
+// unread it reports why and no cost. cohort, when not nil, also sums the steps
+// of those tasks; a step assigned to no task leaves only that sum unknown,
+// with unassigned saying which step.
 type windowCost struct {
 	total, cohort apiCost
 	reason        string
+	unassigned    string
 	steps         []string
 	byTask        map[string]bool
 }
 
 func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []string) windowCost {
 	w := windowCost{total: sumCosts(), cohort: sumCosts(), byTask: map[string]bool{}}
-	for _, task := range cohort {
-		if witness := x.unknownStarts[task]; witness != "" {
-			w.steps = append(w.steps, witness)
-		}
-	}
-	if len(w.steps) > 0 {
-		w.reason = "unknown task start"
-	}
 	if coverage := x.in.coverage; coverage != nil {
 		for _, gap := range coverage.gaps {
 			if slices.Contains(c.Sessions, gap.session) && (gap.at.IsZero() || seconds(gap.at) >= from && seconds(gap.at) < to && x.clusterAt(gap.session, seconds(gap.at)) == c.ID) {
@@ -686,18 +668,11 @@ func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []st
 		}
 		w.steps = append(w.steps, fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%v", st.session, st.agentID, st.id, st.cost.known, st.cost.usd))
 		task := x.stepTask[i].task
-		if x.stepTask[i].unknownStart {
-			w.reason = "unknown task start"
-			w.steps = append(w.steps, fmt.Sprintf("%s\x00%s\x00%s\x00%.9f", st.session, st.agentID, st.id, at))
-		} else if witness := x.unknownStarts[task]; witness != "" {
-			w.reason = "unknown task start"
-			w.steps = append(w.steps, witness)
-		}
-		switch {
-		case !st.cost.known && w.reason == "":
+		if !st.cost.known && w.reason == "" {
 			w.reason = "unpriced step " + st.id
-		case task == "" && w.reason == "":
-			w.reason = "unattributed step " + st.id
+		}
+		if task == "" && w.unassigned == "" {
+			w.unassigned = "unattributed step " + st.id
 		}
 		w.total = sumCosts(w.total, st.cost)
 		if task != "" {
@@ -708,7 +683,10 @@ func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []st
 		}
 	}
 	if w.reason != "" {
-		w.total, w.cohort = apiCost{}, apiCost{}
+		w.total = apiCost{}
+	}
+	if w.reason != "" || w.unassigned != "" {
+		w.cohort = apiCost{}
 	}
 	return w
 }
@@ -723,7 +701,7 @@ func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to flo
 		return nil
 	}
 	for _, task := range cohort {
-		if _, ok := x.started[task]; !ok || x.unknownStarts[task] != "" {
+		if _, ok := x.started[task]; !ok {
 			return nil
 		}
 	}
@@ -732,7 +710,7 @@ func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to flo
 		if st.boundary || at < from || at >= to || x.clusterAt(st.session, at) != c.ID {
 			continue
 		}
-		if x.stepTask[i].task == "" || x.stepTask[i].unknownStart || x.unknownStarts[x.stepTask[i].task] != "" {
+		if x.stepTask[i].task == "" {
 			return nil
 		}
 	}
@@ -743,9 +721,6 @@ func (x *settleIndex) laterTasks(c *settleCluster, cohort []string, from, to flo
 			return nil
 		}
 		if !slices.Contains(cohort, member.Task) && row.At >= from && row.At < to {
-			if x.unknownStarts[member.Task] != "" {
-				return nil
-			}
 			n++
 		}
 	}
@@ -821,7 +796,7 @@ func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spe
 func (x *settleIndex) acceptance(cohort []string, from, to float64, censored bool) (accepted, missing int, lines []int) {
 	for _, id := range cohort {
 		row, ok := x.started[id]
-		if !ok || x.unknownStarts[id] != "" {
+		if !ok {
 			missing++
 			continue
 		}
@@ -844,7 +819,7 @@ func (x *settleIndex) acceptance(cohort []string, from, to float64, censored boo
 				at, c, used := x.branchAccepted(seen.Task, max(from, seen.At), to)
 				lines = append(lines, used...)
 				done = done || at != nil && *at >= from
-				complete = complete && c && x.unknownStarts[seen.Task] == ""
+				complete = complete && c
 			}
 		}
 		switch {
@@ -1012,9 +987,17 @@ func (x *settleIndex) closed(c *settleCluster) bool {
 	return true
 }
 
+// settleLogic numbers the rules outcomes are settled by. It rises when a
+// change would settle an already written outcome differently. The ledger is
+// append-only, so the outcome is written again and the later row stands.
+const settleLogic = 2
+
+// supersededEvent replaces the event of an outcome row a later row replaced.
+const supersededEvent = "outcome_superseded"
+
 func (x *settleIndex) outcomeRow(kind string, c *settleCluster, agent, stimulus string, from, to float64, status, reason string) map[string]any {
 	row := map[string]any{"event": "outcome_settled", "kind": kind, "cluster": c.ID, "window": []float64{from, to},
-		"status": status, "holdout": c.holdout, "period": c.period, "workspace": c.workspace, "at": to}
+		"status": status, "holdout": c.holdout, "period": c.period, "workspace": c.workspace, "at": to, "logic": settleLogic}
 	if agent != "" {
 		row["agent"], row["stimulus"] = agent, stimulus
 	}
@@ -1030,18 +1013,9 @@ func (x *settleIndex) acceptanceRow(kind string, c *settleCluster, agent, stimul
 	if missing == len(cohort) {
 		reason = "acceptance unreported"
 	}
-	var steps []string
-	for _, task := range cohort {
-		if witness := x.unknownStarts[task]; witness != "" {
-			steps = append(steps, witness)
-		}
-	}
-	if len(steps) > 0 {
-		reason, accepted, missing = "unknown task start", 0, len(cohort)
-	}
 	row := x.outcomeRow(kind, c, agent, stimulus, from, to, status, reason)
 	row["accepted"], row["tasks"], row["missing_tasks"] = accepted, len(cohort), missing
-	return x.finish(row, append(slices.Clone(c.lines), lines...), steps)
+	return x.finish(row, append(slices.Clone(c.lines), lines...), nil)
 }
 
 // finish drops unknown amounts, so unknown is never written as zero, and

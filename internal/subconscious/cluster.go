@@ -48,7 +48,8 @@ type cluster struct {
 	Measured      bool               `json:"measured"`         // started while learning was on
 	Holdout       bool               `json:"holdout"`
 	Settled       bool               `json:"settled,omitempty"` // every outcome written by settlement
-	Arms          map[string]ruleArm `json:"arms,omitempty"`    // by agent/stimulus
+	SettleLogic   int                `json:"settle_logic,omitempty"`
+	Arms          map[string]ruleArm `json:"arms,omitempty"` // by agent/stimulus
 }
 
 // ruleArm is a rule's assignment in a cluster, drawn when it became eligible.
