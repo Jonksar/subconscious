@@ -29,7 +29,7 @@ import (
 
 const (
 	estimateFile     = "estimate.json"
-	estimateDays     = 14 // the acceptance window, as `estimate --checks` reconciles
+	estimateDays     = 14 // the report's rolling coverage and pricing window
 	statusTrusted    = "trusted"
 	statusUnknown    = "unknown"
 	itemOK           = "ok"

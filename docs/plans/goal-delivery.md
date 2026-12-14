@@ -60,10 +60,10 @@ events the experiment must act on at once.
 
 | Field | Source | Notes |
 |---|---|---|
-| Start | `task_started`, written by the hook at the first step it sees on a task | A task whose transcripts show steps before its `task_started` has an unknown start, and the outcomes it touches are unknown |
+| Start | `task_started`, written by the hook at the first step it sees on a task | Start uncertainty and pre-contract work follow [Task](../design/goal.md#task) |
 | Membership | Each step's own `cwd` and `gitBranch` in the transcript, main and subagent alike | Branch task key = `<repo>\x00<branch>`, where `repo` is the realpath of the git common directory. On the default branch, a detached HEAD or outside git, the task is the context: key = `session\x00<session>`. Hooks and transcript attribution use the same key derivation, never inferred from content |
 | Contexts | Context = `sessionId`; subagent steps belong to the parent session's context. Segment boundaries: `SessionStart` hook (`source` = `startup`, `resume`, `clear`, `compact`) and `compact_boundary` lines | `hook session` is new and is installed by `install.sh` / `install.ps1` |
-| Acceptance | `acceptance_checked`, written by settlement: the branch is merged into its base, squash-aware. GitHub PR merge metadata via `gh` when available | Absent or unavailable PR metadata leaves acceptance missing for the time it does not cover. Context tasks have no acceptance signal, so their acceptance is missing |
+| Acceptance | `acceptance_checked`, written by settlement: the branch is merged into its base, squash-aware. GitHub PR merge metadata via `gh` when available | Absent or unavailable PR metadata leaves acceptance missing for the time it does not cover. Context tasks inherit acceptance as defined in [Task](../design/goal.md#task) |
 | Workspace | Realpath of the git common directory, so worktrees of one repository share a workspace. `SUBCONSCIOUS_WORKSPACE_GROUP` joins repositories that share persistent memory | Outside git: the working directory. Grouping affects dependence only, never task identity |
 | Features | Known at cluster start: main-agent model, workspace, task kind (branch or context), number of tasks open | The model works without them |
 
@@ -520,18 +520,18 @@ Each has the answer this plan proceeds on.
 
 ## Later stages
 
-**Stage 1.1, a trusted estimate on one machine.** The first live week showed that four parts of
-stage 1 could not pass on a single-owner deployment, whatever the data. The design changed in
-these places, and the sampler, the model and its priors did not:
+**Stage 1.1, a trusted estimate on one machine.** The first live week exposed gaps in stage 1 on a
+single-owner deployment. The design changed in these places, and the sampler, the model and its
+priors did not:
 
 | Found on live data | Change |
 |---|---|
-| 343 of 372 tasks are the default branch of a workspace and never get an acceptance event | A task with no acceptance event is accepted when a change made from its contexts is accepted |
-| Steps of sessions older than the install made their task's start unknown | Work from before the host began recording is outside every window |
-| 294 of 347 clusters are in one workspace, so workspace dependence failed | Numbers are scoped to this deployment; the check passes with that scope in its reason |
-| A rule with too little data blocked every decision | A rule's balance and calibration block that rule's quantities only; the assignment audit pools thin rules |
-| Unmeasured spend counted months of history from before the install | The share is measured over the report window, counting each context from the later of the window's start and its first recorded row |
-| New clusters made a fresh estimate stale within minutes | An estimate is stale when what it measured changed, not when later work began |
+| 343 of 372 tasks are the default branch of a workspace and never get an acceptance event | Context tasks inherit branch acceptance under [Task](../design/goal.md#task) |
+| Steps of sessions older than the install made their task's start unknown | Pre-contract work follows [Task](../design/goal.md#task) |
+| 294 of 347 clusters are in one workspace, so workspace dependence failed | Deployment scoping follows [Trusting the Estimate](../design/goal.md#trusting-the-estimate) |
+| A rule with too little data blocked every decision | Rule-scoped balance and calibration, and per-period assignment audits, follow [Trusting the Estimate](../design/goal.md#trusting-the-estimate) |
+| Unmeasured spend counted months of history from before the install | The contract-history spend guard follows [Trusting the Estimate](../design/goal.md#trusting-the-estimate), independently of the rolling display window |
+| New clusters made a fresh estimate stale within minutes | Changes to measured inputs make an estimate stale; rows from segments and clusters that began after its window do not |
 
 **Stage 2, acting on the estimate.** Calls (unvalued, keep, retire, explore) at full level;
 withholding probability from need for learning and the probability of harm; watch-share draws at

@@ -18,7 +18,8 @@ in one of the cluster's segments (segment = from its `segment_started` to the ne
 session), and to a task by `taskOf(session, step cwd, step branch)` computed from the step's own
 recorded `cwd` and `gitBranch` (add a pure variant of `taskOf` that takes the branch instead of
 reading `.git`, plus the base branch from the task's `task_started` row). Transcript history before
-the first segment is retained. A step before its task's global `task_started` makes that task's
+the first segment is retained. Pre-contract steps follow [Task](../../design/goal.md#task).
+After recording begins, a step before its task's global `task_started` makes that task's
 start unknown, except for the triggering tool step named by that row. Every cost and acceptance
 outcome touched by the task is then `missing`. A later session's first sighting does not reset a
 task's start. Acceptance uses only its frozen cohort; an unknown-start task outside that cohort
@@ -33,9 +34,9 @@ For every closed cluster, and for clusters cut by a collision or `learning_switc
   `spend_usd`: all sub-mind spend in the cluster in that window (research, binding, judge and
   stimulus-evaluation calls of jobs started in its sessions and window) plus judging of its notes
   whenever it happened. Holdout clusters have spend 0.
-- `system_acceptance`: tasks open at cluster start (admission group `open`); `accepted` = how
-  many have an `acceptance_checked` with `accepted_at` inside the window; `tasks` = cohort size;
-  a task whose checks do not cover the whole window is missing (count in `missing_tasks`).
+- `system_acceptance`: tasks open at cluster start (admission group `open`); acceptance follows
+  [Task](../../design/goal.md#task) and [Outcome](../../design/goal.md#outcome); `tasks` = cohort
+  size; missing acceptance counts in `missing_tasks`.
 - Per `rule_eligible` row: `rule_cost` over [eligibility, + H), all the cluster's tasks;
   `cohort_usd` = the same restricted to the cohort tasks; `later_tasks` = tasks started in the
   cluster after eligibility within the window; `pre_usd` = cluster cost before eligibility
@@ -66,8 +67,8 @@ acceptance evidence; only GitHub metadata establishes acceptance or nonacceptanc
 the task start and unrelated old PRs on a reused branch do not count. Missing metadata or history
 leaves acceptance missing and writes no coverage. No local-ref acceptance fallback or `git fetch`.
 Record `source`, `covered_from` (previous check or task start) and `covered_to` (now). Put the
-command runner behind an interface so tests fake it. `context` tasks get no rows: their acceptance
-is missing.
+command runner behind an interface so tests fake it. `context` tasks get no rows of their own;
+their inherited acceptance follows [Task](../../design/goal.md#task).
 
 ## Starting it
 
