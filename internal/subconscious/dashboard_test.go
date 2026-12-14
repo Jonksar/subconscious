@@ -15,7 +15,8 @@ import (
 )
 
 func TestDashboardProgress(t *testing.T) {
-	var rows []ledgerRow
+	testAgentsDir(t)
+	var rows []json.RawMessage
 	if err := json.Unmarshal([]byte(`[
  {"event":"period_started","period":1,"settings":{"horizon_days":7}},
  {"event":"cluster_started","cluster":"a","period":1,"at":10},
@@ -29,11 +30,21 @@ func TestDashboardProgress(t *testing.T) {
  {"event":"utility_decision","status":"complete"}]`), &rows); err != nil {
 		t.Fatal(err)
 	}
-	p := liveProgress(rows)
+	progress := func(events []json.RawMessage) dashboardProgress {
+		a := app{state: t.TempDir()}
+		var ledger bytes.Buffer
+		for _, event := range events {
+			ledger.Write(event)
+			ledger.WriteByte('\n')
+		}
+		contractFile(t, filepath.Join(a.state, "ledger.jsonl"), ledger.String())
+		return dashboardJSON(t, a, "days=1&mind=other").Progress
+	}
+	p := progress(rows)
 	if p.Started != 2 || p.Closed != 1 || p.Collisions != 1 || p.Total != 5 || p.Complete != 1 || p.Censored != 1 || p.NoStart != 1 || p.NoAcceptance != 1 || p.Other != 1 || p.FirstEnd == nil || !p.FirstEnd.Equal(time.Unix(20+7*86400, 0)) {
 		t.Fatalf("progress: %+v", p)
 	}
-	if liveProgress(rows[1:]).FirstEnd != nil || liveProgress(rows[:3]).FirstEnd != nil {
+	if progress(rows[1:]).FirstEnd != nil || progress(rows[:3]).FirstEnd != nil {
 		t.Fatal("invented a horizon")
 	}
 }
