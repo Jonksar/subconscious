@@ -151,6 +151,19 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func(cont
 		case "/app.js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 			_, _ = io.WriteString(w, dashboardJS)
+		case "/notes.json":
+			// Require a same-origin scripted request, not a navigation or embed.
+			if r.Header.Get("X-Dashboard-Notes") != "1" {
+				http.Error(w, "Open the Notes tab", http.StatusForbidden)
+				return
+			}
+			rows, unreadable, err := a.dashboardLedger()
+			if err != nil {
+				http.Error(w, "Cannot read notes", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(map[string]any{"notes": dashboardNotes(rows), "unreadable": unreadable})
 		case "/data.json":
 			filter, err := dashboardQuery(r.URL.RawQuery)
 			if err != nil {

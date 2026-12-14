@@ -197,6 +197,13 @@ Choose a local calendar range (including today), sub-mind, project, and billing 
 charts. Selections stay in the URL fragment. Project is the last component of the run's working
 directory, or `unknown` when absent. Activity charts have table views with their exact values.
 
+The **Notes** tab loads a private snapshot when you open it. It pairs each recorded note with the
+request or recent work excerpt, trigger, delivery status and any review. Expand the trigger rule, sources or review
+evidence for detail. Search and filter locally across all dates. Use **Refresh notes** to get new
+records without losing your place to automatic updates. A review records a judgment about use,
+not proof of savings. Request excerpts and evidence may contain sensitive text. Keep this tab
+out of screen shares. The server reads these fields from the ledger, not the original transcripts.
+
 The **Estimate** tab, shown first, reads `estimate.json` and shows its age separately from the live
 record updates. It validates the cached report against current inputs in the background.
 Successful validation restores only
