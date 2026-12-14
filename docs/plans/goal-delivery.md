@@ -246,6 +246,11 @@ closed clusters, and three are checked by hand against the transcripts.
 
 ### S6. The model
 
+- `settledOutcomes` in `outcome.go` joins cost and acceptance rows into one `clusterOutcome`
+  per system or rule outcome. `clusterOutcome` is defined in `internal/subconscious/estimate.go`,
+  where `newModelDesign` maps it to the domain-neutral `obsRow` in `design.go`. A rule's acceptance
+  row can settle while its cost still waits; the adapter excludes that rule outcome until its
+  `rule_cost` row supplies the arm.
 - `design.requireUncensored`, called before cost fitting by `fitModel` and the A/A balance
   check's `modelContrast`, requires at least two observed, uncensored values in each arm of a
   comparison. Comparisons below that minimum, including all-missing comparisons, leave their

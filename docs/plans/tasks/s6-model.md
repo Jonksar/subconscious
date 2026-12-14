@@ -7,8 +7,8 @@ Data", "Rule Effect", "Utility", "System" and "Outcome" define the model and acc
 
 ## Input
 
-`clusterOutcome` in `internal/subconscious/estimate.go` is the input contract, one flat row per
-settled outcome. The adapter maps it to the domain-neutral `obsRow` in `design.go`.
+The current input contract and settlement prerequisites are maintained in
+[S6](../goal-delivery.md#s6-the-model).
 
 ## Model, stage 1
 
