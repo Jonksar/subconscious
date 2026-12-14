@@ -608,7 +608,11 @@ func (x *settleIndex) dropBeforeTaskStart() {
 		if id == "" || st.boundary {
 			continue
 		}
-		if seconds(st.at) < contract {
+		from := contract
+		if starts := x.segStarts[st.session]; len(starts) > 0 {
+			from = starts[0].At
+		}
+		if seconds(st.at) < from {
 			if _, known := first[id]; !known {
 				x.stepTask[i] = stepTask{unknownStart: true}
 			}
@@ -824,7 +828,9 @@ func (x *settleIndex) acceptance(cohort []string, from, to float64, censored boo
 		done, complete := false, true
 		if row.Kind == "branch" {
 			var used []int
-			done, complete, used = x.branchAccepted(id, from, to)
+			var at *float64
+			at, complete, used = x.branchAccepted(id, from, to)
+			done = at != nil
 			lines = append(lines, used...)
 		} else {
 			checked := map[string]bool{}
@@ -835,9 +841,9 @@ func (x *settleIndex) acceptance(cohort []string, from, to float64, censored boo
 				}
 				checked[seen.Task] = true
 				lines = append(lines, seen.line)
-				d, c, used := x.branchAccepted(seen.Task, max(from, seen.At), to)
+				at, c, used := x.branchAccepted(seen.Task, max(from, seen.At), to)
 				lines = append(lines, used...)
-				done = done || d
+				done = done || at != nil && *at >= from
 				complete = complete && c && x.unknownStarts[seen.Task] == ""
 			}
 		}
@@ -851,28 +857,28 @@ func (x *settleIndex) acceptance(cohort []string, from, to float64, censored boo
 	return accepted, missing, lines
 }
 
-// branchAccepted reports whether a branch task was accepted before to, and
+// branchAccepted reports when a branch task was accepted before to, and
 // whether its acceptance checks report the whole of [from, to).
-func (x *settleIndex) branchAccepted(id string, from, to float64) (done, complete bool, lines []int) {
-	{
-		var covered [][2]float64
-		for _, check := range x.accepts[id] {
-			lines = append(lines, check.line)
-			cf, ct := check.extra.CoveredFrom, check.extra.CoveredTo
-			if cf == nil || ct == nil {
-				continue
-			}
-			switch {
-			case !check.acceptedFlag():
-				covered = append(covered, [2]float64{*cf, *ct})
-			case check.extra.AcceptedAt != nil && *check.extra.AcceptedAt < to:
-				done = true
-			case check.extra.AcceptedAt != nil:
-				covered = append(covered, [2]float64{*cf, min(*ct, *check.extra.AcceptedAt)})
-			}
+func (x *settleIndex) branchAccepted(id string, from, to float64) (at *float64, complete bool, lines []int) {
+	var covered [][2]float64
+	for _, check := range x.accepts[id] {
+		lines = append(lines, check.line)
+		cf, ct := check.extra.CoveredFrom, check.extra.CoveredTo
+		if cf == nil || ct == nil {
+			continue
 		}
-		return done, coversWindow(covered, from, to), lines
+		switch {
+		case !check.acceptedFlag():
+			covered = append(covered, [2]float64{*cf, *ct})
+		case check.extra.AcceptedAt != nil && *check.extra.AcceptedAt < to:
+			if at == nil || *check.extra.AcceptedAt < *at {
+				at = check.extra.AcceptedAt
+			}
+		case check.extra.AcceptedAt != nil:
+			covered = append(covered, [2]float64{*cf, min(*ct, *check.extra.AcceptedAt)})
+		}
 	}
+	return at, at != nil || coversWindow(covered, from, to), lines
 }
 
 func coversWindow(spans [][2]float64, from, to float64) bool {
