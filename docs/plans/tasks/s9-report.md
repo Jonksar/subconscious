@@ -45,19 +45,13 @@ Payload:
   - each item marked `ok`, `gap` (with the number) or `not yet measurable`.
 - `generated`, `window`, `inputs` hash, experiment period and settings.
 
-Unknown is never rendered as 0: a missing number is `null` with a reason, and the UI prints
-"unknown" and the reason. No number is labelled trusted unless `trusted()` says so.
+Unknown is never rendered as 0: a missing number is `null` with a reason. No number is labelled
+trusted unless `trusted()` says so.
 
 ## Dashboard
 
-Add a first tab "Estimate" to the existing board (keep the current tabs; the old rule-value
-panel stays until the old estimator is removed below), following the existing vanilla JS and
-CSS conventions in `dashboard_app.*`: a system card (N, interval, status chip, blocked-by);
-a rules table (G, C, U with intervals, clusters per arm, status chip, blocked-by on hover and in
-a details row); a checks table (status, evidence, blocks); an acceptance panel (coverage
-reconciliation as a small table whose rows sum visibly to the total; accuracy per model). An
-empty state for "no settled clusters yet" that says what is being waited for and when the
-first clusters can close (admission + horizon after the first `cluster_started`). Extend
+The current presentation and trust requirements live in the
+[dashboard runbook](../../inventor-utility.md#dashboard). Cover that behavior in
 `dashboard_app_test.js` and the Go HTTP tests.
 
 ## Remove the old estimator
@@ -80,7 +74,7 @@ differs") to the new state. Keep statements short and factual.
 - Coverage buckets sum to totals; a model without a price row appears with unknown share 100%.
 - Dashboard HTTP: `/data.json` carries the estimate from the cache; a stale or missing cache is
   reported, not computed in the request.
-- JS test: status chips, unknown rendering, blocked-by rendering.
+- JS tests cover the dashboard runbook's rendering requirements.
 
 Machine load: one `go test` at a time, targeted `-run` while iterating, `make test` once per
 commit at most.

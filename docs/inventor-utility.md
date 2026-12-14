@@ -197,8 +197,9 @@ Choose a local calendar range (including today), sub-mind, project, and billing 
 charts. Selections stay in the URL fragment. Project is the last component of the run's working
 directory, or `unknown` when absent. Activity charts have table views with their exact values.
 
-The **Estimate** tab, shown first, reads `estimate.json` and shows its age. It validates the cached
-report against current inputs in the background. Successful validation restores only
+The **Estimate** tab, shown first, reads `estimate.json` and shows its age separately from the live
+record updates. It validates the cached report against current inputs in the background.
+Successful validation restores only
 the trust allowed by the report's checks. Changed report inputs or an expired report window leave the
 cache `stale` until it is refreshed; a missing cache is reported too. The dashboard never fits a model.
 
@@ -207,19 +208,28 @@ If validation is still running or its input signature has changed, the response 
 `checking` with nothing trusted; a later poll shows the result. Trust is served only for a validation
 completed for the current input signature.
 
-It has a system card (N with its interval,
-status, what blocks it, holdout and non-holdout means, mean sub-mind spend and clusters by status),
-a rules table (G, C, U, learning cost and utility per wake with intervals, clusters per arm, status;
-what blocks a rule shows on hover and in a row below it), a checks table (status, evidence, what it
-blocks) and the acceptance panel (coverage and pricing criteria marked ok, gap or not yet measurable,
-step and sub-mind spend buckets with their totals, pricing by model and the price-card rows in use).
-An unknown number reads `Unknown` with its reason. With nothing settled the tab says what it waits
-for and when the first clusters can close.
+Net savings per cluster shows N and its 90% interval only when the cache is current and the system
+and N are trusted. Otherwise it reads `Unknown` with the available reason. Failed checks from the
+saved report show explanations, including rule scope where applicable. The workspace-count failure
+explains the count, required threshold and shared-memory grouping. Checks without evidence share
+one sentence. When the report provides deployment-only scope, the page states that limit.
+The rule table appears only for current, trusted rule utilities. Full rule quantities, check evidence
+and acceptance diagnostics remain in `subconscious estimate` and `subconscious estimate --checks`.
+
+Recorded activity counts cluster starts, closures and closures caused by overlapping work across
+the whole ledger, independently of the saved estimate and Activity filters. It shows the first
+scheduled end date among open clusters when known, and settled outcome records by status.
+Outcome records are not cluster counts: one cluster can produce several system and rule cost and
+acceptance records. Replay evidence is separate.
+
+Pricing coverage uses the saved estimate's window. It shows agent-step and sub-mind-call counts,
+unpriced counts and priced subtotals. Unpriced records have unknown cost and are excluded from
+those subtotals. Missing rates and unreadable transcript data are reported beside the table.
 
 The **Activity** tab holds the filters and the panels below.
 
-- **Headline tiles** lead with the system saving N from the estimate. Its sign is shown in words and color (`▲ Saving money`, `▼ Costing money`) only when N is trusted; otherwise it reads `Not trusted yet` or `Not measured yet`. Background spend, used notes and cost per used note follow, each with a daily sparkline. Positive amounts include `+`.
-- **Funnel** follows wakes through trigger fit, note writing, delivery, judgment, and use, with the conversion from each previous stage.
+- **Headline tiles** show priced background spend or metered tokens, notes judged used, and spend or tokens per used note, each with a daily sparkline. Unpriced runs remain separate; runs without usage data have unknown cost. Used notes are counted by review date regardless of start date.
+- **Funnel** follows runs started in the selected range through trigger fit, note writing, delivery, judgment, and use, with the conversion from each previous stage.
 - **Daily outcome trend** stacks declined, silent, unused-note, and used-note runs by finish date.
 - **Used rate over time** plots each sub-mind's cumulative share of settled verdicts.
 - **Daily spend** shows priced background spend by day, or token categories when prices are unavailable, with unpriced runs counted separately.
@@ -231,7 +241,7 @@ The **Activity** tab holds the filters and the panels below.
 - **Research cost per run** compares median and interquartile cost by sub-mind in dollars or tokens, with a thinner range for declines.
 - **When research happens** shows runs by local weekday and hour, using wake time or finish time for older entries without a wake.
 - **Projects** ranks the top 10 by completed runs and splits them by the same four outcomes as the daily trend.
-- **Sub-minds** is the sortable detail view for wakes, delivery, verdicts, configured intervals, and spend.
+- **Sub-minds** is the sortable detail view for wakes, delivery, verdicts and spend, grouped as configured, retired or ledger only. Retirement comes from the ledger; retained `value.json` statuses do not drive this view.
 
 Paired replay evidence is reported by `subconscious utility`, not the dashboard.
 The footer shows ledger coverage, the latest event, and the state directory.
