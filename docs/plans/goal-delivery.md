@@ -60,10 +60,10 @@ events the experiment must act on at once.
 
 | Field | Source | Notes |
 |---|---|---|
-| Start | `task_started`, written by the hook at the first step it sees on a task | A task whose transcripts show steps before its `task_started` has an unknown start, and the outcomes it touches are unknown |
+| Start | `task_started`, written by the hook at the first step it sees on a task | Start uncertainty and pre-contract work follow [Task](../design/goal.md#task) |
 | Membership | Each step's own `cwd` and `gitBranch` in the transcript, main and subagent alike | Branch task key = `<repo>\x00<branch>`, where `repo` is the realpath of the git common directory. On the default branch, a detached HEAD or outside git, the task is the context: key = `session\x00<session>`. Hooks and transcript attribution use the same key derivation, never inferred from content |
 | Contexts | Context = `sessionId`; subagent steps belong to the parent session's context. Segment boundaries: `SessionStart` hook (`source` = `startup`, `resume`, `clear`, `compact`) and `compact_boundary` lines | `hook session` is new and is installed by `install.sh` / `install.ps1` |
-| Acceptance | `acceptance_checked`, written by settlement: the branch is merged into its base, squash-aware. GitHub PR merge metadata via `gh` when available | Absent or unavailable PR metadata leaves acceptance missing for the time it does not cover. Context tasks have no acceptance signal, so their acceptance is missing |
+| Acceptance | `acceptance_checked`, written by settlement: the branch is merged into its base, squash-aware. GitHub PR merge metadata via `gh` when available | Absent or unavailable PR metadata leaves acceptance missing for the time it does not cover. Context tasks inherit acceptance as defined in [Task](../design/goal.md#task) |
 | Workspace | Realpath of the git common directory, so worktrees of one repository share a workspace. `SUBCONSCIOUS_WORKSPACE_GROUP` joins repositories that share persistent memory | Outside git: the working directory. Grouping affects dependence only, never task identity |
 | Features | Known at cluster start: main-agent model, workspace, task kind (branch or context), number of tasks open | The model works without them |
 
@@ -479,7 +479,7 @@ check in S8 is the trigger for revisiting them.
 | Censored share cap, missing share threshold | 20%, 10% | |
 | Unmeasured spend threshold | 15% of main-agent spend | |
 | Cluster size | No cluster above 5% of total cost; effective sample at least half the cluster count | |
-| Workspaces | At least 5 carrying evidence, none above 50%; residual correlation at most 0.05 | |
+| Workspaces | Scoping thresholds: 5 carrying evidence, 50% maximum share; residual correlation margin 0.05 | Applied as defined in [Trusting the Estimate](../design/goal.md#trusting-the-estimate) |
 | Calibration targets | Wrong keep 5%, wrong retire 5%, 90% intervals | |
 | Balance | 200 splits | |
 
@@ -495,14 +495,10 @@ Each has the answer this plan proceeds on.
    its calibration tests with HMC, use Stan as a development-time reference for the same log-normal
    likelihood with censoring. Do not weaken the tests; a fit that fails them stays unknown.
 2. **One workspace on this machine.** Every repository here shares the `hermes` Hindsight bank, so
-   by the design's definition they are one workspace and the workspace-dependence check cannot pass
-   on this deployment alone. The plan records both the repository and the memory group, runs the
-   check on the joined workspace, and reports the per-repository count beside it. All learning
-   decisions stay blocked here until evidence comes from more workspaces. That is the design's
-   stated outcome; it is flagged for the owner because it bounds what stage 2 can do on one machine.
-3. **Work on the default branch.** Context tasks have no acceptance signal, so their acceptance is
-   missing and counts against the missing-share cap. S7 reports the share. If it breaks the cap, the
-   remedy is a host-side signal (a commit reaching the default branch's remote), decided then.
+   by the design's definition they are one workspace. Deployment scoping and the remaining
+   workspace-dependence requirements follow [Trusting the Estimate](../design/goal.md#trusting-the-estimate).
+3. **Work on the default branch.** Context-task acceptance follows
+   [Task](../design/goal.md#task).
 4. **Acceptance source.** GitHub PR merge metadata via `gh` when available; acceptance is missing
    otherwise. Settlement never fetches into the user's repository or infers non-acceptance from
    local refs.
@@ -519,6 +515,19 @@ Each has the answer this plan proceeds on.
    [rule-value runbook](../inventor-utility.md#rule-value).
 
 ## Later stages
+
+**Stage 1.1, a trusted estimate on one machine.** The first live week exposed gaps in stage 1 on a
+single-owner deployment. The design changed in these places, and the sampler, the model and its
+priors did not:
+
+| Found on live data | Change |
+|---|---|
+| 343 of 372 tasks are the default branch of a workspace and never get an acceptance event | Context tasks inherit branch acceptance under [Task](../design/goal.md#task) |
+| Steps of sessions older than the install made their task's start unknown | Pre-contract work follows [Task](../design/goal.md#task) |
+| 294 of 347 clusters are in one workspace, so workspace dependence failed | Deployment scoping follows [Trusting the Estimate](../design/goal.md#trusting-the-estimate) |
+| A rule with too little data blocked every decision | Rule-scoped balance and calibration, and per-period assignment audits, follow [Trusting the Estimate](../design/goal.md#trusting-the-estimate) |
+| Unmeasured spend counted months of history from before the install | The contract-history spend guard follows [Trusting the Estimate](../design/goal.md#trusting-the-estimate), independently of the rolling display window |
+| New clusters made a fresh estimate stale within minutes | Cache validation follows the [dashboard runbook](../inventor-utility.md#dashboard) |
 
 **Stage 2, acting on the estimate.** Calls (unvalued, keep, retire, explore) at full level;
 withholding probability from need for learning and the probability of harm; watch-share draws at

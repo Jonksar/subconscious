@@ -234,7 +234,6 @@ func TestChecksInjectedFaults(t *testing.T) {
 		{"cluster size", "", func(d *deployment) { d.dominant = true }},
 		{"arm balance", "sensitivity", func(d *deployment) { d.sim.Censor = [2]float64{0, 0.12} }},
 		{"later work", "", func(d *deployment) { d.laterFactor = 0.7 }},
-		{"workspace dependence", "", func(d *deployment) { d.oneWorkspace = true }},
 	}
 	for _, f := range faults {
 		t.Run(f.check, func(t *testing.T) {
@@ -1116,7 +1115,13 @@ func TestCalibrationReportsEveryScopeBeforeCertification(t *testing.T) {
 		for _, result := range results {
 			if result.Name == name {
 				scopes[result.Scope] = true
-				if !slices.Contains(result.Blocks, allDecisions) || result.Status != checkNotShown {
+				// The system scope holds every decision; a rule's scope holds
+				// that rule's quantities and leaves the others to their own.
+				want := []string{allDecisions}
+				if result.Scope != "system" {
+					want = []string{"G/" + result.Scope, "U/" + result.Scope}
+				}
+				if !slices.Equal(result.Blocks, want) || result.Status != checkNotShown {
 					t.Fatalf("unvalidated scope certified decisions: %+v", result)
 				}
 			}
@@ -1181,8 +1186,59 @@ func TestAssignmentAuditRetainsThinMissingAndLaterGroups(t *testing.T) {
 		{"missing", 0, 20, 6, false}, {"thin", 0, 4, 1, true}, {"ordinary", 0, 100, 30, true},
 	})
 	got = d.assignmentAudit()
-	if got.Status != checkNotShown || !strings.Contains(got.Reason, "m/missing") || !strings.Contains(got.Reason, "m/thin") {
+	if got.Status != checkNotShown || !strings.Contains(got.Reason, "m/missing") {
 		t.Fatalf("unvalidated sibling groups passed: %+v", got)
+	}
+}
+
+// A rule that rarely becomes eligible has too few draws to test alone. Its
+// draws are audited with every other rule's, so it blocks nothing by itself.
+func TestAssignmentAuditPoolsThinRules(t *testing.T) {
+	d := assignmentAuditFixture(t, []assignmentAuditGroup{
+		{"thin", 0, 4, 1, true}, {"rare", 0, 2, 0, true}, {"ordinary", 0, 100, 30, true},
+	})
+	got := d.assignmentAudit()
+	if got.Status != checkPass || got.Evidence["period 0 withheld, all rules p"] < d.s.AuditAlpha {
+		t.Fatalf("thin rules blocked a sound audit: %+v", got)
+	}
+	if _, tested := got.Evidence["period 0 withheld m/thin p"]; tested {
+		t.Errorf("a rule with 4 draws was tested alone: %+v", got.Evidence)
+	}
+	d = assignmentAuditFixture(t, []assignmentAuditGroup{{"thin", 0, 8, 2, true}, {"thin", 1, 12, 4, true}})
+	if got = d.assignmentAudit(); got.Status != checkPass || got.Evidence["all periods withheld, all rules p"] < d.s.AuditAlpha {
+		t.Fatalf("thin periods were not pooled: %+v", got)
+	}
+	// Too few draws overall is not shown, never passed.
+	d = assignmentAuditFixture(t, []assignmentAuditGroup{{"thin", 0, 6, 2, true}})
+	if got = d.assignmentAudit(); got.Status != checkNotShown {
+		t.Fatalf("six draws passed the audit: %+v", got)
+	}
+	// A pooled imbalance still fails.
+	d = assignmentAuditFixture(t, []assignmentAuditGroup{{"a", 0, 4, 4, true}, {"b", 0, 4, 4, true}, {"c", 0, 40, 30, true}})
+	if got = d.assignmentAudit(); got.Status != checkFail {
+		t.Fatalf("pooled imbalance passed: %+v", got)
+	}
+}
+
+func TestAssignmentAuditPoolsThinRequiredPeriods(t *testing.T) {
+	for _, holdout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("holdout=%t", holdout), func(t *testing.T) {
+			d := assignmentAuditFixture(t, []assignmentAuditGroup{
+				{"ordinary", 1, 1000, 300, true}, {"ordinary", 2, 10, 10, true},
+			})
+			label := "withheld, all rules"
+			if holdout {
+				d.clusters, d.eligible = d.eligible, nil
+				label = "holdout"
+			}
+			got := d.assignmentAudit()
+			if got.Status != checkPass {
+				t.Fatalf("thin current period blocked the pooled audit: %+v", got)
+			}
+			if p, pooled := got.Evidence["all periods "+label+" p"]; !pooled || p < d.s.AuditAlpha {
+				t.Fatalf("required audit did not test all periods: %+v", got.Evidence)
+			}
+		})
 	}
 }
 
@@ -1404,5 +1460,93 @@ func TestSpendSupportNeedsEnoughRatedOutcomes(t *testing.T) {
 			got.Evidence["minimum"] != minSpendRows || !slices.Contains(got.Blocks, "U/m/s") {
 			t.Errorf("%d rated outcomes: %+v, want %s", observed, got, want)
 		}
+	}
+}
+
+// A deployment with one workspace is not a fault. Assignment is randomised
+// inside the workspace, so the effect there is identified; the check passes
+// with a note that the estimate is scoped to this deployment. A workspace term
+// that persists across periods still fails where it can be measured
+// (TestChecksResidualCorrelationFromFit).
+func TestChecksOneWorkspaceIsScopedNotFailed(t *testing.T) {
+	t.Parallel()
+	dep := newDeployment(240)
+	dep.oneWorkspace = true
+	outs, rows := dep.rows(t)
+	find := func(s checkSettings) checkResult {
+		for _, r := range runChecks(outs, rows, s) {
+			if r.Name == "workspace dependence" {
+				return r
+			}
+		}
+		t.Fatal("no workspace dependence result")
+		return checkResult{}
+	}
+	// Without a fit the residual part is not shown, and nothing has failed.
+	if r := find(quickCheckSettings()); r.Status != checkNotShown || r.Evidence["scoped to this deployment"] != 1 {
+		t.Fatalf("no fit: %s (%s) %v", r.Status, r.Reason, r.Evidence)
+	}
+	o := testModelOptions(9)
+	o.SkipAcceptance = true
+	fit, err := fitModel(outs, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := quickCheckSettings()
+	s.Fit = fit
+	r := find(s)
+	if r.Status != checkPass || !strings.Contains(r.Reason, "scoped to this deployment: 1 workspace") {
+		t.Fatalf("one workspace: %s (%s) %v", r.Status, r.Reason, r.Evidence)
+	}
+	// Many balanced workspaces carry no scope note.
+	many := newDeployment(240)
+	many.sim.Workspaces = 8
+	mo, mr := many.rows(t)
+	for _, r := range runChecks(mo, mr, quickCheckSettings()) {
+		if r.Name == "workspace dependence" && r.Evidence["scoped to this deployment"] != 0 {
+			t.Errorf("eight workspaces scoped: %v", r.Evidence)
+		}
+	}
+}
+
+func TestChecksTwoWorkspacesWithSparsePeriodsAreScoped(t *testing.T) {
+	t.Parallel()
+	outs := []clusterOutcome{
+		{Cluster: "a1", Workspace: "a", Period: 1, Status: statusComplete, USD: 1},
+		{Cluster: "a2", Workspace: "a", Period: 2, Status: statusComplete, USD: 1},
+		{Cluster: "b2", Workspace: "b", Period: 2, Status: statusComplete, USD: 1},
+	}
+	fit := &modelFit{
+		drawSet: drawSet{Draws: map[string][]float64{"N/gross": {1}}},
+		Variance: varianceTerms{Draws: 1, SigmaOverall: .1, CellSD: 1,
+			Cells: []string{"a\x001", "a\x002", "b\x002"}, Cell: []float64{-10, -10.01, 10}},
+	}
+	for _, tc := range []struct {
+		name   string
+		fit    *modelFit
+		status checkStatus
+		reason string
+	}{
+		{"no fit", nil, checkNotShown, "needs the model fit"},
+		{"unsupported system fit", &modelFit{Variance: fit.Variance}, checkNotShown, "needs a supported system cost fit"},
+		{"one workspace spans two periods", fit, checkPass, "scoped to this deployment: 2 workspace(s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := quickCheckSettings()
+			s.Fit = tc.fit
+			r := newCheckData(outs, nil, s).workspaceDependence()
+			if r.Status != tc.status || !strings.Contains(r.Reason, tc.reason) || r.Evidence["workspaces"] != 2 || r.Evidence["scoped to this deployment"] != 1 {
+				t.Fatalf("sparse workspace periods: %+v, want %s with %q", r, tc.status, tc.reason)
+			}
+		})
+	}
+	outs = append(outs, clusterOutcome{Cluster: "b1", Workspace: "b", Period: 1, Status: statusComplete, USD: 1})
+	fit.Variance.Cells = append(fit.Variance.Cells, "b\x001")
+	fit.Variance.Cell = append(fit.Variance.Cell, 10.01)
+	s := quickCheckSettings()
+	s.Fit = fit
+	r := newCheckData(outs, nil, s).workspaceDependence()
+	if r.Status != checkFail || !strings.Contains(r.Reason, "residual correlation") || r.Evidence["scoped to this deployment"] != 1 {
+		t.Fatalf("measurable dependence passed in a scoped deployment: %+v", r)
 	}
 }

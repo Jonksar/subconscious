@@ -1,0 +1,98 @@
+package subconscious
+
+import (
+	"fmt"
+	"testing"
+)
+
+// Work from before the contract's first row belongs to no window. A task it
+// shows was already open when recording began, which is all a later window
+// needs, so its outcomes are not made unknown.
+func TestSettleStepsBeforeTheContractLeaveTheTaskStartKnown(t *testing.T) {
+	for _, earlierSession := range []bool{false, true} {
+		for _, agent := range []string{"", "helper"} {
+			t.Run(fmt.Sprintf("earlier-session=%v/agent=%s", earlierSession, agent), func(t *testing.T) {
+				f := newSettleFixture(t)
+				c := clusterID("s1", 1, settleT+10)
+				if earlierSession {
+					f.rows(segmentStarted("s0", 1, settleT-2*day))
+				}
+				f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10),
+					eligible(c, "research", "prompt", false, settleT+100),
+					map[string]any{"event": "acceptance_checked", "task": taskA, "accepted": true, "accepted_at": settleT + day,
+						"covered_from": settleT + 10, "covered_to": settleT + day, "at": settleT + day})
+				f.step("s1", agent, "before-install", settleT-day, "feat/a", .5, "m")
+				f.step("s1", "", "after", settleT+200, "feat/a", 2, "m")
+				got := outcomesBy(settlementCLI(t, f, true))
+				for _, key := range []string{"system_cost ", "rule_cost research"} {
+					if row := got[key]; row["status"] != statusComplete || row["usd"] != float64(2) {
+						t.Errorf("%s = %v, want complete at 2", key, row)
+					}
+				}
+				for _, key := range []string{"system_acceptance ", "rule_acceptance research"} {
+					if row := got[key]; row["status"] != statusComplete || row["accepted"] != float64(1) || row["missing_tasks"] != float64(0) {
+						t.Errorf("%s = %v, want complete acceptance", key, row)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A context task has no merge of its own. It is accepted when a branch task
+// sighted in its session inside the window is accepted, not accepted when
+// that work is fully reported and unmerged or when there is none, and missing
+// when the branch work's reporting stops short of the window.
+func TestSettleContextTaskAcceptanceFollowsBranchWorkInItsSession(t *testing.T) {
+	const ctxTask = "ctx-task"
+	for _, tc := range []struct {
+		name         string
+		branch       bool
+		accepted     bool
+		acceptedAt   float64
+		coveredTo    float64
+		wantStatus   string
+		wantAccepted float64
+		wantMissing  float64
+	}{
+		{"no branch work", false, false, 0, 0, statusComplete, 0, 0},
+		{"branch work merged", true, true, settleT + day, settleT + day, statusComplete, 1, 0},
+		{"branch work merged before window", true, true, settleT, settleT, statusComplete, 0, 0},
+		{"branch work merged at window start", true, true, settleT + 10, settleT + 10, statusComplete, 1, 0},
+		{"branch work merged before sighting", true, true, settleT + 50, settleT + 50, statusComplete, 1, 0},
+		{"branch work merged at window end", true, true, settleT + 10 + week, settleT + 8*day, statusComplete, 0, 0},
+		{"branch work unmerged, fully reported", true, false, 0, settleT + 8*day, statusComplete, 0, 0},
+		{"branch work unmerged, reporting stops early", true, false, 0, settleT + 2*day, statusMissing, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSettleFixture(t)
+			f.rows(segmentStarted("s1", 1, settleT),
+				map[string]any{"event": "task_started", "task": ctxTask, "kind": "context", "workspace": "/r", "repo": "/r", "base": "main", "session": "s1", "at": settleT + 10},
+				taskSeen(ctxTask, "s1", 1, settleT+10))
+			f.step("s1", "", "m1", settleT+20, "main", 1, "m")
+			rule := eligible(clusterID("s1", 1, settleT+10), "research", "prompt", false, settleT+10)
+			rule["cohort"] = []string{ctxTask}
+			f.rows(rule)
+			if tc.branch {
+				f.rows(taskStarted(taskA, "feat/a", settleT-day, "s1"), taskSeen(taskA, "s1", 1, settleT+100))
+				f.step("s1", "", "m2", settleT+200, "feat/a", 1, "m")
+				check := map[string]any{"event": "acceptance_checked", "task": taskA, "accepted": tc.accepted,
+					"covered_from": settleT - day, "covered_to": tc.coveredTo, "at": tc.coveredTo}
+				if tc.accepted {
+					check["accepted_at"] = tc.acceptedAt
+				}
+				f.rows(check)
+			}
+			got := outcomesBy(settlementCLI(t, f, true))
+			for _, key := range []string{"system_acceptance ", "rule_acceptance research"} {
+				row := got[key]
+				if row == nil {
+					t.Fatalf("no %s outcome; have %v", key, fmt.Sprint(got))
+				}
+				if row["status"] != tc.wantStatus || row["accepted"] != tc.wantAccepted || row["missing_tasks"] != tc.wantMissing || row["tasks"] != float64(1) {
+					t.Errorf("%s = %v, want %s accepted %v missing %v", key, row, tc.wantStatus, tc.wantAccepted, tc.wantMissing)
+				}
+			}
+		})
+	}
+}

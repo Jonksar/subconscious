@@ -56,13 +56,15 @@ One coherent piece of the main agent's work. The host supplies the following, lo
 | Start | When the task begins |
 | Membership | Which main-agent steps belong to the task, across contexts, subagents and days, fix-up work included. The host's contract fixes it, and it is not inferred afterwards |
 | Contexts | Which context each step ran in, and when a context starts or resets. A context is one continuous main-agent conversation |
-| Acceptance | The host's own signal that the work was accepted: a merged change on a coding host, whatever counts as done on another |
+| Acceptance | The host's own signal that the work was accepted: a merged change on a coding host, whatever counts as done on another. A context task inherits acceptance from branch tasks sighted in the same session during the outcome window. It is accepted if any was accepted within that window. In an untruncated window it is not accepted if every sighted branch is fully reported and none was accepted, including when none was sighted; otherwise it is missing |
 | Workspace | The shared environment a task works in, through which clusters can affect each other outside their contexts. It follows the shared information channels, not a fixed unit. On a coding host it is usually the repository. Repositories sharing persistent memory form one workspace, and a task spanning workspaces joins them into one |
 | Features | What the host knows about a task before research could affect it. The model uses them as covariates and works without them |
 
 A task is **open** from its start until accepted. Fix-up work after acceptance counts in its outcome
 but doesn't reopen it. A step assigned to no task, or a task with no start event, leaves the
-outcomes it touches unknown.
+outcomes it touches unknown. Work before a context's first contract row is outside every window. A
+task it shows was already open when recording began, and that is all a later window needs to know
+about its start.
 
 ### Cluster
 
@@ -452,15 +454,25 @@ cold start there are no trusted values, so every rule is unvalued and runs withi
 
 | Check | Passes when | A failure blocks |
 |---|---|---|
-| Balance (A/A) | Many random splits of one arm in two give posterior differences centred on zero | All learning decisions |
-| Calibration | Simulating the actual sequential decision rule, period-by-period assignment probabilities included, on A/A splits and on splits with a known injected effect, keeps wrong keeps and wrong retirements below their targets, and posterior intervals cover at their stated rate | All learning decisions |
+| Balance (A/A) | Many random splits of one arm in two give posterior differences centred on zero | For the system's comparison, all learning decisions, since every number rests on that model. For a rule's comparison, decisions for that rule, so a rule with little data holds back no other |
+| Calibration | Simulating the actual sequential decision rule, period-by-period assignment probabilities included, on A/A splits and on splits with a known injected effect, keeps wrong keeps and wrong retirements below their targets, and posterior intervals cover at their stated rate | As balance: the system's blocks all learning decisions, a rule's blocks that rule |
 | Placebo | Main-agent spend in a rule's clusters before its eligibility doesn't differ between its arms | Decisions for that rule |
-| Assignment audit | The realised arm and level shares match the recorded probabilities in each period | All learning decisions |
+| Assignment audit | The realised arm and level shares match the recorded probabilities in each period. Holdout draws are tested per period, and withholding draws per period over all rules together. A period with too few draws to test alone is tested together with the other periods. A rule is also tested alone once it has enough draws; one that rarely becomes eligible is covered by the pooled test | All learning decisions |
 | Outcome and missing-data guards | The later-work and cohort-agreement guards in [[#Outcome]] and the guards in [[#Missing Data]] pass | Every call for that rule, since its estimate is unknown; for the system, success claims |
 | Acceptance | The acceptance guard in [[#Outcome]] has passed | Savings claimed for that rule, meaning a keep call; for the system, success claims. Shown harmful retires the rule |
 | Power | The smallest detectable effect, and the smallest difference the equivalence guards can rule out, are smaller than what would change a decision. For the system, the holdout share is set so $N$ can reach this | Retirement of that rule; for the system, success claims. A rule that can't reach power stays in explore within the budget, or enters the underpowered regime in [[#Assignment]] |
-| Cluster size | Clusters stay small and numerous enough that a few don't dominate the effective sample, and the share of spend left unmeasured stays below a threshold | All learning decisions |
-| Workspace dependence | Enough distinct workspaces carry the evidence, and the correlation between clusters left after the workspace term is within a margin | All learning decisions. A deployment with too few workspaces never passes, so only the exploration budget runs there. That is the intended outcome, not a fault |
+| Cluster size | Clusters stay small and numerous enough that a few don't dominate the effective sample, and the share of spend left unmeasured since recording began stays below a threshold, independently of the report's rolling display window. A context's pre-contract spend is excluded when its first contract row is known. Unknown-cost steps outside measured windows count at the largest priced step cost seen, making the share an upper bound; unknown costs inside windows make their outcomes missing | All learning decisions |
+| Workspace dependence | The correlation between clusters left after the workspace term is within a margin, wherever two workspaces span two periods so it can be measured | All learning decisions |
+
+**Scope.** Assignment is randomised cluster by cluster inside a workspace, so the effect in the
+workspaces observed is identified however few they are. What few workspaces can't support is a
+claim about other workspaces. With fewer than the minimum number of workspaces, or one holding most
+clusters, every number is **scoped to this deployment**: it is the effect here, under this mix of
+work, and the report says so beside the workspace check. A single-owner machine whose repositories
+share memory is one workspace and is always scoped. Balance and calibration, run on the
+deployment's own clusters, are what show the intervals hold under whatever dependence those
+clusters have. When too few workspaces span two periods to measure the cross-period correlation,
+that limit is part of the scope. A supported system cost fit is still required.
 
 ## Learning Policy
 

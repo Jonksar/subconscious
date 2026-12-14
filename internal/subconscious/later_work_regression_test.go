@@ -103,7 +103,7 @@ func TestSettleLaterTasksRequireKnownStartsNotPricedSteps(t *testing.T) {
 				case "unknown later":
 					f.step("s1", "", "early", settleT+150, "feat/b", 1, "m")
 				case "unknown later before window":
-					f.step("s1", "", "early", settleT-10, "feat/b", 1, "m")
+					f.step("s1", "", "early", settleT+5, "feat/b", 1, "m")
 				}
 				if censored {
 					f.rows(map[string]any{"event": "learning_switched", "on": false, "at": settleT + 3*day})

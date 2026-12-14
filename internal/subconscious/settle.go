@@ -540,6 +540,8 @@ type reconcileBucket struct {
 	Steps        int     `json:"steps"`
 	UnknownSteps int     `json:"unknown_steps"`
 	USD          float64 `json:"priced_usd"`
+	// MaxUSD is the largest priced step, kept on the total only.
+	MaxUSD float64 `json:"-"`
 }
 
 type spendBucket struct {
@@ -589,6 +591,9 @@ func reconcile(x *settleIndex, from, to float64) (reconcileReport, error) {
 			continue
 		}
 		add(&r.StepTotal, st.cost)
+		if st.cost.known {
+			r.StepTotal.MaxUSD = max(r.StepTotal.MaxUSD, st.cost.usd)
+		}
 		add(r.Steps[x.stepBucket(st.session, at)], st.cost)
 	}
 	steps, usd, unknown := 0, 0.0, 0
@@ -858,6 +863,20 @@ func (a app) reconcileDays(days int) (reconcileReport, error) {
 	return report, err
 }
 
+// contractSpend reconciles every step since recording began, independently of
+// the report's rolling display window. Each session's pre-contract gaps are
+// excluded from the coverage needed for the unmeasured-spend guard.
+func (a app) contractSpend(in settleInput, readSteps func(string, time.Time, time.Time, priceBook) ([]mainStep, stepCoverage)) (reconcileReport, stepCoverage, error) {
+	from := min(newSettleIndex(in).contractStart(), in.now)
+	var coverage stepCoverage
+	in.steps, coverage = readSteps(transcriptRoot(), dashboardTime(from), time.Unix(int64(in.now)+1, 0), in.book)
+	in.coverage = &coverage
+	x := newSettleIndex(in)
+	report, err := reconcile(x, from, in.now)
+	return report, x.coverageSinceContract(coverage), err
+}
+
+// reconcileDaysCoverage reconciles the last days days.
 func (a app) reconcileDaysCoverage(days int) (reconcileReport, stepCoverage, error) {
 	rows, err := a.settleLedger()
 	if err != nil {
@@ -876,6 +895,7 @@ func (a app) reconcileDaysCoverage(days int) (reconcileReport, stepCoverage, err
 	var coverage stepCoverage
 	in.steps, coverage = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Unix(int64(now)+1, 0), in.book)
 	in.coverage = &coverage
-	report, err := reconcile(newSettleIndex(in), from, now)
+	x := newSettleIndex(in)
+	report, err := reconcile(x, from, now)
 	return report, coverage, err
 }

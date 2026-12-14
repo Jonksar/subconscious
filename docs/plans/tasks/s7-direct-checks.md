@@ -46,8 +46,8 @@ from "Starting values". Specifically: assignment audit per period (holdout and a
 recorded probabilities); placebo (`pre_usd` between arms); cluster size (top-cluster share,
 effective sample, unmeasured spend share from reconciliation); censored and missing shares and
 their arm balance; later-work, cohort-agreement and acceptance guards; sensitivity; balance
-A/A; calibration; power; workspace dependence (count of workspaces, residual correlation; with
-one workspace the status is `fail` with the reason, as the design intends).
+A/A; calibration; power; workspace dependence. Audit pooling, blocking scope and deployment
+scoping follow the design's [Trusting the Estimate](../../design/goal.md#trusting-the-estimate).
 
 `trusted(result set, quantity) (bool, blockedBy []string)`: a number is trusted only when every
 check that blocks it passed. With too little data every model-based check is `not shown`, never
@@ -65,7 +65,9 @@ the results as a table and JSON; the full report is S9.
 - Injected faults each trip exactly the named check: unequal arm shares (audit), pre-period
   imbalance (placebo), one dominant cluster (cluster size), truncation in one arm only (arm
   balance), fewer later tasks in the delivered arm (later work), lower acceptance (acceptance
-  guard shown harmful), a single workspace (workspace dependence).
+  guard shown harmful), excessive residual correlation (workspace dependence).
+- A single workspace scopes the estimate to the deployment, as defined in the design; the
+  workspace check still needs the fitted model.
 - Calibration on the simulator meets the 5% wrong-keep and wrong-retire targets with the stage 2
   thresholds (keep 0.90, retire 0.95) and reports coverage.
 - Same seed, same results.

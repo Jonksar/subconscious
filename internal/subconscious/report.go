@@ -29,7 +29,7 @@ import (
 
 const (
 	estimateFile     = "estimate.json"
-	estimateDays     = 14 // the acceptance window, as `estimate --checks` reconciles
+	estimateDays     = 14 // the report's rolling coverage and pricing window
 	statusTrusted    = "trusted"
 	statusUnknown    = "unknown"
 	itemOK           = "ok"
@@ -218,14 +218,17 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	in.coverage = &coverage
 	x := newSettleIndex(in)
 	recon, reconErr := reconcile(x, from, now)
-	rep.Inputs = a.reportInputs(exp, x, coverage, recon, rep.Window, bookErr, reconErr)
+	// The share of spend left unmeasured is taken since the contract's first
+	// row: spend from before anything was recorded is not the experiment's.
+	since, sinceCoverage, sinceErr := a.contractSpend(in, readStepsWith)
+	rep.Inputs = a.reportInputs(exp, x, coverage, recon, since, sinceCoverage, rep.Window, bookErr, reconErr, sinceErr)
 	rep.Acceptance.Coverage = reportCoverageOf(coverage, recon, reconErr)
 	rep.Acceptance.Accuracy.Models = modelTable(steps)
 	rep.Acceptance.Accuracy.Rows, rep.Acceptance.Accuracy.NoRow = priceRowsInUse(steps, book)
 
 	outcomes := settledOutcomes(rows)
 	cs := opts.Checks
-	cs.UnmeasuredShare = unmeasuredShare(coverage, recon, reconErr)
+	cs.UnmeasuredShare = unmeasuredShare(sinceCoverage, since, sinceErr)
 	var fit *modelFit
 	mo := opts.Model
 	mo.Holdout = exp.Settings.HoldoutP
@@ -518,15 +521,44 @@ func waitingFor(rows []settleRow, set clusterSettings) *reportWaiting {
 	return w
 }
 
+func (x *settleIndex) coverageSinceContract(c stepCoverage) stepCoverage {
+	contract := x.contractStart()
+	c.gaps = slices.DeleteFunc(slices.Clone(c.gaps), func(gap stepGap) bool {
+		from := contract
+		if starts := x.segStarts[gap.session]; len(starts) > 0 {
+			from = starts[0].At
+		}
+		return !gap.at.IsZero() && seconds(gap.at) < from
+	})
+	return c
+}
+
+// unmeasuredShare is the share of main-agent spend outside every measured
+// window, over the reconciled period, as an upper bound. A context that was
+// already running when recording began has no contract row until it next
+// resumes; its steps before that row are from before recording began there and
+// are counted on neither side. A step of unknown cost inside a window also
+// makes that outcome missing, which the missing-share guard counts.
 func unmeasuredShare(c stepCoverage, r reconcileReport, err error) *float64 {
-	if err != nil || c.incomplete() || r.StepTotal.UnknownSteps > 0 || r.StepTotal.USD <= 0 {
+	if err != nil || c.incomplete() || r.StepTotal.USD <= 0 {
 		return nil
 	}
 	measured := r.Steps[bucketMeasured]
 	if measured == nil {
 		return nil
 	}
-	share := (r.StepTotal.USD - measured.USD) / r.StepTotal.USD
+	// An upper bound. A step of unknown cost outside the measured windows
+	// counts at the largest step cost seen, never at zero; one inside them is
+	// left out of the measured spend, which only raises the share.
+	total, unknown := r.StepTotal.USD, r.StepTotal.UnknownSteps-measured.UnknownSteps
+	if before := r.Steps[bucketBefore]; before != nil {
+		total, unknown = total-before.USD, unknown-before.UnknownSteps
+	}
+	outside := float64(unknown) * r.StepTotal.MaxUSD
+	if total+outside <= 0 {
+		return nil
+	}
+	share := (total - measured.USD + outside) / (total + outside)
 	return &share
 }
 
@@ -639,21 +671,27 @@ func acceptanceItems(acc reportAcceptance, reconErr error, contract bool) []repo
 
 func (a app) estimatePath() string { return filepath.Join(a.state, estimateFile) }
 
-func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage, recon reconcileReport, window [2]time.Time, bookErr, reconErr error) string {
+func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage, recon, since reconcileReport, sinceCoverage stepCoverage, window [2]time.Time, bookErr, reconErr, sinceErr error) string {
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v2")
+	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v6")
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
+	// An eligibility drawn after the window is not evidence this report used.
 	for _, row := range rows {
 		switch row.Event {
-		case "outcome_settled", "cluster_started", "rule_eligible":
+		case "outcome_settled", "cluster_started":
 			_ = enc.Encode(json.RawMessage(row.raw))
+		case "rule_eligible":
+			if row.At <= seconds(window[1]) {
+				_ = enc.Encode(json.RawMessage(row.raw))
+			}
 		}
 	}
 	_ = enc.Encode(reportWakeRates(rows, x))
 	_ = enc.Encode(recon)
+	_ = enc.Encode([]any{since.StepTotal, since.StepTotal.MaxUSD, since.Steps, sinceCoverage.incomplete(), fmt.Sprint(sinceErr)})
 	_ = enc.Encode(modelTable(x.in.steps))
 	used, missing := priceRowsInUse(x.in.steps, x.in.book)
 	_ = enc.Encode([]any{used, missing, coverage.Unreadable, coverage.BadLines, fmt.Sprint(bookErr), fmt.Sprint(reconErr)})
@@ -743,11 +781,13 @@ func (a app) cachedEstimateWith(readSteps func(string, time.Time, time.Time, pri
 	} else if rows, err := a.settleLedger(); err != nil {
 		c.Reason = "cannot read current estimate inputs: " + err.Error()
 	} else {
+		rows = rowsAsOf(rows, seconds(rep.Window[1]))
 		book, bookErr := readPrices()
 		steps, coverage := readSteps(transcriptRoot(), rep.Window[0], rep.Window[1].Truncate(time.Second).Add(time.Second), book)
 		x := newSettleIndex(settleInput{rows: rows, set: exp.clusterSettings(), now: seconds(rep.Window[1]), state: a.state, book: book, steps: steps, coverage: &coverage})
 		recon, reconErr := reconcile(x, seconds(rep.Window[0]), seconds(rep.Window[1]))
-		if a.reportInputs(exp, x, coverage, recon, rep.Window, bookErr, reconErr) != rep.Inputs {
+		since, sinceCoverage, sinceErr := a.contractSpend(x.in, readSteps)
+		if a.reportInputs(exp, x, coverage, recon, since, sinceCoverage, rep.Window, bookErr, reconErr, sinceErr) != rep.Inputs {
 			c.Reason = "report inputs changed since this estimate was generated"
 		} else if rep.expired(dashboardTime(a.clock())) {
 			c.Reason = "estimate generation falls outside the report window"
@@ -757,6 +797,38 @@ func (a app) cachedEstimateWith(readSteps func(string, time.Time, time.Time, pri
 		return c.stale(c.Reason)
 	}
 	return c
+}
+
+// rowsAsOf drops what began after t: the rows of segments and clusters that
+// started later. An estimate describes the ledger as it stood when it was
+// generated, and work that began afterwards could not have been in it, so it
+// does not make the estimate stale. Every other later row stays, since it can
+// change what an earlier segment or cluster means: a settled outcome, or a
+// sighting that assigns an earlier segment to a cluster.
+func rowsAsOf(rows []settleRow, t float64) []settleRow {
+	type segment struct {
+		session string
+		n       int
+	}
+	laterSegment, laterCluster := map[segment]bool{}, map[string]bool{}
+	for _, row := range rows {
+		switch {
+		case row.Event == "segment_started" && row.At > t:
+			laterSegment[segment{row.Session, row.Segment}] = true
+		case row.Event == "cluster_started" && row.At > t:
+			laterCluster[row.Cluster] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row settleRow) bool {
+		if row.At <= t {
+			return false
+		}
+		switch row.Event {
+		case "segment_started", "task_seen":
+			return laterSegment[segment{row.Session, row.Segment}] || laterCluster[row.Cluster]
+		}
+		return row.Cluster != "" && laterCluster[row.Cluster]
+	})
 }
 
 func (c cachedEstimate) stale(reason string) cachedEstimate {

@@ -137,7 +137,7 @@ func TestSettleNewPullRequestCreatedInTaskStartSecondMatches(t *testing.T) {
 func TestSettleUnknownTaskStartMakesEveryTouchedOutcomeMissing(t *testing.T) {
 	for _, agent := range []string{"", "helper"} {
 		hashes := map[string]string{}
-		for _, before := range []float64{settleT - day, settleT + 5} {
+		for _, before := range []float64{settleT, settleT + 5} {
 			t.Run(fmt.Sprintf("%s/%.0f", agent, before-settleT), func(t *testing.T) {
 				f := newSettleFixture(t)
 				c := clusterID("s1", 1, settleT+10)
@@ -194,7 +194,7 @@ func TestSettleUnknownLaterTaskStartPreservesCohortAcceptance(t *testing.T) {
 func TestSettleAcceptedTaskClosesDespiteUnknownStart(t *testing.T) {
 	f := newSettleFixture(t)
 	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10))
-	f.step("s1", "", "earlier-work", settleT-day, "feat/a", .5, "m")
+	f.step("s1", "", "earlier-work", settleT+5, "feat/a", .5, "m")
 	f.step("s1", "", "after", settleT+20, "feat/a", 1, "m")
 	if err := f.a.writeState(f.a.taskPath(taskA), taskState{Key: "/r\x00feat/a", Kind: "branch", FirstSeen: settleT + 10}); err != nil {
 		t.Fatal(err)
