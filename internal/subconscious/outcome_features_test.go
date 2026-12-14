@@ -111,3 +111,19 @@ func TestSettledCovariatesRemainOptionalWithoutVariation(t *testing.T) {
 		}
 	}
 }
+
+func TestSettledOutcomesWaitForARulesCost(t *testing.T) {
+	rows := featureLedger(t,
+		map[string]any{"event": "cluster_started", "cluster": "a", "features": map[string]any{"model": "alpha", "kind": "branch", "open_tasks": 0}},
+		featureOutcome("a", "system_cost", ""), featureOutcome("a", "rule_acceptance", "research"),
+		featureOutcome("a", "rule_cost", "premise"), featureOutcome("a", "rule_acceptance", "premise"))
+	outcomes := settledOutcomes(rows)
+	if len(outcomes) != 2 {
+		t.Fatalf("outcomes = %+v, want the system and the rule with a cost", outcomes)
+	}
+	for _, o := range outcomes {
+		if err := validOutcome(o); err != nil || o.Agent == "research" {
+			t.Fatalf("acceptance without a cost reached the model: %+v, %v", o, err)
+		}
+	}
+}

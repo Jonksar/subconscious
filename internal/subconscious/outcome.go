@@ -1070,7 +1070,9 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 			o.Tasks = max(0, r.TaskCount-r.extra.MissingTasks)
 		}
 	}
-	return out
+	// A rule's acceptance can settle while its cost still waits. Until the
+	// cost row is written the outcome has no arm and is not settled.
+	return slices.DeleteFunc(out, func(o clusterOutcome) bool { return !o.system() && o.Arm == "" })
 }
 
 func clusterCovariates(rows []settleRow) map[string][]float64 {
