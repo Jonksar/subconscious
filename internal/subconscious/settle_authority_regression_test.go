@@ -141,8 +141,7 @@ func TestSettleUnknownTaskStartMakesEveryTouchedOutcomeMissing(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%.0f", agent, before-settleT), func(t *testing.T) {
 				f := newSettleFixture(t)
 				c := clusterID("s1", 1, settleT+10)
-				// An earlier session's row, so the contract predates every step here.
-				f.rows(segmentStarted("s0", 1, settleT-2*day), segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10),
+				f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10),
 					eligible(c, "research", "prompt", false, settleT+100),
 					map[string]any{"event": "acceptance_checked", "task": taskA, "accepted": true, "accepted_at": settleT + day,
 						"covered_from": settleT + 10, "covered_to": settleT + 8*day, "at": settleT + 8*day})
@@ -194,7 +193,7 @@ func TestSettleUnknownLaterTaskStartPreservesCohortAcceptance(t *testing.T) {
 
 func TestSettleAcceptedTaskClosesDespiteUnknownStart(t *testing.T) {
 	f := newSettleFixture(t)
-	f.rows(segmentStarted("s0", 1, settleT-2*day), segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10))
+	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10))
 	f.step("s1", "", "earlier-work", settleT+5, "feat/a", .5, "m")
 	f.step("s1", "", "after", settleT+20, "feat/a", 1, "m")
 	if err := f.a.writeState(f.a.taskPath(taskA), taskState{Key: "/r\x00feat/a", Kind: "branch", FirstSeen: settleT + 10}); err != nil {

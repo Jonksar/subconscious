@@ -85,8 +85,7 @@ func TestSettleLaterTasksRequireKnownStartsNotPricedSteps(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/censored=%v", fault, censored), func(t *testing.T) {
 				f := newSettleFixture(t)
 				c := clusterID("s1", 1, settleT+10)
-				// An earlier session's row, so the contract predates every step here.
-				f.rows(segmentStarted("s0", 1, settleT-day), segmentStarted("s1", 1, settleT))
+				f.rows(segmentStarted("s1", 1, settleT))
 				if fault != "missing cohort start" {
 					f.rows(taskStarted(taskA, "feat/a", settleT+10, "s1"))
 				}
@@ -104,7 +103,7 @@ func TestSettleLaterTasksRequireKnownStartsNotPricedSteps(t *testing.T) {
 				case "unknown later":
 					f.step("s1", "", "early", settleT+150, "feat/b", 1, "m")
 				case "unknown later before window":
-					f.step("s1", "", "early", settleT-10, "feat/b", 1, "m")
+					f.step("s1", "", "early", settleT+5, "feat/b", 1, "m")
 				}
 				if censored {
 					f.rows(map[string]any{"event": "learning_switched", "on": false, "at": settleT + 3*day})
