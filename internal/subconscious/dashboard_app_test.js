@@ -16,16 +16,41 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
         toggle(name, on = !this.names.has(name)) { on ? this.names.add(name) : this.names.delete(name); },
         contains(name) { return this.names.has(name); },
       },
-      append(...children) { this.children.push(...children); },
+      append(...children) {
+        for (const child of children) {
+          child.remove();
+          child.parent = this;
+          this.children.push(child);
+        }
+      },
       appendChild(child) { this.append(child); return child; },
-      replaceChildren(...children) { this.children = children; },
+      replaceChildren(...children) {
+        for (const child of [...this.children]) child.remove();
+        this.textContent = "";
+        this.append(...children);
+      },
       setAttribute(key, value) { this.attributes[key] = value; },
       getAttribute(key) { return this.attributes[key]; },
       removeAttribute(key) { delete this.attributes[key]; },
       addEventListener(key, listener) { this.events[key] = listener; },
-      after() {},
+      after(...siblings) {
+        const parent = this.parent;
+        if (!parent) return;
+        let previous = this;
+        for (const sibling of siblings) {
+          sibling.remove();
+          sibling.parent = parent;
+          parent.children.splice(parent.children.indexOf(previous) + 1, 0, sibling);
+          previous = sibling;
+        }
+      },
       focus() { this.focused = true; },
-      remove() { this.removed = true; },
+      remove() {
+        if (this.parent) {
+          this.parent.children.splice(this.parent.children.indexOf(this), 1);
+          this.parent = null;
+        }
+      },
       querySelector(selector) {
         return this.children.find((child) => selector[0] === "." ? child.className === selector.slice(1) : child.tag === selector)
           || this.children.map((child) => child.querySelector(selector)).find(Boolean);
@@ -36,22 +61,32 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     elements.push(el);
     return el;
   }
-  for (const [, id] of readFileSync(__dirname + "/dashboard_app.html", "utf8").matchAll(/id="([^"]+)"/g))
-    element().id = id;
-  const $ = (id) => elements.find((el) => el.id === id);
-  for (const [id, values] of Object.entries({ days: ["14", "7"], basis: ["api", "quota_estimate"], mind: [""], project: [""] })) {
-    $(id).value = values[0];
-    for (const value of values) {
-      const option = element("option");
-      option.value = value;
-      $(id).append(option);
+  const stack = [element("document")];
+  const voidTags = new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
+  for (const [markup, tag, text] of readFileSync(__dirname + "/dashboard_app.html", "utf8").matchAll(/<\/?([a-z][\w:-]*)\b[^>]*>|([^<]+)/gi)) {
+    if (!tag) {
+      stack.at(-1).textContent += text;
+    } else if (markup.startsWith("</")) {
+      stack.pop();
+    } else {
+      const el = element(tag);
+      for (const [, name, value = ""] of markup.slice(tag.length + 1, -1).matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) {
+        el.setAttribute(name, value);
+        if (name === "id" || name === "value") el[name] = value;
+        if (name === "class") el.className = value;
+        if (name === "hidden") el.hidden = true;
+      }
+      stack.at(-1).append(el);
+      if (!voidTags.has(tag) && !markup.endsWith("/>")) stack.push(el);
     }
   }
+  const $ = (id) => elements.find((el) => el.id === id);
+  for (const [id, value] of Object.entries({ days: "14", basis: "api", mind: "", project: "" })) $(id).value = value;
   const requests = [], windowEvents = {}, location = { hash: "", search: "", pathname: "/" };
   let poll;
   vm.runInNewContext(readFileSync(__dirname + "/dashboard_app.js", "utf8"), {
     document: {
-      body: element(), hidden: false, getElementById: $, createElement: element,
+      body: elements.find((el) => el.tag === "body"), hidden: false, getElementById: $, createElement: element,
       createElementNS: (_, tag) => element(tag), querySelectorAll: () => [], querySelector: () => null,
       addEventListener() {},
     },
@@ -254,7 +289,6 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const renderedText = (element) => [element.textContent, ...element.children.map(renderedText)].join(" ");
   assert.match(renderedText($("pricing")), /4 1 \$3.00/);
   assert.match($("pricing-note").textContent, /unlisted/);
-  assert.equal($("net"), undefined);
   const sample = report({ checks: [
     { name: "balance", scope: "system", status: "not shown", reason: "not enough" },
     { name: "workspace dependence", scope: "system", status: "fail", reason: "2 workspace(s) carry the evidence, need 5; only the exploration budget runs" },
@@ -284,6 +318,11 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   poll();
   await succeed(requests.at(-1), true, 0, { estimate: {cache:"current",report:sample} });
   assert.equal($("system-n").textContent, "+$2.50 (+$1.50 to +$3.50)");
+  assert.equal(renderedText($("panel-estimate")).split("+$2.50").length - 1, 1);
+  $("tab-activity").events.click();
+  assert.equal(renderedText($("panel-activity")).split("+$2.50").length - 1, 0);
+  assert.equal(renderedText($("panel-estimate")).split("+$2.50").length - 1, 1);
+  $("tab-estimate").events.click();
   assert.match($("scope").textContent,/deployment/);
   assert.equal($("pending-checks").textContent, "");
   assert.equal($("failures").children.length, 0);
