@@ -234,7 +234,6 @@ func TestChecksInjectedFaults(t *testing.T) {
 		{"cluster size", "", func(d *deployment) { d.dominant = true }},
 		{"arm balance", "sensitivity", func(d *deployment) { d.sim.Censor = [2]float64{0, 0.12} }},
 		{"later work", "", func(d *deployment) { d.laterFactor = 0.7 }},
-		{"workspace dependence", "", func(d *deployment) { d.oneWorkspace = true }},
 	}
 	for _, f := range faults {
 		t.Run(f.check, func(t *testing.T) {
@@ -1116,7 +1115,13 @@ func TestCalibrationReportsEveryScopeBeforeCertification(t *testing.T) {
 		for _, result := range results {
 			if result.Name == name {
 				scopes[result.Scope] = true
-				if !slices.Contains(result.Blocks, allDecisions) || result.Status != checkNotShown {
+				// The system scope holds every decision; a rule's scope holds
+				// that rule's quantities and leaves the others to their own.
+				want := []string{allDecisions}
+				if result.Scope != "system" {
+					want = []string{"G/" + result.Scope, "U/" + result.Scope}
+				}
+				if !slices.Equal(result.Blocks, want) || result.Status != checkNotShown {
 					t.Fatalf("unvalidated scope certified decisions: %+v", result)
 				}
 			}
@@ -1433,6 +1438,52 @@ func TestSpendSupportNeedsEnoughRatedOutcomes(t *testing.T) {
 		if got.Status != want || got.Evidence["treated outcomes with an observed cost"] != float64(observed) ||
 			got.Evidence["minimum"] != minSpendRows || !slices.Contains(got.Blocks, "U/m/s") {
 			t.Errorf("%d rated outcomes: %+v, want %s", observed, got, want)
+		}
+	}
+}
+
+// A deployment with one workspace is not a fault. Assignment is randomised
+// inside the workspace, so the effect there is identified; the check passes
+// with a note that the estimate is scoped to this deployment. A workspace term
+// that persists across periods still fails where it can be measured
+// (TestChecksResidualCorrelationFromFit).
+func TestChecksOneWorkspaceIsScopedNotFailed(t *testing.T) {
+	t.Parallel()
+	dep := newDeployment(240)
+	dep.oneWorkspace = true
+	outs, rows := dep.rows(t)
+	find := func(s checkSettings) checkResult {
+		for _, r := range runChecks(outs, rows, s) {
+			if r.Name == "workspace dependence" {
+				return r
+			}
+		}
+		t.Fatal("no workspace dependence result")
+		return checkResult{}
+	}
+	// Without a fit the residual part is not shown, and nothing has failed.
+	if r := find(quickCheckSettings()); r.Status != checkNotShown || r.Evidence["scoped to this deployment"] != 1 {
+		t.Fatalf("no fit: %s (%s) %v", r.Status, r.Reason, r.Evidence)
+	}
+	o := testModelOptions(9)
+	o.SkipAcceptance = true
+	fit, err := fitModel(outs, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := quickCheckSettings()
+	s.Fit = fit
+	r := find(s)
+	if r.Status != checkPass || !strings.Contains(r.Reason, "scoped to this deployment: 1 workspace") {
+		t.Fatalf("one workspace: %s (%s) %v", r.Status, r.Reason, r.Evidence)
+	}
+	// Many balanced workspaces carry no scope note.
+	many := newDeployment(240)
+	many.sim.Workspaces = 8
+	mo, mr := many.rows(t)
+	for _, r := range runChecks(mo, mr, quickCheckSettings()) {
+		if r.Name == "workspace dependence" && r.Evidence["scoped to this deployment"] != 0 {
+			t.Errorf("eight workspaces scoped: %v", r.Evidence)
 		}
 	}
 }

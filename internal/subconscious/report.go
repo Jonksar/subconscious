@@ -653,10 +653,15 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v2")
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
+	// An eligibility drawn after the window is not evidence this report used.
 	for _, row := range rows {
 		switch row.Event {
-		case "outcome_settled", "cluster_started", "rule_eligible":
+		case "outcome_settled", "cluster_started":
 			_ = enc.Encode(json.RawMessage(row.raw))
+		case "rule_eligible":
+			if row.At <= seconds(window[1]) {
+				_ = enc.Encode(json.RawMessage(row.raw))
+			}
 		}
 	}
 	_ = enc.Encode(reportWakeRates(rows, x))
@@ -750,6 +755,7 @@ func (a app) cachedEstimateWith(readSteps func(string, time.Time, time.Time, pri
 	} else if rows, err := a.settleLedger(); err != nil {
 		c.Reason = "cannot read current estimate inputs: " + err.Error()
 	} else {
+		rows = rowsAsOf(rows, seconds(rep.Window[1]))
 		book, bookErr := readPrices()
 		steps, coverage := readSteps(transcriptRoot(), rep.Window[0], rep.Window[1].Truncate(time.Second).Add(time.Second), book)
 		x := newSettleIndex(settleInput{rows: rows, set: exp.clusterSettings(), now: seconds(rep.Window[1]), state: a.state, book: book, steps: steps, coverage: &coverage})
@@ -764,6 +770,38 @@ func (a app) cachedEstimateWith(readSteps func(string, time.Time, time.Time, pri
 		return c.stale(c.Reason)
 	}
 	return c
+}
+
+// rowsAsOf drops what began after t: the rows of segments and clusters that
+// started later. An estimate describes the ledger as it stood when it was
+// generated, and work that began afterwards could not have been in it, so it
+// does not make the estimate stale. Every other later row stays, since it can
+// change what an earlier segment or cluster means: a settled outcome, or a
+// sighting that assigns an earlier segment to a cluster.
+func rowsAsOf(rows []settleRow, t float64) []settleRow {
+	type segment struct {
+		session string
+		n       int
+	}
+	laterSegment, laterCluster := map[segment]bool{}, map[string]bool{}
+	for _, row := range rows {
+		switch {
+		case row.Event == "segment_started" && row.At > t:
+			laterSegment[segment{row.Session, row.Segment}] = true
+		case row.Event == "cluster_started" && row.At > t:
+			laterCluster[row.Cluster] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row settleRow) bool {
+		if row.At <= t {
+			return false
+		}
+		switch row.Event {
+		case "segment_started", "task_seen":
+			return laterSegment[segment{row.Session, row.Segment}]
+		}
+		return row.Cluster != "" && laterCluster[row.Cluster]
+	})
 }
 
 func (c cachedEstimate) stale(reason string) cachedEstimate {

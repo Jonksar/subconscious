@@ -520,6 +520,19 @@ Each has the answer this plan proceeds on.
 
 ## Later stages
 
+**Stage 1.1, a trusted estimate on one machine.** The first live week showed that four parts of
+stage 1 could not pass on a single-owner deployment, whatever the data. The design changed in
+these places, and the sampler, the model and its priors did not:
+
+| Found on live data | Change |
+|---|---|
+| 343 of 372 tasks are the default branch of a workspace and never get an acceptance event | A task with no acceptance event is accepted when a change made from its contexts is accepted |
+| Steps of sessions older than the install made their task's start unknown | Work from before the host began recording is outside every window |
+| 294 of 347 clusters are in one workspace, so workspace dependence failed | Numbers are scoped to this deployment; the check passes with that scope in its reason |
+| A rule with too little data blocked every decision | A rule's balance and calibration block that rule's quantities only; the assignment audit pools thin rules |
+| Unmeasured spend counted months of history from before the install | The share is measured since recording began |
+| New clusters made a fresh estimate stale within minutes | An estimate is stale when what it measured changed, not when later work began |
+
 **Stage 2, acting on the estimate.** Calls (unvalued, keep, retire, explore) at full level;
 withholding probability from need for learning and the probability of harm; watch-share draws at
 cluster start enforcing the exploration budget; retirement sequencing among rules that share

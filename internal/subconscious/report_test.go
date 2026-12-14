@@ -1146,6 +1146,8 @@ func TestEstimateCacheIgnoresUnrelatedAndFutureSessionRows(t *testing.T) {
 	for _, row := range []map[string]any{
 		segmentStarted("s2", 1, f.clock),
 		taskStarted("other-task", "feat/other", f.clock, "s2"),
+		{"event": "cluster_started", "cluster": clusterID("s2", 1, f.clock), "at": f.clock + 1, "learning": true},
+		{"event": "rule_eligible", "cluster": clusterID("s2", 1, f.clock), "agent": "ma", "stimulus": "saa", "period": 1, "at": f.clock + 2},
 		{"event": "acceptance_checked", "task": "other-task", "accepted": true, "at": f.clock},
 		segmentStarted("s1", 2, f.clock+10),
 		taskStarted("future-task", "feat/future", f.clock+10, "s1"),

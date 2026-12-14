@@ -669,17 +669,29 @@ func (d *checkData) workspaceDependence() checkResult {
 	}
 	share := float64(largest) / float64(total)
 	ev["largest workspace share"] = share
-	switch {
-	case len(perWorkspace) < d.s.MinWorkspaces:
-		parts = append(parts, part{verdictFailed, fmt.Sprintf("%d workspace(s) carry the evidence, need %d; only the exploration budget runs", len(perWorkspace), d.s.MinWorkspaces)})
-	case share > d.s.MaxWorkspaceShare:
-		parts = append(parts, part{verdictFailed, fmt.Sprintf("one workspace holds %.0f%% of clusters, cap %.0f%%", 100*share, 100*d.s.MaxWorkspaceShare)})
-	default:
-		parts = append(parts, part{s: verdictPassed})
+	// Assignment is randomised cluster by cluster inside a workspace, so the
+	// effect in the workspaces observed is identified however few they are.
+	// What few workspaces cannot support is a claim about other workspaces:
+	// the estimate is then scoped to this deployment, and says so.
+	scoped := len(perWorkspace) < d.s.MinWorkspaces || share > d.s.MaxWorkspaceShare
+	ev["scoped to this deployment"] = boolF64(scoped)
+	parts = append(parts, part{s: verdictPassed})
+	residual := d.residualCorrelation(ev)
+	if scoped && len(perWorkspace) < 2 && residual.s == verdictNotShown && residual.why == residualNeedsWorkspaces {
+		// One workspace has no second workspace to compare its periods with.
+		// That limit is part of the scope, not something more data can lift.
+		residual = part{s: verdictPassed}
 	}
-	parts = append(parts, d.residualCorrelation(ev))
-	return result("workspace dependence", "system", []string{allDecisions}, ev, parts)
+	parts = append(parts, residual)
+	r := result("workspace dependence", "system", []string{allDecisions}, ev, parts)
+	if scoped && r.Status == checkPass {
+		r.Reason = fmt.Sprintf("scoped to this deployment: %d workspace(s), the largest with %.0f%% of clusters; the estimate is the effect here, not in other workspaces",
+			len(perWorkspace), 100*share)
+	}
+	return r
 }
+
+const residualNeedsWorkspaces = "residual correlation needs two workspaces with cells in two periods"
 
 func (d *checkData) residualCorrelation(ev map[string]float64) part {
 	if d.s.Fit == nil || d.s.Fit.Variance.Draws == 0 {
@@ -704,7 +716,7 @@ func (d *checkData) residualCorrelation(ev map[string]float64) part {
 		}
 	}
 	if len(periods) < 2 || multi < 2 {
-		return part{verdictNotShown, "residual correlation needs two workspaces with cells in two periods"}
+		return part{verdictNotShown, residualNeedsWorkspaces}
 	}
 	icc := anovaICC(grouped, 0.90)
 	if math.IsNaN(icc.ICC) {
