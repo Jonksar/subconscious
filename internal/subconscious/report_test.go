@@ -254,6 +254,51 @@ func TestUnmeasuredSpendCoverageStartsAtSessionRecording(t *testing.T) {
 	}
 }
 
+func TestUnmeasuredSpendUsesAllContractHistory(t *testing.T) {
+	f := newSettleFixture(t)
+	f.clock = settleT + 30*day
+	c := clusterID("s1", 1, settleT)
+	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+		map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+		map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete, "usd": 1})
+	f.step("s1", "", "before", settleT-day, "feat/a", 100, "m")
+	f.step("s1", "", "measured", settleT+100, "feat/a", 1, "m")
+	f.step("s2", "", "outside", settleT+100, "feat/a", 1, "m")
+	f.step("s2", "", "unknown", settleT+200, "feat/a", 1, "unpriced")
+	f.step("s1", "", "recent", f.clock-100, "feat/a", 1, "m")
+	f.flush()
+	rep, err := f.a.refreshEstimate(quickReportOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Three outside dollars, including the unknown step bounded at the largest
+	// observed dollar, against one measured dollar. Pre-contract $100 is absent.
+	found := false
+	for _, check := range rep.Checks {
+		if check.Name == "cluster size" {
+			found = true
+			if share, ok := check.Evidence["unmeasured spend share"]; !ok || share != .75 {
+				t.Fatalf("historical report share = %v, known %v; want .75", share, ok)
+			}
+		}
+	}
+	if !found || rep.Acceptance.Coverage.StepTotal.Count != 1 || rep.Acceptance.Coverage.StepTotal.USD != 1 {
+		t.Fatalf("rolling display changed: %+v", rep.Acceptance.Coverage)
+	}
+	r, coverage, err := f.a.reconcileDaysCoverage(14, true)
+	if share := unmeasuredShare(coverage, r, err); share == nil || *share != .75 {
+		t.Fatalf("checks historical share = %v; want .75", share)
+	}
+	if cached := f.a.cachedEstimate(); cached.Cache != "current" {
+		t.Fatalf("fresh historical report = %+v", cached)
+	}
+	f.step("s2", "", "old-addition", settleT+300, "feat/a", 2, "m")
+	f.flush()
+	if cached := f.a.cachedEstimate(); cached.Cache != "stale" {
+		t.Fatalf("old contract spend did not invalidate cache: %+v", cached)
+	}
+}
+
 func TestEstimateDoesNotClaimSpendShareWithUnknownOutsideCost(t *testing.T) {
 	_, rows := newDeployment(2).rows(t)
 	a := reportState(t, rows, float64(valueT0.Add(time.Hour).Unix()))

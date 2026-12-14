@@ -1204,10 +1204,10 @@ func TestAssignmentAuditPoolsThinRules(t *testing.T) {
 	if _, tested := got.Evidence["period 0 withheld m/thin p"]; tested {
 		t.Errorf("a rule with 4 draws was tested alone: %+v", got.Evidence)
 	}
-	// Thin rules alone, in periods too small to test, are tested over all periods.
+	// Thin periods cannot borrow support from one another.
 	d = assignmentAuditFixture(t, []assignmentAuditGroup{{"thin", 0, 8, 2, true}, {"thin", 1, 12, 4, true}})
-	if got = d.assignmentAudit(); got.Status != checkPass || got.Evidence["all periods withheld, all rules p"] < d.s.AuditAlpha {
-		t.Fatalf("thin periods were not pooled: %+v", got)
+	if got = d.assignmentAudit(); got.Status != checkNotShown || !strings.Contains(got.Reason, "period 0 withheld, all rules") || !strings.Contains(got.Reason, "period 1 withheld, all rules") {
+		t.Fatalf("thin periods certified one another: %+v", got)
 	}
 	// Too few draws overall is not shown, never passed.
 	d = assignmentAuditFixture(t, []assignmentAuditGroup{{"thin", 0, 6, 2, true}})
@@ -1218,6 +1218,30 @@ func TestAssignmentAuditPoolsThinRules(t *testing.T) {
 	d = assignmentAuditFixture(t, []assignmentAuditGroup{{"a", 0, 4, 4, true}, {"b", 0, 4, 4, true}, {"c", 0, 40, 30, true}})
 	if got = d.assignmentAudit(); got.Status != checkFail {
 		t.Fatalf("pooled imbalance passed: %+v", got)
+	}
+}
+
+// Every required period needs its own expected arm counts. A large sound
+// historical period cannot certify ten all-untreated current draws.
+func TestAssignmentAuditDoesNotBorrowAcrossPeriods(t *testing.T) {
+	for _, holdout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("holdout=%t", holdout), func(t *testing.T) {
+			d := assignmentAuditFixture(t, []assignmentAuditGroup{
+				{"ordinary", 1, 1000, 300, true}, {"ordinary", 2, 10, 10, true},
+			})
+			label := "withheld, all rules"
+			if holdout {
+				d.clusters, d.eligible = d.eligible, nil
+				label = "holdout"
+			}
+			got := d.assignmentAudit()
+			if got.Status != checkNotShown || !strings.Contains(got.Reason, "period 2 "+label) {
+				t.Fatalf("historical balance certified thin current assignments: %+v", got)
+			}
+			if _, pooled := got.Evidence["all periods "+label+" p"]; pooled {
+				t.Fatalf("required audit pooled periods: %+v", got.Evidence)
+			}
+		})
 	}
 }
 

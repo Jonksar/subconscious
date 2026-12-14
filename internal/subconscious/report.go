@@ -220,15 +220,15 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	recon, reconErr := reconcile(x, from, now)
 	// The share of spend left unmeasured is taken since the contract's first
 	// row: spend from before anything was recorded is not the experiment's.
-	since, sinceErr := reconcile(x, max(from, min(x.contractStart(), now)), now)
-	rep.Inputs = a.reportInputs(exp, x, coverage, recon, rep.Window, bookErr, reconErr)
+	since, sinceCoverage, sinceErr := a.contractSpend(in, readStepsWith)
+	rep.Inputs = a.reportInputs(exp, x, coverage, recon, since, sinceCoverage, rep.Window, bookErr, reconErr, sinceErr)
 	rep.Acceptance.Coverage = reportCoverageOf(coverage, recon, reconErr)
 	rep.Acceptance.Accuracy.Models = modelTable(steps)
 	rep.Acceptance.Accuracy.Rows, rep.Acceptance.Accuracy.NoRow = priceRowsInUse(steps, book)
 
 	outcomes := settledOutcomes(rows)
 	cs := opts.Checks
-	cs.UnmeasuredShare = unmeasuredShare(x.coverageSinceContract(coverage), since, sinceErr)
+	cs.UnmeasuredShare = unmeasuredShare(sinceCoverage, since, sinceErr)
 	var fit *modelFit
 	mo := opts.Model
 	mo.Holdout = exp.Settings.HoldoutP
@@ -671,11 +671,11 @@ func acceptanceItems(acc reportAcceptance, reconErr error, contract bool) []repo
 
 func (a app) estimatePath() string { return filepath.Join(a.state, estimateFile) }
 
-func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage, recon reconcileReport, window [2]time.Time, bookErr, reconErr error) string {
+func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage, recon, since reconcileReport, sinceCoverage stepCoverage, window [2]time.Time, bookErr, reconErr, sinceErr error) string {
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v4")
+	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v5")
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
 	// An eligibility drawn after the window is not evidence this report used.
@@ -691,6 +691,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	}
 	_ = enc.Encode(reportWakeRates(rows, x))
 	_ = enc.Encode(recon)
+	_ = enc.Encode([]any{since.StepTotal, since.StepTotal.MaxUSD, since.Steps, sinceCoverage.incomplete(), fmt.Sprint(sinceErr)})
 	_ = enc.Encode(modelTable(x.in.steps))
 	used, missing := priceRowsInUse(x.in.steps, x.in.book)
 	_ = enc.Encode([]any{used, missing, coverage.Unreadable, coverage.BadLines, fmt.Sprint(bookErr), fmt.Sprint(reconErr)})
@@ -786,7 +787,8 @@ func (a app) cachedEstimateWith(readSteps func(string, time.Time, time.Time, pri
 		steps, coverage := readSteps(transcriptRoot(), rep.Window[0], rep.Window[1].Truncate(time.Second).Add(time.Second), book)
 		x := newSettleIndex(settleInput{rows: rows, set: exp.clusterSettings(), now: seconds(rep.Window[1]), state: a.state, book: book, steps: steps, coverage: &coverage})
 		recon, reconErr := reconcile(x, seconds(rep.Window[0]), seconds(rep.Window[1]))
-		if a.reportInputs(exp, x, coverage, recon, rep.Window, bookErr, reconErr) != rep.Inputs {
+		since, sinceCoverage, sinceErr := a.contractSpend(x.in, readSteps)
+		if a.reportInputs(exp, x, coverage, recon, since, sinceCoverage, rep.Window, bookErr, reconErr, sinceErr) != rep.Inputs {
 			c.Reason = "report inputs changed since this estimate was generated"
 		} else if rep.expired(dashboardTime(a.clock())) {
 			c.Reason = "estimate generation falls outside the report window"

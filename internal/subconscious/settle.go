@@ -863,8 +863,21 @@ func (a app) reconcileDays(days int) (reconcileReport, error) {
 	return report, err
 }
 
+// contractSpend reconciles every step since recording began, independently of
+// the report's rolling display window. Each session's pre-contract gaps are
+// excluded from the coverage needed for the unmeasured-spend guard.
+func (a app) contractSpend(in settleInput, readSteps func(string, time.Time, time.Time, priceBook) ([]mainStep, stepCoverage)) (reconcileReport, stepCoverage, error) {
+	from := min(newSettleIndex(in).contractStart(), in.now)
+	var coverage stepCoverage
+	in.steps, coverage = readSteps(transcriptRoot(), dashboardTime(from), time.Unix(int64(in.now)+1, 0), in.book)
+	in.coverage = &coverage
+	x := newSettleIndex(in)
+	report, err := reconcile(x, from, in.now)
+	return report, x.coverageSinceContract(coverage), err
+}
+
 // reconcileDaysCoverage reconciles the last days days, or with sinceContract
-// only the part of them after the contract's first row.
+// every step since the contract's first row.
 func (a app) reconcileDaysCoverage(days int, sinceContract bool) (reconcileReport, stepCoverage, error) {
 	rows, err := a.settleLedger()
 	if err != nil {
@@ -880,14 +893,13 @@ func (a app) reconcileDaysCoverage(days int, sinceContract bool) (reconcileRepor
 	if in.book, err = readPrices(); err != nil {
 		return reconcileReport{}, stepCoverage{}, err
 	}
+	if sinceContract {
+		return a.contractSpend(in, readStepsWith)
+	}
 	var coverage stepCoverage
 	in.steps, coverage = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Unix(int64(now)+1, 0), in.book)
 	in.coverage = &coverage
 	x := newSettleIndex(in)
-	if sinceContract {
-		from = max(from, min(x.contractStart(), now))
-		coverage = x.coverageSinceContract(coverage)
-	}
 	report, err := reconcile(x, from, now)
 	return report, coverage, err
 }
