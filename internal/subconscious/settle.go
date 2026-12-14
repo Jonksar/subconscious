@@ -482,10 +482,11 @@ func (a app) publishSettlement(run *settleRun) error {
 	}
 	for _, id := range run.settled {
 		var c cluster
-		if err := readJSON(a.clusterPath(id), &c); err != nil || c.Settled {
+		if err := readJSON(a.clusterPath(id), &c); err != nil || c.Settled && c.SettleLogic >= settleLogic {
 			continue
 		}
 		c.Settled = true
+		c.SettleLogic = settleLogic
 		raw, err := json.Marshal(c)
 		if err != nil {
 			return err
@@ -536,7 +537,7 @@ func (a app) scheduleSettle() {
 	now := a.clock()
 	for _, path := range paths {
 		var c cluster
-		if readJSON(path, &c) != nil || c.Settled || (c.Closed == "" && !c.due(now)) {
+		if readJSON(path, &c) != nil || c.Settled && c.SettleLogic >= settleLogic || (c.Closed == "" && !c.due(now)) {
 			continue
 		}
 		_ = os.Remove(lock)

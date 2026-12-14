@@ -447,7 +447,7 @@ func TestSettleMarksClusterFileSettled(t *testing.T) {
 	}
 	f.settle(false, &fakeRunner{})
 	var got cluster
-	if err := readJSON(f.a.clusterPath(c), &got); err != nil || !got.Settled {
+	if err := readJSON(f.a.clusterPath(c), &got); err != nil || !got.Settled || got.SettleLogic != settleLogic {
 		t.Fatalf("cluster = %+v, %v", got, err)
 	}
 }
@@ -619,15 +619,149 @@ func TestHookStartsSettlementWithoutWaitingOrReadingLedger(t *testing.T) {
 	if len(spawned) != 1 {
 		t.Fatalf("spawned again: %v", spawned)
 	}
-	// A settled cluster starts nothing.
-	_ = os.Remove(stamp)
-	_ = os.Remove(filepath.Join(h.a.state, "running", settleLock))
-	if err := h.a.writeState(h.a.clusterPath("done"), cluster{ID: "done", Closed: "complete", Settled: true}); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name   string
+		logic  int
+		launch bool
+	}{
+		{"missing", 0, true},
+		{"legacy", 1, true},
+		{"current", settleLogic, false},
+		{"future", settleLogic + 1, false},
+	} {
+		_ = os.Remove(stamp)
+		_ = os.Remove(filepath.Join(h.a.state, "running", settleLock))
+		if err := h.a.writeState(h.a.clusterPath("done"), cluster{ID: "done", Closed: "complete", Settled: true, SettleLogic: tc.logic}); err != nil {
+			t.Fatal(err)
+		}
+		want := len(spawned)
+		if tc.launch {
+			want++
+		}
+		hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+		if len(spawned) != want {
+			t.Fatalf("%s marker: spawned = %v, want %d launches", tc.name, spawned, want)
+		}
 	}
-	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
-	if len(spawned) != 1 {
-		t.Fatalf("spawned for a settled cluster: %v", spawned)
+}
+
+func TestHookRetriesLegacySettlementUntilPendingSpendFinishes(t *testing.T) {
+	for _, logic := range []int{0, 1} {
+		t.Run(fmt.Sprint(logic), func(t *testing.T) {
+			f := newSettleFixture(t)
+			c := clusterID("s1", 1, settleT+10)
+			contextTask := taskOfBranch("s1", "", "", "").id()
+			start := taskStarted(contextTask, "", settleT+10, "s1")
+			start["kind"] = "context"
+			f.rows(segmentStarted("s1", 1, settleT), start, taskSeen(contextTask, "s1", 1, settleT+10),
+				started("pending", "research", "prompt", "", "", settleT+20),
+				map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "logic": 1,
+					"status": statusComplete, "usd": 99, "at": settleT + week + 10},
+				map[string]any{"event": "outcome_settled", "kind": "system_acceptance", "cluster": c, "logic": 1,
+					"status": statusComplete, "accepted": 0, "tasks": 1, "at": settleT + week + 10})
+			f.step("s1", "", "m1", settleT+30, "", 1, "m")
+			if err := f.a.writeState(f.a.clusterPath(c), cluster{ID: c, Closed: "complete", Settled: true, SettleLogic: logic}); err != nil {
+				t.Fatal(err)
+			}
+			reservation := filepath.Join(f.a.state, "running", agentLock("s1", "research"))
+			if err := f.a.writeState(reservation, runningLock{PID: os.Getpid(), Job: "pending"}); err != nil {
+				t.Fatal(err)
+			}
+			ledger := filepath.Join(f.a.state, "ledger.jsonl")
+			before, err := os.ReadFile(ledger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spawned := 0
+			previous := spawnSettle
+			spawnSettle = func(app, string) (int, error) {
+				spawned++
+				return os.Getpid(), nil
+			}
+			t.Cleanup(func() { spawnSettle = previous })
+			hook := func(want int) {
+				t.Helper()
+				_ = os.Remove(filepath.Join(f.a.state, "running", ".settle-scan"))
+				_ = os.Remove(filepath.Join(f.a.state, "running", settleLock))
+				hookRun(t, f.a, []string{"hook", "tool"}, map[string]any{"session_id": "s1", "agent_id": "helper"})
+				if spawned != want {
+					t.Fatalf("settlement launches = %d, want %d", spawned, want)
+				}
+			}
+			state := func(want int) {
+				t.Helper()
+				var got cluster
+				if err := readJSON(f.a.clusterPath(c), &got); err != nil || !got.Settled || got.SettleLogic != want {
+					t.Fatalf("persisted settlement = %+v, %v, want logic %d", got, err, want)
+				}
+			}
+			f.settle(true, nil)
+			state(logic)
+			if after, err := os.ReadFile(ledger); err != nil || !bytes.Equal(after, before) {
+				t.Fatalf("dry run changed the ledger: %v", err)
+			}
+			hook(1)
+			run, _ := f.settle(false, nil)
+			if len(run.waiting) != 1 || outcomesBy(run.rows)["system_cost "] != nil {
+				t.Fatalf("pending spend was settled: %+v", run)
+			}
+			state(logic)
+			rows, err := f.a.settleLedger()
+			if err != nil {
+				t.Fatal(err)
+			}
+			standing := 0
+			for _, row := range rows {
+				if row.Event == "outcome_settled" && row.Kind == "system_cost" {
+					standing++
+					if row.extra.Logic != 1 || row.extra.USD == nil || *row.extra.USD != 99 {
+						t.Fatalf("pending spend replaced the prior cost: %s", row.raw)
+					}
+				}
+			}
+			if standing != 1 {
+				t.Fatalf("standing cost outcomes = %d, want the prior row", standing)
+			}
+			hook(2)
+			if err := os.Remove(reservation); err != nil {
+				t.Fatal(err)
+			}
+			f.rows(map[string]any{"event": "finished", "job": "pending", "priced_calls": bill(.25), "at": settleT + 40})
+			f.settle(true, nil)
+			state(logic)
+			run, _ = f.settle(false, nil)
+			cost := outcomesBy(run.rows)["system_cost "]
+			if cost["status"] != statusComplete || cost["logic"] != settleLogic {
+				t.Fatalf("legacy cost did not migrate: %v", cost)
+			}
+			settleNear(t, "migrated context cost", cost["usd"], 1)
+			settleNear(t, "migrated spend", cost["spend_usd"], .25)
+			state(settleLogic)
+			after, err := os.ReadFile(ledger)
+			if err != nil || !bytes.HasPrefix(after, before) {
+				t.Fatalf("migration rewrote the ledger: %v", err)
+			}
+			rows, err = f.a.settleLedger()
+			if err != nil {
+				t.Fatal(err)
+			}
+			standing = 0
+			for _, row := range rows {
+				if row.Event == "outcome_settled" {
+					standing++
+					if row.extra.Logic != settleLogic {
+						t.Fatalf("legacy outcome still stands: %s", row.raw)
+					}
+				}
+			}
+			if standing != 2 {
+				t.Fatalf("standing outcomes = %d, want both current system outcomes", standing)
+			}
+			hook(2)
+			if again, _ := f.settle(false, nil); len(again.rows) != 0 {
+				t.Fatalf("current settlement wrote again: %v", again.rows)
+			}
+		})
 	}
 }
 
