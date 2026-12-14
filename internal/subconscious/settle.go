@@ -859,7 +859,7 @@ func (a app) refreshAfterSettle(run settleRun, opts reportOptions) error {
 }
 
 func (a app) reconcileDays(days int) (reconcileReport, error) {
-	report, _, err := a.reconcileDaysCoverage(days, false)
+	report, _, err := a.reconcileDaysCoverage(days)
 	return report, err
 }
 
@@ -876,9 +876,8 @@ func (a app) contractSpend(in settleInput, readSteps func(string, time.Time, tim
 	return report, x.coverageSinceContract(coverage), err
 }
 
-// reconcileDaysCoverage reconciles the last days days, or with sinceContract
-// every step since the contract's first row.
-func (a app) reconcileDaysCoverage(days int, sinceContract bool) (reconcileReport, stepCoverage, error) {
+// reconcileDaysCoverage reconciles the last days days.
+func (a app) reconcileDaysCoverage(days int) (reconcileReport, stepCoverage, error) {
 	rows, err := a.settleLedger()
 	if err != nil {
 		return reconcileReport{}, stepCoverage{}, err
@@ -892,9 +891,6 @@ func (a app) reconcileDaysCoverage(days int, sinceContract bool) (reconcileRepor
 	in := settleInput{rows: rows, set: exp.clusterSettings(), now: now, state: a.state}
 	if in.book, err = readPrices(); err != nil {
 		return reconcileReport{}, stepCoverage{}, err
-	}
-	if sinceContract {
-		return a.contractSpend(in, readStepsWith)
 	}
 	var coverage stepCoverage
 	in.steps, coverage = readStepsWith(transcriptRoot(), time.Unix(int64(from), 0), time.Unix(int64(now)+1, 0), in.book)

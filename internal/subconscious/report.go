@@ -675,7 +675,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v5")
+	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v6")
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
 	// An eligibility drawn after the window is not evidence this report used.
@@ -700,7 +700,6 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 			_ = enc.Encode([]any{gap.session, gap.at, gap.reason})
 		}
 	}
-	_ = enc.Encode(x.coverageSinceContract(coverage).incomplete())
 	card, _, err := priceCardPath()
 	_ = enc.Encode([]any{card, fmt.Sprint(err)})
 	if card != "" {

@@ -533,9 +533,6 @@ func (d *checkData) assignmentAudit() checkResult {
 		}
 		return true
 	}
-	// Required audits need sufficient counts in every period. A rule's own
-	// audit skips thin periods: the all-rule audit covers its draws within
-	// that period, so a rarely eligible rule blocks nothing by itself.
 	audit := func(label string, recs []assignRecord, required bool) {
 		periods := map[int][]assignRecord{}
 		for _, r := range recs {
@@ -546,19 +543,25 @@ func (d *checkData) assignmentAudit() checkResult {
 			keys = append(keys, p)
 		}
 		slices.Sort(keys)
+		thin := false
+		var known []assignRecord
 		for _, period := range keys {
 			rs, tag := periods[period], fmt.Sprintf("period %d %s", period, label)
 			if slices.ContainsFunc(rs, func(r assignRecord) bool { return r.p == nil }) {
 				parts = append(parts, part{verdictNotShown, tag + ": probability not recorded"})
 				continue
 			}
-			if !test(tag, rs) && required {
-				expected := 0.0
-				for _, r := range rs {
-					expected += *r.p
-				}
-				parts = append(parts, part{verdictNotShown, fmt.Sprintf("%s: expected counts %.1f and %.1f, need 5", tag, expected, float64(len(rs))-expected)})
+			known = append(known, rs...)
+			if !test(tag, rs) {
+				thin = true
 			}
+		}
+		if required && thin && !test("all periods "+label, known) {
+			expected := 0.0
+			for _, r := range known {
+				expected += *r.p
+			}
+			parts = append(parts, part{verdictNotShown, fmt.Sprintf("%s: expected counts %.1f and %.1f over all periods, need 5", label, expected, float64(len(known))-expected)})
 		}
 	}
 	audit("holdout", d.clusters, true)
@@ -1561,7 +1564,13 @@ func (a app) checksCLI(args []string, out io.Writer) error {
 		return err
 	}
 	outcomes := settledOutcomes(rows)
-	report, coverage, reconcileErr := a.reconcileDaysCoverage(14, true)
+	var report reconcileReport
+	var coverage stepCoverage
+	book, reconcileErr := readPrices()
+	if reconcileErr == nil {
+		report, coverage, reconcileErr = a.contractSpend(settleInput{rows: rows, set: experiment.clusterSettings(),
+			now: a.clock(), state: a.state, book: book}, readStepsWith)
+	}
 	s.UnmeasuredShare = unmeasuredShare(coverage, report, reconcileErr)
 	s.Model.Seed = s.Seed
 	s.Model.TargetPeriod, s.Model.Holdout = experiment.Period, experiment.Settings.HoldoutP

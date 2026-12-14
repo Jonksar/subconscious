@@ -240,12 +240,21 @@ func TestUnmeasuredSpendCoverageStartsAtSessionRecording(t *testing.T) {
 				if !found {
 					t.Fatal("cluster-size check missing")
 				}
-				r, coverage, err := f.a.reconcileDaysCoverage(14, true)
+				rows, err := f.a.settleLedger()
+				if err != nil {
+					t.Fatal(err)
+				}
+				exp, err := f.a.readExperiment()
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, coverage, err := f.a.contractSpend(settleInput{rows: rows, set: exp.clusterSettings(),
+					now: f.clock, state: f.a.state, book: valueBook}, readStepsWith)
 				share := unmeasuredShare(coverage, r, err)
 				if (share != nil) != tc.known || share != nil && *share != .5 {
 					t.Errorf("checks spend share = %v, want .5, known %v", share, tc.known)
 				}
-				_, raw, err := f.a.reconcileDaysCoverage(14, false)
+				_, raw, err := f.a.reconcileDaysCoverage(14)
 				if err != nil || !raw.incomplete() {
 					t.Fatalf("ordinary reconciliation lost its coverage gap: %+v, %v", raw, err)
 				}
@@ -285,9 +294,26 @@ func TestUnmeasuredSpendUsesAllContractHistory(t *testing.T) {
 	if !found || rep.Acceptance.Coverage.StepTotal.Count != 1 || rep.Acceptance.Coverage.StepTotal.USD != 1 {
 		t.Fatalf("rolling display changed: %+v", rep.Acceptance.Coverage)
 	}
-	r, coverage, err := f.a.reconcileDaysCoverage(14, true)
-	if share := unmeasuredShare(coverage, r, err); share == nil || *share != .75 {
-		t.Fatalf("checks historical share = %v; want .75", share)
+	var out bytes.Buffer
+	if err := f.a.checksCLI([]string{"--checks", "--replicates", "0"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var checks checkReport
+	text := out.String()
+	if err := json.Unmarshal([]byte(text[strings.Index(text, "{"):]), &checks); err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, check := range checks.Checks {
+		if check.Name == "cluster size" {
+			found = true
+			if share, ok := check.Evidence["unmeasured spend share"]; !ok || share != .75 {
+				t.Fatalf("checks historical share = %v, known %v; want .75", share, ok)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("checks omitted the cluster-size guard")
 	}
 	if cached := f.a.cachedEstimate(); cached.Cache != "current" {
 		t.Fatalf("fresh historical report = %+v", cached)
