@@ -59,17 +59,20 @@ func meanCost(costs []apiCost) apiCost {
 }
 
 type tokenCounts struct {
-	Input   *int64 `json:"input_tokens"`
-	Read    int64  `json:"cache_read_input_tokens"`
-	Created *int64 `json:"cache_creation_input_tokens"`
-	Split   *struct {
-		W5  int64 `json:"ephemeral_5m_input_tokens"`
-		W60 int64 `json:"ephemeral_1h_input_tokens"`
-	} `json:"cache_creation"`
-	Output *int64 `json:"output_tokens"`
-	Tier   string `json:"service_tier"`
-	Geo    string `json:"inference_geo"`
-	Speed  string `json:"speed"`
+	Input   *int64      `json:"input_tokens"`
+	Read    int64       `json:"cache_read_input_tokens"`
+	Created *int64      `json:"cache_creation_input_tokens"`
+	Split   *cacheSplit `json:"cache_creation"`
+	Output  *int64      `json:"output_tokens"`
+	Tier    string      `json:"service_tier"`
+	Geo     string      `json:"inference_geo"`
+	Speed   string      `json:"speed"`
+}
+
+// cacheSplit is the cache writes of one call by how long they are kept.
+type cacheSplit struct {
+	W5  int64 `json:"ephemeral_5m_input_tokens"`
+	W60 int64 `json:"ephemeral_1h_input_tokens"`
 }
 
 // usageIteration is one billed call inside a step: a "message" iteration on
@@ -112,28 +115,36 @@ func priceStepUsage(model string, at time.Time, u *stepUsage, book priceBook) (a
 	if u == nil {
 		return apiCost{}, apiCost{}, apiCost{}, []stepPart{{model: model}}
 	}
-	cost, read, write := priceTokens(model, at, u.tokenCounts, book)
 	if len(u.Iterations) == 0 {
+		cost, read, write := priceTokens(model, at, u.tokenCounts, book)
 		return cost, read, write, []stepPart{{model: model, cost: cost}}
 	}
 	parts := make([]stepPart, len(u.Iterations))
-	valid := u.tokenCounts.valid()
+	top, complete := u.tokenCounts, true
 	var input, output, cacheRead, created int64
+	var split cacheSplit
 	for i, it := range u.Iterations {
 		parts[i].model = it.Model
 		if it.Type == "message" {
 			parts[i].model = cmp.Or(it.Model, model)
 			if it.Input == nil || it.Output == nil || it.Created == nil {
-				valid = false
+				complete = false
 				continue
 			}
 			input, output, cacheRead, created = input+*it.Input, output+*it.Output, cacheRead+it.Read, created+*it.Created
+			if it.Split != nil {
+				split.W5, split.W60 = split.W5+it.Split.W5, split.W60+it.Split.W60
+			}
 		}
 	}
-	if u.Input == nil || u.Output == nil || input != *u.Input || output != *u.Output || cacheRead != u.Read || u.Created == nil || created != *u.Created {
-		valid = false
+	sums := complete && u.Input != nil && u.Output != nil && input == *u.Input && output == *u.Output && cacheRead == u.Read && u.Created != nil && created == *u.Created
+	// The host's top-level cache split covers only the step's first call. When
+	// the per-call splits account for every cache write, they stand in for it.
+	if sums && split.W5+split.W60 == created {
+		top.Split = &split
 	}
-	if !valid {
+	_, read, write := priceTokens(model, at, top, book)
+	if !sums || !top.valid() {
 		return apiCost{}, read, write, parts
 	}
 	total := sumCosts()
