@@ -76,7 +76,7 @@ func gitCheckout(cwd string) (commonDir, branch, head string, linked, ok bool) {
 				}
 			}
 			commonDir, branch, head, ok = readHead(gitDir)
-			return commonDir, branch, head, !info.IsDir(), ok
+			return commonDir, branch, head, readLine(filepath.Join(gitDir, "commondir")) != "", ok
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -383,23 +383,23 @@ func (a app) recordSegment(event hookEvent) error {
 // recordSighting resolves the event's task and writes the first sightings.
 // An event without a cwd has no task to resolve and records nothing.
 // The caller holds the state lock.
-func (a app) recordSighting(event hookEvent) error {
+func (a app) recordSighting(event hookEvent) (string, error) {
 	if event.Cwd == nil || *event.Cwd == "" || !a.observing(event) {
-		return nil
+		return "", nil
 	}
 	if err := a.recoverContract(); err != nil {
-		return err
+		return "", err
 	}
 	session, cwd := safeSession(event.Session), *event.Cwd
 	now := roundSeconds(a.clock())
 	store := a.clusterFiles()
 	exp, rows, err := a.syncExperiment(store, now)
 	if err != nil {
-		return err
+		return "", err
 	}
 	ctx, segment, err := a.openSegment(session, "first-seen", "", now)
 	if err != nil {
-		return err
+		return "", err
 	}
 	t := a.effectiveTask(store, session, cwd, now)
 	id := t.id()
@@ -417,7 +417,7 @@ func (a app) recordSighting(event hookEvent) error {
 				"repo": t.Repo, "branch": t.Branch, "base": t.Base, "head": t.Head, "session": session, "at": now})
 			store.putTask(id, taskState{Key: t.Key, Kind: t.Kind, FirstSeen: now})
 		} else if err != nil {
-			return err
+			return id, err
 		}
 	}
 	rows = append(rows, clusterSighting(store, exp.clusterSettings(), sighting{Session: session, Segment: ctx.Segment,
@@ -432,7 +432,7 @@ func (a app) recordSighting(event hookEvent) error {
 			row["step"] = event.ToolUseID
 		}
 	}
-	return store.publish(rows, session)
+	return id, store.publish(rows, session)
 }
 
 func (a app) recordSubagentSighting(event hookEvent) error {
@@ -444,7 +444,8 @@ func (a app) recordSubagentSighting(event hookEvent) error {
 		return nil
 	}
 	defer lock.Close()
-	return a.recordSighting(event)
+	_, err = a.recordSighting(event)
+	return err
 }
 
 func rawString(data json.RawMessage) string {

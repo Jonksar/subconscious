@@ -209,53 +209,103 @@ func TestAssignmentHoldoutClusterStartsNothing(t *testing.T) {
 
 func TestAssignmentBorrowedBranchUsesContextForEveryStimulus(t *testing.T) {
 	for _, stimulus := range []string{"prompt", "turns", "word:deadlock"} {
-		t.Run(stimulus, func(t *testing.T) {
-			h, clock, _ := assignmentHarness(t, assignSettings(0, 1))
-			repo := contractRepo(t, "main")
-			clusterStep(t, h, "borrower", repo)
-			ctx := hookEvents(t, h.a.state, "task_started")[0]["task"]
-			c := hookEvents(t, h.a.state, "cluster_started")[0]["cluster"]
-			clock.advance(time.Minute)
-			contractFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/feat/x\n")
-			clusterStep(t, h, "owner", repo)
-			clock.advance(time.Minute)
-			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "---\nwords: deadlock\n---\nFind a fact.")
-			t.Setenv("SUBCONSCIOUS_EVERY", "25")
-			event := contractEvent("borrower", repo)
-			if stimulus == "prompt" {
-				assignPrompt(t, h, "borrower", repo)
-			} else {
-				steps := 1
-				if stimulus == "turns" {
-					steps = 25
+		for _, crossExpiry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/cross-expiry=%v", stimulus, crossExpiry), func(t *testing.T) {
+				h, clock, _ := assignmentHarness(t, assignSettings(0, 1))
+				repo := contractRepo(t, "feat/x")
+				deadline := clock.at + 7*day
+				clusterStep(t, h, "owner", repo)
+				if crossExpiry {
+					clock.advance(7*24*time.Hour - time.Minute)
 				} else {
+					clock.advance(time.Minute)
+				}
+				contractFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+				clusterStep(t, h, "borrower", repo)
+				ctx := hookEvents(t, h.a.state, "task_started")[1]["task"]
+				c := hookEvents(t, h.a.state, "cluster_started")[1]["cluster"]
+				contractFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/feat/x\n")
+				writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "---\nwords: deadlock\n---\nFind a fact.")
+				t.Setenv("SUBCONSCIOUS_EVERY", "25")
+				event := contractEvent("borrower", repo)
+				if stimulus == "turns" {
+					for range 24 {
+						hookRun(t, h.a, []string{"hook", "tool"}, event)
+					}
+				} else if stimulus == "word:deadlock" {
 					event["tool_response"] = "deadlock"
 				}
-				for range steps {
+				if crossExpiry {
+					first := true
+					h.a.now = func() float64 {
+						if first {
+							first = false
+							return deadline - .1
+						}
+						return deadline
+					}
+				}
+				if stimulus == "prompt" {
+					assignPrompt(t, h, "borrower", repo)
+				} else {
 					hookRun(t, h.a, []string{"hook", "tool"}, event)
 				}
-			}
-			eligible := hookEvents(t, h.a.state, "rule_eligible")
-			if len(eligible) != 1 || eligible[0]["cluster"] != c || eligible[0]["task"] != ctx || eligible[0]["stimulus"] != stimulus || eligible[0]["arm"] != true {
-				t.Fatalf("borrowed-branch eligibility = %v", eligible)
-			}
-			cohort, _ := eligible[0]["cohort"].([]any)
-			if len(cohort) != 1 || cohort[0] != ctx {
-				t.Fatalf("borrowed-branch cohort = %v, want the borrower's context", cohort)
-			}
-			started := hookEvents(t, h.a.state, "started")
-			if len(started) != 1 || started[0]["cluster"] != c || started[0]["arm"] != true {
-				t.Fatalf("borrowed-branch job = %v", started)
-			}
-			jobID, _ := started[0]["job"].(string)
-			var j job
-			if err := readJSON(filepath.Join(h.a.state, "runs", jobID, "job.json"), &j); err != nil || j.Cluster != c || j.Arm == nil || !*j.Arm {
-				t.Fatalf("serialized borrowed-branch job = %+v, %v", j, err)
-			}
-			if got := hookEvents(t, h.a.state, "cluster_collided"); len(got) != 0 {
-				t.Fatalf("borrowed branch collided: %v", got)
-			}
-		})
+				eligible := hookEvents(t, h.a.state, "rule_eligible")
+				if len(eligible) != 1 || eligible[0]["cluster"] != c || eligible[0]["task"] != ctx || eligible[0]["stimulus"] != stimulus || eligible[0]["arm"] != true {
+					t.Fatalf("borrowed-branch eligibility = %v", eligible)
+				}
+				cohort, _ := eligible[0]["cohort"].([]any)
+				if len(cohort) != 1 || cohort[0] != ctx {
+					t.Fatalf("borrowed-branch cohort = %v, want the borrower's context", cohort)
+				}
+				started := hookEvents(t, h.a.state, "started")
+				if len(started) != 1 || started[0]["cluster"] != c || started[0]["arm"] != true {
+					t.Fatalf("borrowed-branch job = %v", started)
+				}
+				jobID, _ := started[0]["job"].(string)
+				var j job
+				if err := readJSON(filepath.Join(h.a.state, "runs", jobID, "job.json"), &j); err != nil || j.Cluster != c || j.Arm == nil || !*j.Arm {
+					t.Fatalf("serialized borrowed-branch job = %+v, %v", j, err)
+				}
+				if got := hookEvents(t, h.a.state, "cluster_collided"); len(got) != 0 {
+					t.Fatalf("borrowed branch collided: %v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestAssignmentInvalidTaskObservationDefersResearchUntilRestored(t *testing.T) {
+	h, _, _ := assignmentHarness(t, assignSettings(0, 1))
+	repo := contractRepo(t, "feat/x")
+	clusterStep(t, h, "s1", repo)
+	taskID := hookEvents(t, h.a.state, "task_started")[0]["task"].(string)
+	c := hookEvents(t, h.a.state, "cluster_started")[0]["cluster"]
+	path := h.a.taskPath(taskID)
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contractFile(t, path, "invalid JSON")
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	assignPrompt(t, h, "s1", repo)
+	if rows := hookEvents(t, h.a.state, "rule_eligible"); len(rows) != 0 {
+		t.Fatalf("invalid observation assigned a rule: %v", rows)
+	}
+	if rows := hookEvents(t, h.a.state, "started"); len(rows) != 0 {
+		t.Fatalf("invalid observation started research: %v", rows)
+	}
+	if err := os.WriteFile(path, valid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assignPrompt(t, h, "s1", repo)
+	eligible := hookEvents(t, h.a.state, "rule_eligible")
+	if len(eligible) != 1 || eligible[0]["task"] != taskID || eligible[0]["cluster"] != c || eligible[0]["arm"] != true {
+		t.Fatalf("restored observation eligibility = %v", eligible)
+	}
+	started := hookEvents(t, h.a.state, "started")
+	if len(started) != 1 || started[0]["cluster"] != c || started[0]["arm"] != true {
+		t.Fatalf("restored observation job = %v", started)
 	}
 }
 

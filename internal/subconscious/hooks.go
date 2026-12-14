@@ -150,7 +150,7 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		return "", nil
 	}
 	defer lock.Close()
-	contractErr := a.recordSighting(event)
+	taskID, contractErr := a.recordSighting(event)
 	recoveryErr := a.recoverContract()
 	exp, expErr := a.readExperiment()
 	contractErr = errors.Join(contractErr, recoveryErr, expErr)
@@ -181,8 +181,8 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		_ = a.writeFollowups(session, pending)
 	}
 	if stateErr == nil {
-		if recoveryErr == nil && expErr == nil && (tool || enabled) {
-			err = a.start(event, tool, enabled, &state, live, exp)
+		if contractErr == nil && (tool || enabled) {
+			err = a.start(event, tool, enabled, &state, live, exp, taskID)
 		}
 		_ = a.writeSession(session, state)
 	}
@@ -212,7 +212,7 @@ func (a app) spawnDetached(command, runDir string) (int, error) {
 	return pid, nil
 }
 
-func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, live func() map[string]bool, exp experiment) error {
+func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, live func() map[string]bool, exp experiment, taskID string) error {
 	var prompt string
 	var long bool
 	if !tool {
@@ -245,7 +245,7 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	limit := parallelLimit()
 	session := safeSession(event.Session)
 	now := roundSeconds(a.clock())
-	assignment := a.contextAssignment(exp, session, event.Cwd, now)
+	assignment := a.contextAssignment(exp, session, taskID, now)
 	if assignment.store.err != nil {
 		return assignment.store.err
 	}
@@ -572,7 +572,7 @@ func formatNote(note noteRecord, age float64) string {
 }
 
 func (a app) deliver(session, via string, pending *[]followup, exp experiment) string {
-	assignment := a.contextAssignment(exp, session, nil, a.clock())
+	assignment := a.contextAssignment(exp, session, "", a.clock())
 	if assignment.store.err != nil || assignment.holdout() {
 		return ""
 	}
