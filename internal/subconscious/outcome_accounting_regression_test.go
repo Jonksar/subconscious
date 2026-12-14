@@ -24,8 +24,14 @@ func TestSettleUnattributedStepsLeaveLaterTasksUnknown(t *testing.T) {
 			got := outcomesBy(settlementCLI(t, f, true))
 			for _, key := range []string{"system_cost ", "rule_cost research"} {
 				row := got[key]
-				if row == nil || row["status"] != statusMissing || row["later_tasks"] != nil {
-					t.Errorf("%s = %v, want missing cost and unknown later tasks", key, row)
+				if row == nil || row["later_tasks"] != nil || row["cohort_usd"] != nil {
+					t.Errorf("%s = %v, want unknown later tasks and cohort cost", key, row)
+				}
+				// The cluster's cost is its contexts' spend and needs no task.
+				if model == "m" {
+					settleNear(t, key+" cost", row["usd"], map[string]float64{"system_cost ": 2, "rule_cost research": 1}[key])
+				} else if row["status"] != statusMissing {
+					t.Errorf("%s = %v, want missing cost for an unpriced step", key, row)
 				}
 			}
 		})

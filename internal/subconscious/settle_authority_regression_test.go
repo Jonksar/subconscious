@@ -134,9 +134,11 @@ func TestSettleNewPullRequestCreatedInTaskStartSecondMatches(t *testing.T) {
 	}
 }
 
-func TestSettleUnknownTaskStartMakesEveryTouchedOutcomeMissing(t *testing.T) {
+// A step dated before its task's start row is assigned to no task: a
+// transcript's branch label is weaker evidence than the contract. It voids
+// nothing, and here it falls before the cluster's window.
+func TestSettleStepBeforeItsTaskStartVoidsNoOutcome(t *testing.T) {
 	for _, agent := range []string{"", "helper"} {
-		hashes := map[string]string{}
 		for _, before := range []float64{settleT, settleT + 5} {
 			t.Run(fmt.Sprintf("%s/%.0f", agent, before-settleT), func(t *testing.T) {
 				f := newSettleFixture(t)
@@ -150,16 +152,16 @@ func TestSettleUnknownTaskStartMakesEveryTouchedOutcomeMissing(t *testing.T) {
 				got := outcomesBy(settlementCLI(t, f, true))
 				for _, key := range []string{"system_cost ", "system_acceptance ", "rule_cost research", "rule_acceptance research"} {
 					row := got[key]
-					if row["status"] != statusMissing || row["usd"] != nil || !strings.Contains(fmt.Sprint(row["reason"]), "task start") {
-						t.Errorf("%s = %v, want unknown task start", key, row)
+					if row["status"] != statusComplete || row["reason"] != nil {
+						t.Errorf("%s = %v, want complete", key, row)
 					}
-					if strings.Contains(key, "acceptance") && (row["accepted"] != float64(0) || row["missing_tasks"] != float64(1)) {
-						t.Errorf("unknown-start acceptance survived: %v", row)
-					}
-					if hash := fmt.Sprint(row["inputs"]); hash == hashes[key] {
-						t.Errorf("%s omitted changed pre-start evidence from inputs", key)
+					if strings.Contains(key, "acceptance") {
+						if row["accepted"] != float64(1) || row["missing_tasks"] != float64(0) {
+							t.Errorf("%s = %v, want the cohort's acceptance", key, row)
+						}
 					} else {
-						hashes[key] = hash
+						settleNear(t, key+" cost", row["usd"], 2)
+						settleNear(t, key+" cohort cost", row["cohort_usd"], 2)
 					}
 				}
 			})
@@ -167,7 +169,7 @@ func TestSettleUnknownTaskStartMakesEveryTouchedOutcomeMissing(t *testing.T) {
 	}
 }
 
-func TestSettleUnknownLaterTaskStartPreservesCohortAcceptance(t *testing.T) {
+func TestSettleStepBeforeALaterTaskStartLeavesOnlyCohortFiguresUnknown(t *testing.T) {
 	f := newSettleFixture(t)
 	c := clusterID("s1", 1, settleT+10)
 	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10),
@@ -179,10 +181,12 @@ func TestSettleUnknownLaterTaskStartPreservesCohortAcceptance(t *testing.T) {
 	f.step("s1", "", "before-start", settleT+150, "feat/b", .5, "m")
 	f.step("s1", "", "after", settleT+400, "feat/b", 2, "m")
 	got := outcomesBy(settlementCLI(t, f, true))
-	for _, key := range []string{"system_cost ", "rule_cost research"} {
-		if row := got[key]; row["status"] != statusMissing || !strings.Contains(fmt.Sprint(row["reason"]), "task start") {
-			t.Errorf("%s = %v, want unknown task start", key, row)
+	for key, usd := range map[string]float64{"system_cost ": 3.5, "rule_cost research": 2.5} {
+		row := got[key]
+		if row["status"] != statusComplete || row["cohort_usd"] != nil || row["later_tasks"] != nil {
+			t.Errorf("%s = %v, want a known cost with unknown cohort cost and later tasks", key, row)
 		}
+		settleNear(t, key+" cost", row["usd"], usd)
 	}
 	for _, key := range []string{"system_acceptance ", "rule_acceptance research"} {
 		if row := got[key]; row["status"] != statusComplete || row["accepted"] != float64(1) || row["missing_tasks"] != float64(0) {
@@ -191,7 +195,7 @@ func TestSettleUnknownLaterTaskStartPreservesCohortAcceptance(t *testing.T) {
 	}
 }
 
-func TestSettleAcceptedTaskClosesDespiteUnknownStart(t *testing.T) {
+func TestSettleAcceptedTaskClosesDespiteAStepBeforeItsStart(t *testing.T) {
 	f := newSettleFixture(t)
 	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10))
 	f.step("s1", "", "earlier-work", settleT+5, "feat/a", .5, "m")
@@ -206,8 +210,8 @@ func TestSettleAcceptedTaskClosesDespiteUnknownStart(t *testing.T) {
 	if err := readJSON(f.a.taskPath(taskA), &state); err != nil || !state.Accepted {
 		t.Fatalf("accepted task stayed open: %+v, %v", state, err)
 	}
-	if row := outcomesBy(run.rows)["system_acceptance "]; row["status"] != statusMissing || row["missing_tasks"] != 1 {
-		t.Fatalf("unknown-start acceptance was trusted: %v", row)
+	if row := outcomesBy(run.rows)["system_acceptance "]; row["status"] != statusComplete || row["accepted"] != 1 || row["missing_tasks"] != 0 {
+		t.Fatalf("a step before the task's start voided its acceptance: %v", row)
 	}
 }
 

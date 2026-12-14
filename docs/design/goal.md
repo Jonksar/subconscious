@@ -61,8 +61,11 @@ One coherent piece of the main agent's work. The host supplies the following, lo
 | Features | What the host knows about a task before research could affect it. The model uses them as covariates and works without them |
 
 A task is **open** from its start until accepted. Fix-up work after acceptance counts in its outcome
-but doesn't reopen it. A step assigned to no task, or a task with no start event, leaves the
-outcomes it touches unknown. Work before a context's first contract row is outside every window. A
+but doesn't reopen it. A cluster's cost is what its contexts spent in the window, so it needs no
+step assigned to a task. The host's task events say which tasks exist and when each started; a
+step's own label is weaker evidence, so a step that names a task with no start event, or is dated
+before it, is assigned to no task. Such a step leaves the figures that depend on tasks unknown, the
+cohort's cost and the count of later tasks, and nothing else. Work before a context's first contract row is outside every window. A
 task it shows was already open when recording began, and that is all a later window needs to know
 about its start.
 

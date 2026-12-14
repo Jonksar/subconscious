@@ -336,13 +336,15 @@ func TestSettleUnpricedStepMakesOutcomeMissing(t *testing.T) {
 	}
 }
 
-func TestSettleUnattributedStepMakesOutcomeMissing(t *testing.T) {
+func TestSettleUnattributedStepCountsInTheClusterNotTheCohort(t *testing.T) {
 	f, _ := ruleFixture(t)
 	f.step("s1", "", "m9", settleT+300, "feat/unknown", .10, "m")
 	run, _ := f.settle(true, &fakeRunner{})
-	if row := outcomesBy(run.rows)["system_cost "]; row["status"] != statusMissing || row["reason"] != "unattributed step m9" {
-		t.Fatalf("system = %v", row)
+	row := outcomesBy(run.rows)["system_cost "]
+	if row["status"] != statusComplete || row["cohort_usd"] != nil || row["later_tasks"] != nil {
+		t.Fatalf("system = %v, want a known cost with unknown cohort cost and later tasks", row)
 	}
+	settleNear(t, "usd", row["usd"], 4.10)
 }
 
 func TestSettleSubagentStepCountsUnderItsOwnTask(t *testing.T) {

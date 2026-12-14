@@ -40,6 +40,17 @@ func (a app) settleLedger() ([]settleRow, error) {
 			rows = append(rows, row)
 		}
 	}
+	latest := map[string]bool{}
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].Event != "outcome_settled" {
+			continue
+		}
+		key := outcomeKey(rows[i].Kind, rows[i].Cluster, rows[i].Agent, rows[i].Stimulus)
+		if latest[key] {
+			rows[i].Event = supersededEvent
+		}
+		latest[key] = true
+	}
 	return rows, nil
 }
 

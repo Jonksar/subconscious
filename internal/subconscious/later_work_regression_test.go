@@ -114,7 +114,9 @@ func TestSettleLaterTasksRequireKnownStartsNotPricedSteps(t *testing.T) {
 					if row == nil {
 						t.Fatalf("missing %s outcome", key)
 					}
-					if fault == "complete" || fault == "unpriced" {
+					// A step dated before its task's start row is assigned to no
+					// task. Before the window it changes nothing in it.
+					if fault == "complete" || fault == "unpriced" || fault == "unknown cohort" || fault == "unknown later before window" {
 						settleNear(t, key+" later tasks", row["later_tasks"], 1)
 						want := statusComplete
 						if censored {
