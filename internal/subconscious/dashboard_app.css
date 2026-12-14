@@ -101,7 +101,7 @@ select:hover {
 }
 .tiles {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border: 1px solid var(--grid);
   background: var(--surface);
   margin-bottom: 26px;
@@ -319,69 +319,52 @@ footer {
   font-weight: 650;
   border-bottom-color: var(--series-0);
 }
-.chip {
-  display: inline-block;
-  border: 1px solid var(--axis);
-  border-radius: 5px;
-  padding: 1px 7px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.chip.trusted,
-.chip.pass,
-.chip.ok {
-  color: var(--gain);
-  border-color: var(--gain);
-}
-.chip.fail,
-.chip.gap {
-  color: var(--loss);
-  border-color: var(--loss);
-}
-.blocked {
-  margin: -14px 0 22px;
+#panel-estimate {
+  max-width: 1120px;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.quantity-detail {
-  display: block;
+#panel-estimate section {
+  padding: 22px 0;
+  border-bottom: 1px solid var(--grid);
+}
+.assessment h2 {
+  font-size: 22px;
+  margin-bottom: 12px;
+}
+#panel-estimate p {
+  max-width: 76ch;
   margin-top: 6px;
-  font-size: 11px;
-  font-weight: 400;
-  line-height: 1.5;
-  white-space: normal;
-  letter-spacing: normal;
-  overflow-wrap: anywhere;
 }
-tr.details td {
-  text-align: left;
-  white-space: normal;
+#panel-estimate .snapshot {
   color: var(--muted);
-  font-size: 11px;
-  padding-top: 0;
+  font-size: 13px;
+  margin-bottom: 16px;
 }
-tr.has-details td {
-  border-bottom: 0;
-}
-td.evidence {
-  text-align: left;
-  white-space: normal;
-  min-width: 260px;
-  color: var(--muted);
-}
-tr.total td {
-  font-weight: 650;
-  border-top: 2px solid var(--axis);
+#panel-estimate #estimate-cache {
+  max-width: none;
+  margin: 16px 0 0;
 }
 .estimate-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 24px;
+  gap: 40px;
 }
-.estimate-note {
-  margin-top: 10px;
-  overflow-wrap: anywhere;
+#panel-estimate table {
+  margin: 12px 0;
+  font-size: 14px;
+}
+#panel-estimate :is(td, th) {
+  padding: 8px 6px;
+  white-space: normal;
+}
+#panel-estimate :is(td, th):first-child {
+  text-align: left;
+  padding-left: 0;
+}
+#panel-estimate #outcome-total {
+  margin-top: 20px;
+  font-weight: 600;
 }
 [hidden] {
   display: none !important;

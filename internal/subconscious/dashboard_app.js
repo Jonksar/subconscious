@@ -59,7 +59,7 @@
     ["ignored", "Ignored"],
     ["unclear", "Unclear"],
     ["used_rate", "Used rate"],
-    ["interval", "Interval"],
+
     ["spend", "Priced spend"],
     ["per_used", "Spend / used"],
   ];
@@ -129,7 +129,7 @@
   }
   function renderMinds() {
     if (!data) return;
-    write("mind-scope", "Active, retired, then ledger only" + (inDollars() ? "" : " · Metered runs only"));
+    write("mind-scope", "Configured, retired, then ledger only" + (inDollars() ? "" : " · Metered runs only"));
     for (const [key, label] of [
       ["spend", inDollars() ? "Priced spend" : "Tokens"],
       ["per_used", inDollars() ? "Spend / used" : "Tokens / used"],
@@ -171,190 +171,88 @@
             number(mind.ignored),
             number(mind.unclear),
             mind.used_rate == null ? "—" : mind.used_rate.toFixed(1) + "%",
-            number(mind.interval),
+
             unitFormat(unitValue(mind.spend)),
             mind.used ? unitFormat(unitPerUsed(mind.spend)) : "No used notes yet",
           ],
           ["name-cell", "text-cell"],
         );
-        if (mind.spend.unpriced_runs) row.children[13].append(node("span", unpriced(mind.spend), "status"));
-        if (mind.spend.unpriced_runs) row.children[14].append(node("span", unpriced(mind.spend), "status"));
+        if (mind.spend.unpriced_runs) row.children[12].append(node("span", unpriced(mind.spend), "status"));
+
       },
       fields.length,
     );
     for (const th of $("mind-headings").children)
       th.setAttribute("aria-sort", th.dataset.key === sortKey ? (descending ? "descending" : "ascending") : "none");
   }
-  // The estimate tab: the cached report from `subconscious estimate`, never
-  // computed here. A null number is unknown and shows its reason, never 0.
-  const chip = (status) => node("span", status, "chip " + String(status).replace(/ /g, "-"));
-  const interval = (n) =>
-    n.mean == null ? "Unknown" : signedMoney(n.mean) + (n.lo == null ? "" : " (" + signedMoney(n.lo) + " to " + signedMoney(n.hi) + ")");
-  const ago = (iso) => {
-    const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
-    return minutes < 60 ? minutes + " min" : minutes < 2880 ? Math.round(minutes / 60) + " h" : Math.round(minutes / 1440) + " days";
-  };
-  const evidenceNumber = (v) => (Math.abs(v) >= 100 || Number.isInteger(v) ? number(Math.round(v)) : round3.format(v));
-  const round3 = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 3 });
-  function quantityDetails(n) {
-    const detail = node("span", null, "quantity-detail");
-    detail.append(chip(n.status || "unknown"));
-    if (n.reason) detail.append(node("span", n.reason, "status"));
-    if (n.blocked_by?.length) detail.append(node("span", "Blocked by " + n.blocked_by.join("; "), "status"));
-    return detail;
+  // Only publish numbers that both the report and its validation support.
+  const trusted = (q) => q?.status === "trusted" && Number.isFinite(q.mean);
+  const interval = (q) => signedMoney(q.mean) + (q.lo == null || q.hi == null ? "" : ` (${signedMoney(q.lo)} to ${signedMoney(q.hi)})`);
+  const count = (n) => Number.isInteger(n) ? number(n) : "Unknown";
+  const date = (iso) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  function record(...values) {
+    const row = node("tr");
+    row.append(...values.map((v) => node("td", v)));
+    return row;
   }
-  function showQuantity(id, value, format = interval) {
-    const n = value || { mean: null, status: "unknown", reason: "no estimate yet" },
-      target = $(id);
-    target.replaceChildren();
-    target.textContent = format(n);
-    target.append(quantityDetails(n));
+  function renderAge() {
+    const { report, reason, cache } = data?.estimate || {};
+    if (!report) return write("estimate-cache", reason || "No saved estimate yet.");
+    const when = new Date(report.generated), minutes = Math.floor((Date.now() - when.getTime()) / 60000);
+    const age = !(minutes >= 0) ? "age unknown" : minutes < 1 ? "less than a minute ago" : minutes < 60 ? minutes + " min ago" :
+      Math.floor(minutes / 60) + " h " + minutes % 60 + " min ago";
+    const state = cache === "current" ? "" : " · " + (reason || "Not validated");
+    write("estimate-cache", `Estimate saved ${age} (${when.toLocaleString()})${state}. Refreshes when outcomes settle.`);
   }
-  function numberCell(n) {
-    const cell = node("td", interval(n));
-    cell.append(quantityDetails(n));
-    return cell;
+  function renderProgress(p) {
+    const early = p?.collisions === p?.closed ? "all" : count(p?.collisions);
+    write("clusters", !p ? "Cluster counts unknown" : `Clusters: ${count(p.started)} started, ${count(p.closed)} closed` +
+      (p.collisions ? ` (${early} closed early because work overlapped)` : "") + ".");
+    write("horizon", p?.first_end ? "First scheduled end date for an open cluster: " + date(p.first_end) + "." : "");
+    write("outcome-total", p ? `${count(p.total)} settled outcome records` : "Outcome count unknown");
+    $("outcomes").replaceChildren(...(!p?.total ? [] : [record("Complete", count(p.complete)),
+      record("Task start unknown", count(p.no_start)), record("Acceptance unreported", count(p.no_acceptance)),
+      record("Observation cut short", count(p.censored)), ...(p.other ? [record("Other or unknown", count(p.other))] : [])]));
   }
-  function tableRows(id, items, columns, fill, empty) {
-    const body = $(id);
-    if (!items.length) {
-      const cell = node("td", empty, "empty");
-      cell.colSpan = columns;
-      const row = node("tr");
-      row.append(cell);
-      body.replaceChildren(row);
-      return;
-    }
-    body.replaceChildren(...items.flatMap(fill));
-  }
-  function bucketRows(id, buckets, total) {
-    const row = (b, className) => {
-      const tr = node("tr");
-      if (className) tr.className = className;
-      tr.append(node("td", b.name, "text-cell"), node("td", number(b.count)), node("td", number(b.unknown_count)), node("td", money(b.priced_usd)));
-      return [tr];
-    };
-    tableRows(id, buckets, 4, (b) => row(b), "Nothing in the window");
-    if (buckets.length) $(id).append(...row(total, "total"));
+  function renderPricing(rep) {
+    const cov = rep?.acceptance?.coverage, accuracy = rep?.acceptance?.accuracy;
+    write("pricing-window", rep ? `Saved estimate · ${date(rep.window[0])} to ${date(rep.window[1])}` : "Unknown without a saved estimate");
+    const priced = (label, total) => record(label, count(total?.count), count(total?.unknown_count),
+      total?.count > total?.unknown_count && Number.isFinite(total?.priced_usd) ? money(total.priced_usd) : "Unknown");
+    $("pricing").replaceChildren(...(!cov || cov.error ? [] : [priced("Agent steps", cov.step_total), priced("Sub-mind calls", cov.spend_total)]));
+    // One step may use more than one model, so these counts are not additive.
+    const gaps = accuracy?.models?.filter((m) => m.steps > m.priced_steps).map((m) => m.model || "unknown model");
+    write("pricing-note", [cov?.error ? "Coverage unknown: " + cov.error : "", accuracy?.price_card_error,
+      cov && !cov.error && (cov.spend_total?.unknown_count || cov.step_total?.unknown_count) ? "Unpriced records have unknown cost. Subtotals exclude them." : "",
+      gaps?.length ? "Models with unpriced usage: " + gaps.join(", ") + "." : "",
+      accuracy?.models_without_row?.length ? "No price listed for " + accuracy.models_without_row.join(", ") + "." : "",
+      cov?.unreadable_files?.length || cov?.unparsed_lines ? "Some transcript data could not be read." : ""].filter(Boolean).join(" "));
   }
   function renderEstimate() {
-    const cached = data.estimate || {},
-      rep = cached.report;
-    $("estimate-cache").hidden = cached.cache === "current";
-    write(
-      "estimate-cache",
-      cached.cache === "stale"
-        ? "This estimate is " + ago(rep.generated) + " old: " + cached.reason + ". Settlement refreshes it, or run: subconscious estimate --refresh"
-        : cached.reason || "",
-    );
-    const system = rep?.system,
-      n = system?.n || { mean: null, reason: "no estimate yet" };
-    write("system-status", system?.status || "unknown");
-    $("system-status").className = chip(system?.status || "unknown").className;
-    showQuantity("system-n", n);
-    showQuantity("system-gross", system?.gross);
-    write("system-detail", "Per cluster, 90% interval" + (system ? " · h " + system.h : ""));
-    write(
-      "system-blocked",
-      system && system.status !== "trusted" && system.blocked_by.length ? "Not trusted. Blocked by " + system.blocked_by.join("; ") : "",
-    );
-    showQuantity("system-holdout", system?.holdout_mean);
-    showQuantity("system-non-holdout", system?.non_holdout_mean);
-    showQuantity("system-spend", system?.mean_spend);
-    write("system-spend-detail", "Per cluster, holdouts at zero");
-    const c = system?.clusters || {};
-    write("system-clusters", system ? number(c.complete) + " · " + number(c.censored) + " · " + number(c.missing) : "None");
-    write(
-      "system-clusters-detail",
-      system ? "Complete · censored · missing; " + number(system.clusters_per_arm.holdout) + " holdout, " + number(system.clusters_per_arm["non-holdout"]) + " non-holdout" : "Complete, censored, missing",
-    );
-    const waiting = cached.cache === "checking" ? null : rep?.waiting;
-    $("estimate-empty").hidden = !waiting;
-    if (waiting)
-      write(
-        "estimate-empty",
-        "Waiting: " + waiting.reason + ". " + number(waiting.clusters_started) + " clusters started, " + number(waiting.clusters_closed) + " closed." +
-          (waiting.first_clusters_can_close
-            ? " The first clusters can close from " + new Date(waiting.first_clusters_can_close).toLocaleString() + " (admission and horizon after the first cluster started)."
-            : " A cluster starts with the first task step in a new segment while learning is on."),
-      );
-    tableRows("rule-rows", rep?.rules || [], 8, (r) => {
-      const row = node("tr"),
-        blocked = r.status === "trusted" ? "" : r.reason || (r.blocked_by.length ? "Blocked by " + r.blocked_by.join("; ") : r.u.reason || "");
-      row.append(node("td", r.rule, "name-cell"), numberCell(r.g), numberCell(r.c), numberCell(r.u), numberCell(r.learning_cost),
-        numberCell(r.utility_per_wake), node("td", number(r.clusters_per_arm.delivered) + " / " + number(r.clusters_per_arm.withheld)));
-      const status = node("td");
-      status.append(chip(r.status));
-      row.append(status);
-      if (!blocked) return [row];
-      row.setAttribute("title", blocked);
-      row.className = "has-details";
-      const details = node("tr"),
-        cell = node("td", blocked);
-      details.className = "details";
-      cell.colSpan = 8;
-      details.append(cell);
-      return [row, details];
-    }, rep ? "No rule has become eligible yet" : "No estimate yet");
-    tableRows("check-rows", rep?.checks || [], 5, (check) => {
-      const row = node("tr"),
-        status = node("td"),
-        evidence = node(
-          "td",
-          Object.entries(check.evidence || {}).map(([key, value]) => key + " " + evidenceNumber(value)).join(" · ") || "No evidence yet",
-          "evidence",
-        );
-      status.append(chip(check.status));
-      if (check.reason) evidence.append(node("span", check.reason, "status"));
-      row.append(node("td", check.name, "text-cell"), node("td", check.scope, "text-cell"), status, evidence,
-        node("td", check.blocks.map((b) => (b === "*" ? "all learning decisions" : b)).join(", "), "text-cell"));
-      return [row];
-    }, rep ? "No settled outcomes to check yet" : "No estimate yet");
-    const acc = rep?.acceptance;
-    tableRows("acceptance-rows", acc?.items || [], 3, (item) => {
-      const row = node("tr"),
-        status = node("td");
-      status.append(chip(item.status));
-      row.append(node("td", item.name, "text-cell"), status, node("td", item.detail || "—", "text-cell"));
-      return [row];
-    }, "No estimate yet");
-    bucketRows("step-buckets", acc?.coverage.step_buckets || [], acc?.coverage.step_total);
-    bucketRows("spend-buckets", acc?.coverage.spend_buckets || [], acc?.coverage.spend_total);
-    tableRows("model-rows", acc?.accuracy.models || [], 5, (m) => {
-      const row = node("tr");
-      row.append(node("td", m.model, "text-cell"), node("td", number(m.steps)), node("td", number(m.priced_steps)),
-        node("td", round1.format(m.unknown_share * 100) + "%"), node("td", money(m.priced_usd)));
-      return [row];
-    }, "No steps in the window");
-    write(
-      "price-rows",
-      acc
-        ? "Price rows in use: " + (acc.accuracy.price_rows_in_use.map((r) => r.model + " " + r.version + " from " + r.effective).join(", ") || "none") +
-            ". Models without a row: " + (acc.accuracy.models_without_row.join(", ") || "none") + "."
-        : "",
-    );
-    const cov = acc?.coverage;
-    write(
-      "transcript-coverage",
-      cov
-        ? "Transcript files: " + number(cov.files_read) + " read (" + number(cov.main_files) + " main, " + number(cov.subagent_files) + " subagent), " +
-            number(cov.unreadable_files.length) + " unreadable. Assistant lines " + number(cov.assistant_lines) + " = " + number(cov.steps) + " steps + " +
-            Object.entries(cov.skipped).map(([reason, count]) => number(count) + " " + reason.replace(/_/g, " ")).join(", ") + "."
-        : "",
-    );
-    write(
-      "acceptance-window",
-      rep ? new Date(rep.window[0]).toLocaleDateString() + " to " + new Date(rep.window[1]).toLocaleDateString() : "Coverage and accuracy",
-    );
-    write(
-      "estimate-meta",
-      rep
-        ? "Generated " + new Date(rep.generated).toLocaleString() + ", " + ago(rep.generated) + " ago · period " + rep.experiment.period +
-            ", learning " + (rep.experiment.learning ? "on" : "off") + " · holdout " + rep.experiment.settings.holdout_p + ", withhold " +
-            rep.experiment.settings.withhold_p + ", horizon " + rep.experiment.settings.horizon_days + " days · inputs " + rep.inputs.slice(0, 12) +
-            " · model seed " + rep.model.seed + (rep.model.error ? " · model: " + rep.model.error : "")
-        : "",
-    );
+    const cached = data.estimate || {}, rep = cached.report, system = rep?.system, checks = rep?.checks || [];
+    const current = cached.cache === "current";
+    const ready = current && system?.status === "trusted" && trusted(system.n);
+    renderAge();
+    write("system-n", ready ? interval(system.n) : "Unknown");
+    const reason = system?.n?.reason;
+    write("system-reason", ready ? "Trusted estimate in USD, with a 90% interval." : !rep ? "" :
+      reason === "an arm has fewer than 2 uncensored values" ? "Each group needs at least two fully observed costs to compare work with and without background research." :
+      reason || rep.waiting?.reason || (current ? "The evidence does not support a trusted estimate." : "The saved result has not been validated against current records."));
+    const workspace = checks.find((c) => c.name === "workspace dependence");
+    const local = workspace?.evidence?.["scoped to this deployment"] === 1;
+    write("scope", local ? "This estimate applies only to this deployment. Repositories that share memory count as one workspace." : "");
+    $("failures").replaceChildren(...checks.filter((c) => c.status === "fail").map((c) => {
+      const label = c.scope === "system" ? c.name : `${c.name} (${c.scope})`;
+      const limit = c === workspace && /^(\d+) workspace\(s\) carry the evidence, need (\d+); only the exploration budget runs$/.exec(c.reason);
+      if (limit) return node("p", `The saved check counted ${limit[1]} workspaces but would need ${limit[2]}. Repositories that share memory count as one workspace. Under that rule only the exploration budget runs.`);
+      return node("p", `Failed check in saved estimate: ${label}. ${c.reason || "Reason unknown"}`);
+    }));
+    write("pending-checks", checks.some((c) => c.status === "not shown") ? "Some checks still lack evidence." : "");
+    const rules = (rep?.rules || []).filter((r) => current && r.status === "trusted" && trusted(r.u));
+    $("rules").hidden = !rules.length;
+    $("rule-rows").replaceChildren(...rules.map((r) => record(r.rule, interval(r.u))));
+    renderProgress(data.progress);
+    renderPricing(rep);
   }
   const tabs = ["estimate", "activity"];
   function selectTab(name, focus = false) {
@@ -378,10 +276,7 @@
     });
   });
   selectTab("estimate");
-  function tone(el, value) {
-    el.classList.toggle("gain", value === "gain");
-    el.classList.toggle("loss", value === "loss");
-  }
+
   function render() {
     const focusMark = document.activeElement?.dataset.mark;
     const positions = Array.from(document.querySelectorAll(".table-scroll")).map((el) => [
@@ -394,7 +289,7 @@
     const spend = data.spend;
     const priced = hasPrice(spend);
     write("total-spend-label", priced ? "Priced background spend" : "Background tokens");
-    write("total-spend", cost(spend));
+    write("total-spend", !priced && !hasTokens(spend) && spend.unpriced_runs ? "Unknown" : cost(spend));
     write(
       "total-spend-detail",
       priced
@@ -409,36 +304,11 @@
           : spend.unpriced_runs ? "Runs without usage data" : "No runs in this range",
     );
     write("total-used", number(data.used));
-    write("per-used-label", priced ? "Spend per used note" : "Tokens per used note");
-    write("per-used", data.used ? costPerUsed(spend) : "No used notes yet");
+    write("per-used-label", priced ? "Priced spend per used note" : "Tokens per used note");
+    write("per-used", !data.used ? "No used notes yet" : !priced && !hasTokens(spend) ? "Unknown" : costPerUsed(spend));
     $("per-used").classList.toggle("words", !data.used);
-    write("per-used-detail", priced ? unpriced(spend) : data.used ? "Metered runs only ÷ notes judged used" : "");
-    // Headline: the system saving N from the cached estimate. Its sign is shown
-    // only when the estimate is trusted; otherwise it says what blocks it.
-    const report = data.estimate?.report,
-      n = report?.system.n,
-      trustedN = n?.status === "trusted" && n.mean != null;
-    const call =
-      !report ? { tone: "", text: "Not measured yet" }
-      : !trustedN ? { tone: "", text: "Not trusted yet" }
-      : n.mean > 0 ? { tone: "gain", text: "▲ Saving money" }
-      : n.mean < 0 ? { tone: "loss", text: "▼ Costing money" }
-      : { tone: "", text: "Break-even" };
-    write("net-verdict", call.text);
-    tone($("net-verdict"), call.tone);
-    if (report) showQuantity("net", n, (value) => value.mean == null ? "Unknown" : signedMoney(value.mean));
-    else {
-      $("net").replaceChildren();
-      write("net", "—");
-    }
-    tone($("net"), call.tone);
-    $("net").classList.toggle("words", !report || n.mean == null);
-    write(
-      "net-detail",
-      !report
-        ? "Waiting for the first estimate"
-        : "Estimate " + new Date(report.generated).toLocaleString(),
-    );
+
+    write("per-used-detail", priced ? "Priced runs only ÷ notes judged used" : data.used ? "Metered runs only ÷ notes judged used" : "");
     const warnings = [];
     if (data.missing_rate_model)
       warnings.push(
@@ -834,7 +704,7 @@
     const items = data.funnel || [],
       card = chart(
         "funnel",
-        "Wake-to-use funnel",
+        "Outcomes of runs started in range",
         ["Stage", "Count", "Share of previous stage"],
         items.map((item, index) => [
           item.name,
@@ -940,7 +810,8 @@
         slot = p.width / Math.max(1, days.length),
         width = Math.min(24, slot * 0.65);
       days.forEach((day, i) => {
-        const value = day.spend.priced_usd || 0,
+        if (!hasPrice(day.spend)) return;
+        const value = day.spend.priced_usd,
           height = (value / max) * p.height;
         bar(
           card,
@@ -1604,7 +1475,7 @@
       renderedGeneration = version;
       etag = response.headers.get("ETag") || "";
       lastUpdate =
-        "Updated " +
+        "Records loaded " +
         new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
       write("connection", lastUpdate);
     } catch (error) {
@@ -1654,5 +1525,8 @@
     });
   }).observe($("analytics"));
   refresh();
-  setInterval(refresh, 5000);
+  setInterval(() => {
+    if (data) renderAge();
+    refresh();
+  }, 5000);
 })();

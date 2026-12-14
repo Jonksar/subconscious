@@ -14,6 +14,30 @@ import (
 	"time"
 )
 
+func TestDashboardProgress(t *testing.T) {
+	var rows []ledgerRow
+	if err := json.Unmarshal([]byte(`[
+ {"event":"period_started","period":1,"settings":{"horizon_days":7}},
+ {"event":"cluster_started","cluster":"a","period":1,"at":10},
+ {"event":"cluster_closed","cluster":"a","reason":"collision"},
+ {"event":"cluster_started","cluster":"b","period":1,"at":20},
+ {"event":"outcome_settled","cluster":"a","status":"missing","reason":"unknown task start"},
+ {"event":"outcome_settled","cluster":"a","status":"missing","reason":"acceptance unreported"},
+ {"event":"outcome_settled","cluster":"a","status":"censored"},
+ {"event":"outcome_settled","cluster":"a","status":"complete"},
+ {"event":"outcome_settled","cluster":"a"},
+ {"event":"utility_decision","status":"complete"}]`), &rows); err != nil {
+		t.Fatal(err)
+	}
+	p := liveProgress(rows)
+	if p.Started != 2 || p.Closed != 1 || p.Collisions != 1 || p.Total != 5 || p.Complete != 1 || p.Censored != 1 || p.NoStart != 1 || p.NoAcceptance != 1 || p.Other != 1 || p.FirstEnd == nil || !p.FirstEnd.Equal(time.Unix(20+7*86400, 0)) {
+		t.Fatalf("progress: %+v", p)
+	}
+	if liveProgress(rows[1:]).FirstEnd != nil || liveProgress(rows[:3]).FirstEnd != nil {
+		t.Fatal("invented a horizon")
+	}
+}
+
 func TestDashboardAppBehavior(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -385,7 +409,7 @@ func TestDashboardPayload(t *testing.T) {
 		t.Fatalf("mind ordering = %+v", data.Minds)
 	}
 	mind, inventor, retired, legacy := data.Minds[0], data.Minds[1], data.Minds[2], data.Minds[3]
-	if mind.Status != "not yet valued" || mind.Group != 0 || mind.Prompt != 7 || mind.Notes != 7 || mind.Delivered != 7 || mind.Used != 1 || mind.Ignored != 5 || mind.Unclear != 1 ||
+	if mind.Status != "configured" || mind.Group != 0 || mind.Prompt != 7 || mind.Notes != 7 || mind.Delivered != 7 || mind.Used != 1 || mind.Ignored != 5 || mind.Unclear != 1 ||
 		mind.UsedRate == nil || !near(*mind.UsedRate, 20) || mind.Spend.PricedUSD == nil || !near(*mind.Spend.PricedUSD, .75) ||
 		inventor.Status != "protected" || retired.Status != "retired" || retired.Group != 1 || retired.Declined != 1 || retired.Word != 0 || retired.Interval != 65 || retired.Spend.PricedUSD != nil || retired.Spend.UnpricedRuns != 1 ||
 		legacy.Group != 2 || legacy.Turns != 1 || legacy.Spend.UnpricedRuns != 2 || legacy.Spend.PricedUSD != nil {

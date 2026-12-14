@@ -362,18 +362,19 @@ type ledgerRow struct {
 	Features json.RawMessage `json:"features"`
 
 	// Assignment (S4): period_started, learning_switched, cluster_started, rule_eligible.
-	Period      int                 `json:"period"`
-	Seed        string              `json:"seed"`
-	Series      int                 `json:"series"`
-	Settings    *experimentSettings `json:"settings"`
-	On          *bool               `json:"on"`
-	Learning    *bool               `json:"learning"`
-	Holdout     *bool               `json:"holdout"`
-	HoldoutP    float64             `json:"holdout_p"`
-	Arm         *bool               `json:"arm"`
-	Draw        float64             `json:"draw"`
-	CohortTasks []string            `json:"-"` // rule_eligible's cohort; see UnmarshalJSON
-	TaskCount   int                 `json:"-"` // outcome_settled's tasks, a count; see UnmarshalJSON
+	Period        int                 `json:"period"`
+	Seed          string              `json:"seed"`
+	Series        int                 `json:"series"`
+	Settings      *experimentSettings `json:"settings"`
+	On            *bool               `json:"on"`
+	Learning      *bool               `json:"learning"`
+	Holdout       *bool               `json:"holdout"`
+	HoldoutP      float64             `json:"holdout_p"`
+	Arm           *bool               `json:"arm"`
+	Draw          float64             `json:"draw"`
+	CohortTasks   []string            `json:"-"` // rule_eligible's cohort; see UnmarshalJSON
+	TaskCount     int                 `json:"-"` // outcome_settled's tasks, a count; see UnmarshalJSON
+	OutcomeStatus string              `json:"-"`
 }
 
 func (r ledgerRow) launchFailed() bool { return r.Event == "finished" && r.Cause == "launch_failed" }
@@ -390,6 +391,7 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 		Cohort json.RawMessage `json:"cohort"`
 		Tasks  json.RawMessage `json:"tasks"`
 		Arm    json.RawMessage `json:"arm"`
+		Status json.RawMessage `json:"status"`
 	}{plain: (*plain)(r)}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
@@ -403,6 +405,9 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 	// The second shape is accepted only on the event the plan gives it to;
 	// anywhere else a mistyped field stays an error.
 	var errs []error
+	if r.Event == "outcome_settled" {
+		_ = json.Unmarshal(row.Status, &r.OutcomeStatus)
+	}
 	if text := present(row.Cohort); text != nil && r.Event == "rule_eligible" {
 		errs = append(errs, json.Unmarshal(text, &r.CohortTasks))
 	} else if text != nil {

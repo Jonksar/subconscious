@@ -197,7 +197,13 @@ func TestDashboardSnapshotTracksAllInputsAndCalendarDay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{filepath.Join(a.state, "ledger.jsonl"), filepath.Join(a.state, "value.json"), price} {
+	if err := os.WriteFile(filepath.Join(a.state, "value.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := a.dashboardSnapshot(now, a.cachedEstimate()); err != nil || after != before {
+		t.Fatalf("retired value report changed snapshot: %v", err)
+	}
+	for _, path := range []string{filepath.Join(a.state, "ledger.jsonl"), price} {
 		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}

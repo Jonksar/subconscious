@@ -37,7 +37,7 @@ func (s mindStatus) String() string {
 	}
 }
 
-func (a app) mindStatuses(rows []ledgerRow) map[string]mindStatus {
+func ledgerMindStatuses(rows []ledgerRow) map[string]mindStatus {
 	statuses := map[string]mindStatus{}
 	for _, row := range rows {
 		switch row.Event {
@@ -49,6 +49,11 @@ func (a app) mindStatuses(rows []ledgerRow) map[string]mindStatus {
 			statuses[row.Agent] = mindStatus{revivedAt: row.At}
 		}
 	}
+	return statuses
+}
+
+func (a app) mindStatuses(rows []ledgerRow) map[string]mindStatus {
+	statuses := ledgerMindStatuses(rows)
 	var report valueReport
 	if readJSON(filepath.Join(a.state, "value.json"), &report) != nil {
 		return statuses
