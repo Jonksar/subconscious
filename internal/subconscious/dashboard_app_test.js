@@ -313,7 +313,12 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.deepEqual($("outcomes").children.map(texts), [["Complete","0"],["Task start unknown","4"],["Acceptance unreported","3"],["Observation cut short","2"]]);
   assert.match(renderedText($("pricing")), /Unknown/);
   assert.doesNotMatch(renderedText($("pricing")), /\$0\.00/);
-  sample.checks = [{name:"workspace dependence",status:"pass",evidence:{"scoped to this deployment":1}}];
+  const scopedPassFromTrustSingleOwnerF481f77 = {
+    name: "workspace dependence", scope: "system", status: "pass",
+    reason: "scoped to this deployment: 1 workspace(s), the largest with 100% of clusters; the estimate is the effect here, not in other workspaces",
+    evidence: { workspaces: 1, "largest workspace share": 1, "scoped to this deployment": 1 },
+  };
+  sample.checks = [scopedPassFromTrustSingleOwnerF481f77];
   sample.acceptance.coverage.step_total = {count:1,unknown_count:0,priced_usd:0};
   poll();
   await succeed(requests.at(-1), true, 0, { estimate: {cache:"current",report:sample} });
@@ -323,12 +328,27 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal(renderedText($("panel-activity")).split("+$2.50").length - 1, 0);
   assert.equal(renderedText($("panel-estimate")).split("+$2.50").length - 1, 1);
   $("tab-estimate").events.click();
-  assert.match($("scope").textContent,/deployment/);
+  assert.match($("scope").textContent, /deployment/, "feat/trust-single-owner@f481f77 workspaceDependence");
   assert.equal($("pending-checks").textContent, "");
   assert.equal($("failures").children.length, 0);
   assert.match(renderedText($("pricing")), /\$0\.00/);
   assert.match(renderedText($("rule-rows")), /test.*\+\$1.00/);
   assert.equal($("horizon").textContent, "");
+  for (const [label, evidence] of [
+    ["numeric zero", { workspaces: 5, "largest workspace share": 0.2, "scoped to this deployment": 0 }],
+    ["absent key", { workspaces: 5, "largest workspace share": 0.2 }],
+  ]) {
+    sample.checks = [scopedPassFromTrustSingleOwnerF481f77];
+    poll();
+    await succeed(requests.at(-1), true, 0, { estimate: { cache: "current", report: sample } });
+    assert.match($("scope").textContent, /deployment/, label + " starts scoped");
+    assert.equal($("failures").children.length, 0);
+    sample.checks = [{ ...scopedPassFromTrustSingleOwnerF481f77, reason: "", evidence }];
+    poll();
+    await succeed(requests.at(-1), true, 0, { estimate: { cache: "current", report: sample } });
+    assert.equal($("scope").textContent, "", label + " clears prior scope");
+    assert.equal($("failures").children.length, 0, label + " remains a pass");
+  }
   sample.system.n = known(3);
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample}});
