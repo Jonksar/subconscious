@@ -203,6 +203,11 @@ Successful validation restores only
 the trust allowed by the report's checks. Changed report inputs or an expired report window leave the
 cache `stale` until it is refreshed; a missing cache is reported too. The dashboard never fits a model.
 
+Rows from segments and clusters that began after estimate generation do not by themselves make
+the cache stale. Later evidence that changes what was measured still does. Validation includes
+spend and recording coverage for the [unmeasured-spend guard](design/goal.md#trusting-the-estimate),
+even outside the rolling display window.
+
 A data request waits up to two seconds for validation, with one shared wait budget per request.
 If validation is still running or its input signature has changed, the response marks the estimate
 `checking` with nothing trusted; a later poll shows the result. Trust is served only for a validation
@@ -210,8 +215,8 @@ completed for the current input signature.
 
 Net savings per cluster shows N and its 90% interval only when the cache is current and the system
 and N are trusted. Otherwise it reads `Unknown` with the available reason. Failed checks from the
-saved report show explanations, including rule scope where applicable. The workspace-count failure
-explains the count, required threshold and shared-memory grouping. Checks without evidence share
+saved report show explanations, including rule scope where applicable. Workspace checks follow the
+[deployment-scoping rules](design/goal.md#trusting-the-estimate). Checks without evidence share
 one sentence. When the report provides deployment-only scope, the page states that limit.
 The rule table appears only for current, trusted rule utilities. Full rule quantities, check evidence
 and acceptance diagnostics remain in `subconscious estimate` and `subconscious estimate --checks`.

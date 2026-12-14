@@ -479,7 +479,7 @@ check in S8 is the trigger for revisiting them.
 | Censored share cap, missing share threshold | 20%, 10% | |
 | Unmeasured spend threshold | 15% of main-agent spend | |
 | Cluster size | No cluster above 5% of total cost; effective sample at least half the cluster count | |
-| Workspaces | At least 5 carrying evidence, none above 50%; residual correlation at most 0.05 | |
+| Workspaces | Scoping thresholds: 5 carrying evidence, 50% maximum share; residual correlation margin 0.05 | Applied as defined in [Trusting the Estimate](../design/goal.md#trusting-the-estimate) |
 | Calibration targets | Wrong keep 5%, wrong retire 5%, 90% intervals | |
 | Balance | 200 splits | |
 
@@ -495,14 +495,10 @@ Each has the answer this plan proceeds on.
    its calibration tests with HMC, use Stan as a development-time reference for the same log-normal
    likelihood with censoring. Do not weaken the tests; a fit that fails them stays unknown.
 2. **One workspace on this machine.** Every repository here shares the `hermes` Hindsight bank, so
-   by the design's definition they are one workspace and the workspace-dependence check cannot pass
-   on this deployment alone. The plan records both the repository and the memory group, runs the
-   check on the joined workspace, and reports the per-repository count beside it. All learning
-   decisions stay blocked here until evidence comes from more workspaces. That is the design's
-   stated outcome; it is flagged for the owner because it bounds what stage 2 can do on one machine.
-3. **Work on the default branch.** Context tasks have no acceptance signal, so their acceptance is
-   missing and counts against the missing-share cap. S7 reports the share. If it breaks the cap, the
-   remedy is a host-side signal (a commit reaching the default branch's remote), decided then.
+   by the design's definition they are one workspace. Deployment scoping and the remaining
+   workspace-dependence requirements follow [Trusting the Estimate](../design/goal.md#trusting-the-estimate).
+3. **Work on the default branch.** Context-task acceptance follows
+   [Task](../design/goal.md#task).
 4. **Acceptance source.** GitHub PR merge metadata via `gh` when available; acceptance is missing
    otherwise. Settlement never fetches into the user's repository or infers non-acceptance from
    local refs.
@@ -531,7 +527,7 @@ priors did not:
 | 294 of 347 clusters are in one workspace, so workspace dependence failed | Deployment scoping follows [Trusting the Estimate](../design/goal.md#trusting-the-estimate) |
 | A rule with too little data blocked every decision | Rule-scoped balance and calibration, and per-period assignment audits, follow [Trusting the Estimate](../design/goal.md#trusting-the-estimate) |
 | Unmeasured spend counted months of history from before the install | The contract-history spend guard follows [Trusting the Estimate](../design/goal.md#trusting-the-estimate), independently of the rolling display window |
-| New clusters made a fresh estimate stale within minutes | Changes to measured inputs make an estimate stale; rows from segments and clusters that began after its window do not |
+| New clusters made a fresh estimate stale within minutes | Cache validation follows the [dashboard runbook](../inventor-utility.md#dashboard) |
 
 **Stage 2, acting on the estimate.** Calls (unvalued, keep, retire, explore) at full level;
 withholding probability from need for learning and the probability of harm; watch-share draws at
