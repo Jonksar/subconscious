@@ -540,6 +540,8 @@ type reconcileBucket struct {
 	Steps        int     `json:"steps"`
 	UnknownSteps int     `json:"unknown_steps"`
 	USD          float64 `json:"priced_usd"`
+	// MaxUSD is the largest priced step, kept on the total only.
+	MaxUSD float64 `json:"-"`
 }
 
 type spendBucket struct {
@@ -589,6 +591,9 @@ func reconcile(x *settleIndex, from, to float64) (reconcileReport, error) {
 			continue
 		}
 		add(&r.StepTotal, st.cost)
+		if st.cost.known {
+			r.StepTotal.MaxUSD = max(r.StepTotal.MaxUSD, st.cost.usd)
+		}
 		add(r.Steps[x.stepBucket(st.session, at)], st.cost)
 	}
 	steps, usd, unknown := 0, 0.0, 0

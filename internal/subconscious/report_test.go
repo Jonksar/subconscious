@@ -116,7 +116,6 @@ func TestUnmeasuredSpendRequiresCompleteCoverage(t *testing.T) {
 		err      error
 	}{
 		{name: "complete"},
-		{name: "unknown outside-window cost", unknown: 1},
 		{name: "unreadable transcript", coverage: stepCoverage{Unreadable: []string{"unreadable.jsonl"}, gaps: []stepGap{{session: "s", reason: "unreadable transcript"}}}},
 		{name: "bad transcript line", coverage: stepCoverage{BadLines: 1, gaps: []stepGap{{session: "s", reason: "unparsed transcript call"}}}},
 		{name: "missing timestamp", coverage: stepCoverage{Skipped: skipCounts{NoTimestamp: 1}, gaps: []stepGap{{session: "s", reason: "untimed transcript call"}}}},
@@ -135,6 +134,27 @@ func TestUnmeasuredSpendRequiresCompleteCoverage(t *testing.T) {
 				t.Fatalf("incomplete coverage claimed unmeasured spend share %v", *share)
 			}
 		})
+	}
+}
+
+func TestUnmeasuredSpendCountsUnknownCostAtTheLargestStep(t *testing.T) {
+	r := reconcileReport{StepTotal: reconcileBucket{Steps: 12, USD: 100, UnknownSteps: 3, MaxUSD: 25},
+		Steps: map[string]*reconcileBucket{bucketMeasured: {Steps: 10, USD: 90, UnknownSteps: 1}, bucketOutside: {Steps: 2, USD: 10, UnknownSteps: 2}}}
+	// Two unknown steps outside the windows at $25 each: (10+50)/(100+50).
+	if share := unmeasuredShare(stepCoverage{}, r, nil); share == nil || math.Abs(*share-.4) > 1e-12 {
+		t.Fatalf("unknown-cost steps were not bounded: %v", share)
+	}
+	// A context that ran on from before recording began there is on neither side.
+	r.StepTotal.Steps, r.StepTotal.USD, r.StepTotal.UnknownSteps = 20, 300, 4
+	r.Steps[bucketBefore] = &reconcileBucket{Steps: 8, USD: 200, UnknownSteps: 1}
+	if share := unmeasuredShare(stepCoverage{}, r, nil); share == nil || math.Abs(*share-.4) > 1e-12 {
+		t.Fatalf("steps before a context's first row moved the share: %v", share)
+	}
+	delete(r.Steps, bucketBefore)
+	r.StepTotal.MaxUSD, r.StepTotal.UnknownSteps = 0, 3
+	r.StepTotal.USD, r.Steps[bucketMeasured].USD, r.Steps[bucketOutside].USD = 0, 0, 0
+	if share := unmeasuredShare(stepCoverage{}, r, nil); share != nil {
+		t.Fatalf("no priced step yet gave a share: %v", *share)
 	}
 }
 

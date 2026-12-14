@@ -522,18 +522,31 @@ func waitingFor(rows []settleRow, set clusterSettings) *reportWaiting {
 }
 
 // unmeasuredShare is the share of main-agent spend outside every measured
-// window, over the reconciled period. A step of unknown cost outside the
-// windows leaves it unknown; one inside a window makes that outcome missing,
-// which the missing-share guard counts, and does not hide the share.
+// window, over the reconciled period, as an upper bound. A context that was
+// already running when recording began has no contract row until it next
+// resumes; its steps before that row are from before recording began there and
+// are counted on neither side. A step of unknown cost inside a window also
+// makes that outcome missing, which the missing-share guard counts.
 func unmeasuredShare(c stepCoverage, r reconcileReport, err error) *float64 {
 	if err != nil || c.incomplete() || r.StepTotal.USD <= 0 {
 		return nil
 	}
 	measured := r.Steps[bucketMeasured]
-	if measured == nil || r.StepTotal.UnknownSteps > measured.UnknownSteps {
+	if measured == nil {
 		return nil
 	}
-	share := (r.StepTotal.USD - measured.USD) / r.StepTotal.USD
+	// An upper bound. A step of unknown cost outside the measured windows
+	// counts at the largest step cost seen, never at zero; one inside them is
+	// left out of the measured spend, which only raises the share.
+	total, unknown := r.StepTotal.USD, r.StepTotal.UnknownSteps-measured.UnknownSteps
+	if before := r.Steps[bucketBefore]; before != nil {
+		total, unknown = total-before.USD, unknown-before.UnknownSteps
+	}
+	outside := float64(unknown) * r.StepTotal.MaxUSD
+	if total+outside <= 0 {
+		return nil
+	}
+	share := (total - measured.USD + outside) / (total + outside)
 	return &share
 }
 
