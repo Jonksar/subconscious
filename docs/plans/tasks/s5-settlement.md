@@ -18,15 +18,16 @@ in one of the cluster's segments (segment = from its `segment_started` to the ne
 session), and to a task by `taskOf(session, step cwd, step branch)` computed from the step's own
 recorded `cwd` and `gitBranch` (add a pure variant of `taskOf` that takes the branch instead of
 reading `.git`, plus the base branch from the task's `task_started` row). Transcript history before
-the first segment is retained. Pre-contract steps follow [Task](../../design/goal.md#task).
-After recording begins, a step before its task's global `task_started` makes that task's
-start unknown, except for the triggering tool step named by that row. Every cost and acceptance
-outcome touched by the task is then `missing`. A later session's first sighting does not reset a
-task's start. Acceptance uses only its frozen cohort; an unknown-start task outside that cohort
-does not invalidate acceptance. A step whose task cannot be identified makes its window's cost
-`missing`.
+the first segment is retained. Task-start authority, pre-contract steps and unassigned steps follow
+[Task](../../design/goal.md#task).
 
-## Outcomes (`outcome_settled`, once each, idempotent)
+## Outcomes (`outcome_settled`, idempotent per logic version)
+
+Each outcome records the `settleLogic` version that wrote it. When that version increases,
+settlement appends a replacement for each older outcome. It never rewrites the ledger. Readers
+keep the last row for each kind, cluster, agent and stimulus, marking earlier rows
+`outcome_superseded` in memory. An ended outcome waiting for an active job's spend keeps its
+previous row until settlement can append the replacement.
 
 For every closed cluster, and for clusters cut by a collision or `learning_switched`:
 
@@ -37,7 +38,7 @@ For every closed cluster, and for clusters cut by a collision or `learning_switc
 - `system_acceptance`: tasks open at cluster start (admission group `open`); acceptance follows
   [Task](../../design/goal.md#task) and [Outcome](../../design/goal.md#outcome); `tasks` = cohort
   size; missing acceptance counts in `missing_tasks`.
-- Per `rule_eligible` row: `rule_cost` over [eligibility, + H), all the cluster's tasks;
+- Per `rule_eligible` row: `rule_cost` over [eligibility, + H), all the cluster's steps;
   `cohort_usd` = the same restricted to the cohort tasks; `later_tasks` = tasks started in the
   cluster after eligibility within the window; `pre_usd` = cluster cost before eligibility
   (placebo); `operating_usd` = the rule's evaluation, research and its share of binding in the
@@ -49,8 +50,8 @@ For every closed cluster, and for clusters cut by a collision or `learning_switc
 
 Status: `complete` when the window has ended; `censored` when a `cluster_collided` or
 `learning_switched` falls inside the window (value = cost so far, `window` end = that moment,
-spend so far); `missing` when any step in the window is unpriced or unattributed, or the task
-start is unknown, with `reason`. A missing outcome carries no `usd`. Never write 0 for unknown;
+spend so far); missing data follows [Missing Data](../../design/goal.md#missing-data), with
+`reason`. A missing cost outcome carries no `usd`. Never write 0 for unknown;
 use the `apiCost` known flag end to end.
 
 `inputs` = SHA-256 over the ledger rows and step ids used, so a rerun on the same logs is
@@ -74,9 +75,11 @@ their inherited acceptance follows [Task](../../design/goal.md#task).
 
 `subconscious settle [--dry-run]` does the work; `--dry-run` prints the rows as JSON lines and
 writes nothing. Any hook that finds, from the cluster state files, a cluster whose windows have
-ended and that has no `settled` marker starts `settle` detached (`startDetached`, one at a time
-with a `running/settle.lock`), never waiting for it. Settlement writes `clusters/<id>.json`
-`settled: true` when all the cluster's outcomes are written.
+ended and that lacks a current settlement marker starts `settle` detached (`startDetached`, one at
+a time with `running/.settle`), never waiting for it. Settlement writes `settled: true` and
+the current `settle_logic` to `clusters/<id>.json` only when all the cluster's outcomes are written.
+Hooks skip settled clusters at the current or a newer logic version. Missing or older versions
+remain eligible for detached retries, including while an active job delays a replacement.
 
 ## Reconciliation (`subconscious settle --reconcile DAYS`, read-only)
 
@@ -98,6 +101,6 @@ Prints and returns as JSON:
 - Binder cost splits over the rules it handled; withheld-arm research is learning, not operating.
 - A subagent step in another worktree branch counts in the parent session's cluster under its own
   task.
-- Settling twice writes nothing new; `--dry-run` writes nothing.
+- Settling twice under the same logic writes nothing new; `--dry-run` writes nothing.
 - Reconciliation buckets sum to the totals on a fixture with every bucket non-empty.
 - The hook starts settlement without waiting and without reading the ledger.

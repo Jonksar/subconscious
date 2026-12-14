@@ -94,7 +94,7 @@ Fixed here so slices S5 to S8 can be built against fixtures while S2 to S4 ship.
 | `period_started` | `period`, `seed`, `series`, `settings` | settlement |
 | `learning_switched` | `on` | hook |
 | `acceptance_checked` | `task`, `accepted`, `accepted_at`, `covered_from`, `covered_to`, `source` | settlement |
-| `outcome_settled` | `kind`, `cluster`, `agent`, `stimulus`, `window`, `status` (`complete`, `censored`, `missing`), `usd`, `cohort_usd`, `pre_usd`, `later_tasks`, `accepted`, `tasks`, `operating_usd`, `learning_usd`, `spend_usd`, `reason`, `inputs` | settlement |
+| `outcome_settled` | `kind`, `cluster`, `agent`, `stimulus`, `logic`, `window`, `status` (`complete`, `censored`, `missing`), `usd`, `cohort_usd`, `pre_usd`, `later_tasks`, `accepted`, `tasks`, `operating_usd`, `learning_usd`, `spend_usd`, `reason`, `inputs` | settlement |
 
 For branch tasks, `task_started.repo` is the canonical git common directory used in the task key;
 `workspace` is the dependence group and may span several repositories.
@@ -224,22 +224,22 @@ never appears in the session. `experiment show` lists the draws with their perio
 
 ### S5. Settlement
 
-- `settle.go`: started detached by any hook that finds a window ended and unsettled. It reads the
-  ledger and transcripts, writes `acceptance_checked` and `outcome_settled`, once per outcome.
+- `settle.go`: detached settlement reads the ledger and transcripts and writes `acceptance_checked`
+  and `outcome_settled`. Scheduling and versioned replacement follow [S5](tasks/s5-settlement.md).
 - `outcome.go`: the four outcomes of "Outcome"; the cohort-only cost and later-task count the guards
   need; spend before eligibility for the placebo check.
 - Cost boundary: operating cost per rule and eligible cluster (evaluation, research, binding share
   after eligibility in the delivered arm; watching before eligibility spread over eligible
   clusters), learning cost (judging, withheld-arm spend after eligibility), system spend per cluster.
   Stimulus evaluation is recorded as a known zero while stimuli are string and counter checks.
-- Status: `censored` at a collision or switch with cost so far and spend so far; `missing` when any
-  step in the window is unpriced or unattributed, with the reason. Never zero.
+- Status and missing-data rules follow [Outcome](../design/goal.md#outcome) and
+  [Missing Data](../design/goal.md#missing-data).
 
 Acceptance tests, each a fixture of ledger rows and transcripts with a hand-computed answer: a
 complete rule window; a task started late in the window counts in cost and not in the cohort;
 fix-up steps after the merge count; one unpriced step makes the outcome missing; a collision
 censors both clusters at the same moment; binder cost splits over handled rules; withheld-arm
-research is learning cost; settling twice writes nothing new.
+research is learning cost; settling twice under the same logic writes nothing new.
 
 Live check: `subconscious settle --dry-run` over the live state prints outcomes for the oldest
 closed clusters, and three are checked by hand against the transcripts.

@@ -602,7 +602,7 @@ func (x *settleIndex) dropBeforeTaskStart() {
 	// The contract's task rows say which tasks exist and when each started. A
 	// step's own branch label is weaker evidence: a transcript can carry the
 	// branch of a checkout another context switched. So a step that names a
-	// task with no start row, or is dated before that row, is assigned to no
+	// task with no start row, or predates its established start, is assigned to no
 	// task. It still counts in its cluster's cost, never in a cohort's.
 	for i, st := range x.in.steps {
 		id := x.stepTask[i].task

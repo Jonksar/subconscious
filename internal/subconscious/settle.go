@@ -184,7 +184,7 @@ func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
 }
 
 // settle checks acceptance for open tasks of unsettled clusters and writes the
-// outcomes whose windows have ended, each once.
+// outcomes whose windows have ended, each once under the current settlement logic.
 func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 	var run settleRun
 	rows, err := a.settleLedger()
@@ -515,7 +515,7 @@ var spawnSettle = func(a app, dir string) (int, error) {
 const settleScanEvery = 10 * time.Minute
 
 // scheduleSettle starts settlement detached when a cluster state file shows
-// windows ended and no settled marker. It reads only small state files, never
+// windows ended and no current settled marker. It reads only small state files, never
 // the ledger, takes no lock and never waits.
 func (a app) scheduleSettle() {
 	if a.disabled() {
