@@ -449,3 +449,31 @@ func TestClusterBranchSwitchedInTheMainWorkingTreeDoesNotCollide(t *testing.T) {
 		t.Fatalf("meeting in a linked worktree did not collide: %v", got)
 	}
 }
+
+func TestClusterExpiredMainWorkingTreeOwnerReleasesBranch(t *testing.T) {
+	h, clock := clusterHarness(t)
+	repo := contractRepo(t, "feat/x")
+	clusterStep(t, h, "a", repo)
+	first := hookEvents(t, h.a.state, "cluster_started")[0]["cluster"]
+	clock.advance(8 * 24 * time.Hour)
+	clusterStep(t, h, "b", repo)
+	started := hookEvents(t, h.a.state, "cluster_started")
+	if len(started) != 2 || started[1]["session"] != "b" {
+		t.Fatalf("fresh owner did not start a cluster: %v", started)
+	}
+	closed := hookEvents(t, h.a.state, "cluster_closed")
+	if len(closed) != 1 || closed[0]["cluster"] != first || closed[0]["reason"] != "complete" {
+		t.Fatalf("expired owner was not closed: %v", closed)
+	}
+	seen := hookEvents(t, h.a.state, "task_seen")
+	if len(seen) != 2 || seen[0]["task"] != seen[1]["task"] || seen[1]["cluster"] != started[1]["cluster"] {
+		t.Fatalf("fresh owner did not acquire the branch task: %v", seen)
+	}
+	if got := hookEvents(t, h.a.state, "task_started"); len(got) != 1 || got[0]["kind"] != "branch" {
+		t.Fatalf("expired branch was substituted with a context task: %v", got)
+	}
+	if got := hookEvents(t, h.a.state, "cluster_collided"); len(got) != 0 {
+		t.Fatalf("expired owner collided: %v", got)
+	}
+	clusterAgree(t, h.a)
+}

@@ -579,6 +579,28 @@ func (x *settleIndex) attributeSteps() {
 		}
 		x.stepTask[i] = x.attributed(taskOfBranch(st.session, repo, branch, base))
 	}
+	for i, st := range x.in.steps {
+		id := x.stepTask[i].task
+		if row, ok := x.started[id]; !ok || row.Kind != "branch" || row.At > seconds(st.at) {
+			continue
+		}
+		context, branchSeen := "", false
+		segment := x.segmentAt(st.session, seconds(st.at))
+		for _, row := range x.seen[st.session] {
+			if row.Segment != segment || row.At > seconds(st.at) && !slices.Contains(st.toolUses, row.extra.Step) {
+				continue
+			}
+			if row.Task == id {
+				branchSeen = true
+			}
+			if x.started[row.Task].Kind == "context" {
+				context = row.Task
+			}
+		}
+		if context != "" && !branchSeen {
+			x.stepTask[i] = stepTask{task: context}
+		}
+	}
 	x.dropBeforeTaskStart()
 }
 
@@ -990,7 +1012,7 @@ func (x *settleIndex) closed(c *settleCluster) bool {
 // settleLogic numbers the rules outcomes are settled by. It rises when a
 // change would settle an already written outcome differently. The ledger is
 // append-only, so the outcome is written again and the later row stands.
-const settleLogic = 2
+const settleLogic = 3
 
 // supersededEvent replaces the event of an outcome row a later row replaced.
 const supersededEvent = "outcome_superseded"

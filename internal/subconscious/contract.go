@@ -185,7 +185,7 @@ func taskOf(session, cwd string) task {
 // every context that runs a step in that tree, whoever switched to it, so a
 // sighting is no evidence that this context took the task up. The step counts
 // as the context's own work instead, and no clusters collide over it.
-func (a app) borrowedBranch(store *fileClusters, session, cwd string, t task) bool {
+func (a app) borrowedBranch(store *fileClusters, session, cwd string, t task, now float64) bool {
 	if t.Kind != "branch" {
 		return false
 	}
@@ -197,7 +197,7 @@ func (a app) borrowedBranch(store *fileClusters, session, cwd string, t task) bo
 		return false
 	}
 	c, found := store.cluster(owner)
-	return found && c.Closed == "" && !slices.Contains(c.Sessions, session)
+	return found && c.Closed == "" && !c.due(now) && !slices.Contains(c.Sessions, session)
 }
 
 type contextState struct {
@@ -403,7 +403,7 @@ func (a app) recordSighting(event hookEvent) error {
 		return err
 	}
 	t := taskOf(session, cwd)
-	if a.borrowedBranch(store, session, cwd, t) {
+	if a.borrowedBranch(store, session, cwd, t, now) {
 		t.Kind, t.Branch, t.Key = "context", "", "session\x00"+session
 	}
 	id := t.id()
