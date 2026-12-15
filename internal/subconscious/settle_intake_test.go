@@ -2,7 +2,9 @@ package subconscious
 
 import (
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 )
 
 // Work from before the contract's first row belongs to no window. A task it
@@ -259,5 +261,46 @@ func TestSettleCallBeforeOwnBranchRegistrationKeepsContextCohortUnknown(t *testi
 				settleNear(t, key+" total", row["usd"], 1)
 			}
 		})
+	}
+}
+
+// Asking the host about a task's acceptance costs a call each time. An open
+// task is asked again only after a wait that doubles with every check.
+func TestSettleAsksTheHostAboutAnOpenTaskWithADoublingWait(t *testing.T) {
+	f := newSettleFixture(t)
+	c := clusterID("s1", 1, settleT+10)
+	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskB, "feat/b", settleT+10, "s1"), taskSeen(taskB, "s1", 1, settleT+10),
+		map[string]any{"event": "cluster_started", "cluster": c, "session": "s1", "segment": 1, "period": 1, "holdout": false,
+			"tasks": []string{taskB}, "workspace": "/r", "at": settleT + 10},
+		map[string]any{"event": "task_admitted", "cluster": c, "task": taskB, "group": "open", "at": settleT + 10})
+	runner := &fakeRunner{}
+	asked := func() int {
+		n := 0
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "gh ") {
+				n++
+			}
+		}
+		return n
+	}
+	f.clock = settleT + 100
+	for _, step := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 1}, {10 * time.Minute, 1}, {6 * time.Minute, 2}, {20 * time.Minute, 2}, {11 * time.Minute, 3}, {59 * time.Minute, 3}, {2 * time.Minute, 4}} {
+		f.clock += step.after.Seconds()
+		f.settle(false, runner)
+		if got := asked(); got != step.want {
+			t.Fatalf("%v later the host was asked %d times, want %d", step.after, got, step.want)
+		}
+	}
+	// When the window ends the acceptance outcome needs the answer at once.
+	f.clock = settleT + 10 + week + 1
+	before := asked()
+	run, _ := f.settle(false, runner)
+	f.clock += 60
+	f.settle(false, runner)
+	if asked() != before+1 || outcomesBy(run.rows)["system_acceptance "] == nil {
+		t.Fatalf("at the window's end the host was asked %d more times; rows %v", asked()-before, run.rows)
 	}
 }
