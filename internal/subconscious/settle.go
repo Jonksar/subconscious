@@ -292,10 +292,11 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 		case "withheld", "merged", "expired":
 			terminal[row.Job] = true
 			done[row.Job] = true
-		case "reviewed", "checked":
+		case "reviewed", "checked", "followup_expired":
 			done[row.Job] = true
 		}
 	}
+	quiet := map[string]bool{}
 	pending := map[string]string{}
 	notes := map[string]map[string]bool{}
 	unreadable := map[string]bool{}
@@ -332,10 +333,10 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 	queues := map[string][]followup{}
 	for _, job := range delivered {
 		s := safeSession(session[job])
-		if done[job] || s == "" {
+		if s == "" {
 			continue
 		}
-		if slices.ContainsFunc(x.attempts, func(at settleAttempt) bool { return at.job == job && at.phase == "judge" && !at.finished }) {
+		if learning || slices.ContainsFunc(x.attempts, func(at settleAttempt) bool { return at.job == job && at.phase == "judge" && !at.finished }) {
 			if lock, err := os.OpenFile(filepath.Join(a.state, "review-locks", job+".lock"), os.O_RDWR, 0); err == nil {
 				if locked, err := tryLockExclusive(lock); err != nil || !locked {
 					pending[job] = "judging"
@@ -348,7 +349,13 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 				continue
 			}
 		}
-		if !learning {
+		if a.runningFollowup(s, agent[job], job) {
+			if learning {
+				pending[job] = "judging"
+			}
+			continue
+		}
+		if done[job] {
 			continue
 		}
 		queue, ok := queues[s]
@@ -356,18 +363,20 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 			var err error
 			queue, err = a.readFollowups(s)
 			if err != nil {
-				pending[job] = "judging"
+				if learning {
+					pending[job] = "judging"
+				}
 				continue
 			}
 			queues[s] = queue
+			if state, err := a.readSession(s); err == nil {
+				quiet[s] = state.quiet(x.in.now)
+			}
 		}
 		if slices.ContainsFunc(queue, func(f followup) bool { return f.Job == job }) {
-			pending[job] = "judging"
-			continue
-		}
-		pid, err := lockPID(filepath.Join(a.state, "running", followupLock(s, agent[job])))
-		if _, statErr := os.Stat(filepath.Join(a.state, "runs", job, "followup.json")); err == nil && pid > 0 && !processGone(pid) && statErr == nil {
-			pending[job] = "judging"
+			if learning && !quiet[s] {
+				pending[job] = "judging"
+			}
 		}
 	}
 	return pending

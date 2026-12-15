@@ -1,11 +1,13 @@
 package subconscious
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 type followupWork struct {
@@ -14,6 +16,10 @@ type followupWork struct {
 }
 
 func followupTurns() int { return envInt("SUBCONSCIOUS_FOLLOWUP", 10) }
+
+// followupIdle is how long a session may be quiet before a follow-up still
+// queued in it stops holding settlement.
+const followupIdle = 24 * time.Hour
 
 func (a app) readFollowups(session string) ([]followup, error) {
 	var pending []followup
@@ -36,9 +42,43 @@ func (a app) writeFollowups(session string, pending []followup) error {
 	return writeJSONAtomic(path, pending)
 }
 
-func (a app) scheduleFollowups(session string, pending *[]followup, tool bool, live func() map[string]bool) bool {
-	if !tool || pending == nil || followupTurns() <= 0 || !a.learningEnabled() {
-		return false
+func (a app) expireFollowups(session string, pending *[]followup, lastStep float64) (bool, error) {
+	if pending == nil {
+		return false, nil
+	}
+	now := roundSeconds(a.clock())
+	if (sessionState{LastStep: lastStep}).quiet(now) && len(*pending) > 0 {
+		var rows []map[string]any
+		var keep []followup
+		for _, f := range *pending {
+			if a.runningFollowup(session, f.Agent, f.Job) {
+				keep = append(keep, f)
+				continue
+			}
+			rows = append(rows, map[string]any{"event": "followup_expired", "job": f.Job, "agent": f.Agent, "session": session, "at": now})
+		}
+		if len(rows) == 0 {
+			return false, nil
+		}
+		raw, err := json.Marshal(keep)
+		if err != nil {
+			return false, err
+		}
+		if err := a.publishContract(contractPublication{Rows: rows, States: []stateWrite{{Path: filepath.Join("followups", session+".json"), Value: raw}}}); err != nil {
+			return false, err
+		}
+		*pending = keep
+		return true, nil
+	}
+	return false, nil
+}
+
+func (a app) scheduleFollowups(session string, pending *[]followup, lastStep float64, tool bool, live func() map[string]bool) (bool, error) {
+	if changed, err := a.expireFollowups(session, pending, lastStep); changed || err != nil {
+		return changed, err
+	}
+	if pending == nil || !tool || followupTurns() <= 0 || !a.learningEnabled() {
+		return false, nil
 	}
 	changed := false
 	keep := (*pending)[:0]
@@ -54,7 +94,7 @@ func (a app) scheduleFollowups(session string, pending *[]followup, tool bool, l
 		keep = append(keep, f)
 	}
 	*pending = keep
-	return changed
+	return changed, nil
 }
 
 func (a app) startFollowup(session string, pending followup, live func() map[string]bool) bool {
@@ -176,6 +216,12 @@ func (a app) retryFollowup(work followupWork) error {
 		}
 	}
 	return a.writeFollowups(work.Session, append(pending, work.followup))
+}
+
+func (a app) runningFollowup(session, agent, job string) bool {
+	pid, err := lockPID(filepath.Join(a.state, "running", followupLock(session, agent)))
+	_, statErr := os.Stat(filepath.Join(a.state, "runs", job, "followup.json"))
+	return err == nil && pid > 0 && !processGone(pid) && statErr == nil
 }
 
 func followupLock(session, agent string) string {

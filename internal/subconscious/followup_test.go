@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,6 +28,186 @@ func TestFollowupQueueLivesOutsideSessionState(t *testing.T) {
 	}
 	if _, ok := state["followups"]; ok {
 		t.Fatalf("session still contains follow-ups: %s", state["followups"])
+	}
+}
+
+func TestFollowupExpiresBeforeResumedHookActivity(t *testing.T) {
+	for _, mode := range []struct {
+		name, hook, learning, turns string
+	}{
+		{"tool", "tool", "", "3"},
+		{"prompt", "prompt", "", "3"},
+		{"learning off", "tool", "0", "3"},
+		{"followups disabled", "tool", "", "0"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			h := newHookHarness(t)
+			t.Setenv("SUBCONSCIOUS_LEARNING", mode.learning)
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", mode.turns)
+			now := nowSeconds()
+			h.a.now = func() float64 { return now }
+			if err := h.a.writeSession("session", sessionState{LastStep: now - 86401}); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.a.writeFollowups("session", []followup{{Job: "old", Agent: "research", TurnsLeft: 1, Tries: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			hookPlant(t, h.a.state, "session", "fresh", 0)
+			output := hookRun(t, h.a, []string{"hook", mode.hook}, hookTestEvent("session"))
+			if !strings.Contains(output, hookNote) {
+				t.Fatalf("resumed delivery = %q", output)
+			}
+			rows := hookEvents(t, h.a.state, "followup_expired")
+			if len(rows) != 1 || rows[0]["job"] != "old" || rows[0]["agent"] != "research" || rows[0]["session"] != "session" {
+				t.Fatalf("expiry = %v", rows)
+			}
+			pending, err := h.a.readFollowups("session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode.learning == "" && mode.turns == "3" {
+				if len(pending) != 1 || pending[0].Job != "fresh" || pending[0].TurnsLeft != 3 || pending[0].Tries != 0 {
+					t.Fatalf("new delivery queue = %+v", pending)
+				}
+			} else if len(pending) != 0 {
+				t.Fatalf("disabled followups retained work: %+v", pending)
+			}
+			if state, err := h.a.readSession("session"); err != nil || state.LastStep != roundSeconds(now) {
+				t.Fatalf("resumed activity = %+v, %v", state, err)
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, "runs", "old", "followup.json")); !os.IsNotExist(err) {
+				t.Fatalf("expired work launched: %v", err)
+			}
+		})
+	}
+}
+
+func TestFollowupExpiredNotesCannotBeJudged(t *testing.T) {
+	h := newHookHarness(t)
+	checkinJudge(t, `{"verdict":"used","evidence":"Applied the finding.","reason":"used"}`)
+	now := nowSeconds()
+	h.a.now = func() float64 { return now }
+	at := time.Now().Add(-25 * time.Hour).Truncate(time.Second)
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	checkinTranscript(t, transcript, at.Add(time.Second), "one", "Applied the finding.")
+	checkinDelivered(t, h.a, "job", at, transcript)
+	work := followupWork{followup{Job: "job", Agent: "research", Delivered: float64(at.Unix()), TurnsLeft: 1}, "session"}
+	dir := filepath.Join(h.a.state, "runs", "job")
+	if err := h.a.writeState(filepath.Join(dir, "followup.json"), work); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.a.writeFollowups("session", []followup{work.followup}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.a.writeSession("session", sessionState{LastStep: now - 86401}); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"hook", "prompt"}, map[string]any{"session_id": "session", "prompt": "/clear"})
+	hookRun(t, h.a, []string{"review"}, nil)
+	hookRun(t, h.a, []string{"followup", dir}, nil)
+	for _, event := range []string{"reviewed", "utility_attempt_started"} {
+		if rows := hookEvents(t, h.a.state, event); len(rows) != 0 {
+			t.Fatalf("expired note produced %s: %v", event, rows)
+		}
+	}
+}
+
+func TestFollowupExpiryPreservesLaunchedWorker(t *testing.T) {
+	h := newHookHarness(t)
+	checkinJudge(t, `{"verdict":"used","evidence":"Applied the finding.","reason":"used"}`)
+	now := nowSeconds()
+	h.a.now = func() float64 { return now }
+	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	checkinTranscript(t, transcript, at.Add(time.Second), "one", "Applied the finding.")
+	checkinDelivered(t, h.a, "active", at, transcript)
+	work := followupWork{followup{Job: "active", Agent: "research", Delivered: float64(at.Unix()), TurnsLeft: 0}, "session"}
+	dir := filepath.Join(h.a.state, "runs", "active")
+	if err := h.a.writeState(filepath.Join(dir, "followup.json"), work); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.a.writeState(filepath.Join(h.a.state, "running", followupLock("session", "research")), runningLock{PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.a.writeFollowups("session", []followup{work.followup, {Job: "stale", Agent: "research", TurnsLeft: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.a.writeSession("session", sessionState{LastStep: now - 86401}); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("session"))
+	if rows := hookEvents(t, h.a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "stale" {
+		t.Fatalf("active worker expired: %v", rows)
+	}
+	hookRun(t, h.a, []string{"followup", dir}, nil)
+	if rows := hookEvents(t, h.a.state, "reviewed"); len(rows) != 1 || rows[0]["job"] != "active" || rows[0]["verdict"] != "used" {
+		t.Fatalf("launched worker lost its verdict: %v", rows)
+	}
+}
+
+func TestFollowupExpiryFailuresPreservePriorActivity(t *testing.T) {
+	for _, failure := range []string{"unreadable queue", "queue write", "ledger write"} {
+		t.Run(failure, func(t *testing.T) {
+			if failure != "unreadable queue" && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+				t.Skip("requires file write permissions")
+			}
+			h := newHookHarness(t)
+			t.Setenv("SUBCONSCIOUS_LEARNING", "")
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			now := nowSeconds()
+			h.a.now = func() float64 { return now }
+			prior := now - 86401
+			if err := h.a.writeSession("session", sessionState{LastStep: prior}); err != nil {
+				t.Fatal(err)
+			}
+			pending := []followup{{Job: "old", Agent: "research", TurnsLeft: 1}}
+			if err := h.a.writeFollowups("session", pending); err != nil {
+				t.Fatal(err)
+			}
+			ledger := filepath.Join(h.a.state, "ledger.jsonl")
+			contractFile(t, ledger, "")
+			queueDir := filepath.Join(h.a.state, "followups")
+			switch failure {
+			case "unreadable queue":
+				contractFile(t, filepath.Join(queueDir, "session.json"), "{")
+			case "queue write":
+				if err := os.Chmod(queueDir, 0500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(queueDir, 0700) })
+			case "ledger write":
+				if err := os.Chmod(ledger, 0400); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(ledger, 0600) })
+			}
+			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("session"))
+			if state, err := h.a.readSession("session"); err != nil || state.LastStep != prior {
+				t.Fatalf("failed expiry revived activity: %+v, %v", state, err)
+			}
+			if err := os.Chmod(queueDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(ledger, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if failure == "unreadable queue" {
+				if err := h.a.writeFollowups("session", pending); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hookRun(t, h.a, []string{"hook", "tool"}, hookTestEvent("session"))
+			if pending, err := h.a.readFollowups("session"); err != nil || len(pending) != 0 {
+				t.Fatalf("recovered queue survived expiry: %+v, %v", pending, err)
+			}
+			if rows := hookEvents(t, h.a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "old" {
+				t.Fatalf("recovered expiry = %v", rows)
+			}
+			if _, err := os.Stat(filepath.Join(h.a.state, "runs", "old", "followup.json")); !os.IsNotExist(err) {
+				t.Fatalf("recovered stale work launched: %v", err)
+			}
+		})
 	}
 }
 

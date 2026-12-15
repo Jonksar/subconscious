@@ -849,6 +849,16 @@ func TestSettleHoldsSpendOutcomesUntilJudged(t *testing.T) {
 	if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130, TurnsLeft: 3}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.a.writeSession("s1", sessionState{LastStep: settleT + week + 50}); err != nil {
+		t.Fatal(err)
+	}
+	// Quiet for a day, the session can't reach the follow-up's turn: nothing is held.
+	if _, quiet := f.settle(true, &fakeRunner{}); strings.Contains(quiet, `"waiting"`) || !strings.Contains(quiet, `"kind":"system_cost"`) {
+		t.Fatalf("a follow-up in a quiet session held the outcomes:\n%s", quiet)
+	}
+	if err := f.a.writeSession("s1", sessionState{LastStep: f.clock - 60}); err != nil {
+		t.Fatal(err)
+	}
 	_, dry := f.settle(true, &fakeRunner{})
 	if !strings.Contains(dry, `"waiting":"judging"`) {
 		t.Fatalf("dry run does not list the held outcomes:\n%s", dry)

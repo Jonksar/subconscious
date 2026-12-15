@@ -215,7 +215,12 @@ See [[#Cost Boundary]].
 checked out in a repository's main working tree shows in every context that runs a step there,
 whoever switched to it, so seeing it is no evidence of taking it up. While another context's open
 cluster owns that branch, a step there counts as the context's own work and no clusters meet. A
-linked worktree has its branch to itself, so a step there does take the task up.
+linked worktree has its branch to itself. A context with no cluster of its own that steps into one
+takes the task up and joins its cluster. A context that already has a cluster is **visiting**, as an
+orchestrator does to review another context's work: its step counts as its own work too. Closing
+both clusters over a visit would cut two observations short for a step that changes neither. The
+price is that a context which really takes over another cluster's task is not detected: that task's
+acceptance stays with the cluster that owns it.
 
 **Collisions.** When tasks of two clusters meet in one segment, every open outcome in both is
 **truncated** at once, whatever the assignments. [[#Missing Data]] defines truncation. Truncating
@@ -439,7 +444,13 @@ has two parts. The first is everything spent in the cluster within its window: w
 binding and withheld research. The second is the learning spend the cluster caused, wherever and
 whenever that happens: judging its notes, and variant writing spread over the clusters started while
 that variant competes. Holdouts count with zero spend, so savings and spend come from the same
-clusters. The system outcome settles only once that spend is in. That can take as long as a variant
+clusters. The system outcome settles only once that spend is in. A note whose judging waits on more
+work in a context stops holding the outcome once its prompt and tool hooks have been quiet for a
+day. The next prompt or tool hook, or manual review, expires the queued follow-up before judging
+or recording new activity, so resuming the context never judges that expired note. Older session
+files without an activity timestamp use their modification time. Missing or unreadable session
+state keeps the outcome waiting.
+That can take as long as a variant
 competition, which has no fixed end in time. Logs are kept that long.
 
 $N$ is an **assignment effect**. It is what a cluster saves by being run rather than held out, under

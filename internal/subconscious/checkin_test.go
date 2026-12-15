@@ -360,6 +360,38 @@ func TestReviewJudgesDeliveredEvidenceInAnIsolatedChild(t *testing.T) {
 	}
 }
 
+func TestReviewKeepsRecentQueuedAndUnqueuedNotes(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprint("queued=", queued), func(t *testing.T) {
+			h := newHookHarness(t)
+			checkinJudge(t, `{"verdict":"used","evidence":"Applied the finding.","reason":"used"}`)
+			at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+			transcript := filepath.Join(t.TempDir(), "review.jsonl")
+			checkinTranscript(t, transcript, at.Add(time.Second), "one", "Applied the finding.")
+			checkinDelivered(t, h.a, "job", at, transcript)
+			lastStep := nowSeconds() - 90000
+			if queued {
+				lastStep = nowSeconds() - 60
+				if err := h.a.writeFollowups("session", []followup{{Job: "job", Agent: "research", Delivered: float64(at.Unix()), TurnsLeft: 3}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := h.a.writeSession("session", sessionState{LastStep: lastStep}); err != nil {
+				t.Fatal(err)
+			}
+			if output := hookRun(t, h.a, []string{"review"}, nil); !strings.Contains(output, "job used") {
+				t.Fatalf("eligible manual review = %q", output)
+			}
+			if rows := hookEvents(t, h.a.state, "reviewed"); len(rows) != 1 || rows[0]["job"] != "job" || rows[0]["verdict"] != "used" {
+				t.Fatalf("eligible verdict = %v", rows)
+			}
+			if rows := hookEvents(t, h.a.state, "followup_expired"); len(rows) != 0 {
+				t.Fatalf("eligible note expired: %v", rows)
+			}
+		})
+	}
+}
+
 func TestReviewBoundsTheDeliveredExcerptInUnicodeCharacters(t *testing.T) {
 	dir := checkinJudge(t, `{"verdict":"used","cause":"","evidence":"õõ","reason":"supported"}`)
 	a := app{state: t.TempDir()}

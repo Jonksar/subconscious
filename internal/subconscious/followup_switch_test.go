@@ -65,7 +65,7 @@ func TestLearningOffStopsDetachedAndManualJudging(t *testing.T) {
 			}
 			h.a.spawnFollowup = func(string) (int, error) { return os.Getpid(), nil }
 			pending := []followup{work.followup}
-			if h.a.scheduleFollowups("session", &pending, true, h.a.liveLocks) || len(pending) != 1 || pending[0].TurnsLeft != 1 {
+			if changed, err := h.a.scheduleFollowups("session", &pending, 0, true, h.a.liveLocks); err != nil || changed || len(pending) != 1 || pending[0].TurnsLeft != 1 {
 				t.Fatalf("learning-off scheduling changed work: %+v", pending)
 			}
 			if mode == "persisted" {

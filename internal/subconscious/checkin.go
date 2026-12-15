@@ -188,7 +188,7 @@ func (a app) reviewNotes(out io.Writer) error {
 			started[row.Job] = row
 		case "finished":
 			finished[row.Job] = row
-		case "reviewed", "checked", "merged":
+		case "reviewed", "checked", "merged", "followup_expired":
 			reviewed[row.Job] = true
 		}
 	}
@@ -269,6 +269,14 @@ func (a app) lockReview(id string) (*os.File, error) {
 
 func (a app) reviewInput(id string) (start ledgerRow, note, message string, done bool, err error) {
 	start.Job = id
+	lock, err := a.lockState()
+	if err != nil {
+		return start, "", "", false, err
+	}
+	defer lock.Close()
+	if err := a.recoverContract(); err != nil {
+		return start, "", "", false, err
+	}
 	rows, err := a.readLedger()
 	if err != nil {
 		return start, "", "", false, err
@@ -284,8 +292,26 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 			note = row.Note
 		case "delivered":
 			message = row.Message
-		case "withheld", "reviewed", "checked", "merged": // a withheld note is not judged
+		case "withheld", "reviewed", "checked", "merged", "followup_expired": // a withheld note is not judged
 			return start, "", "", true, nil
+		}
+	}
+	if start.Session != "" && start.Session == safeSession(start.Session) {
+		pending, err := a.readFollowups(start.Session)
+		if err != nil {
+			return start, "", "", false, err
+		}
+		if slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id }) {
+			state, err := a.readSession(start.Session)
+			if err != nil {
+				return start, "", "", false, err
+			}
+			if _, err := a.expireFollowups(start.Session, &pending, state.LastStep); err != nil {
+				return start, "", "", false, err
+			}
+			if !slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id }) {
+				return start, "", "", true, nil
+			}
 		}
 	}
 	// Older rows held only a prompt summary and no transcript path.

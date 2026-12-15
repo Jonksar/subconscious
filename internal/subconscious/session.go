@@ -11,8 +11,13 @@ import (
 )
 
 type sessionState struct {
-	Turns map[string]int  `json:"turns_by_agent"`
-	Words map[string]bool `json:"words"`
+	Turns    map[string]int  `json:"turns_by_agent"`
+	Words    map[string]bool `json:"words"`
+	LastStep float64         `json:"last_step,omitempty"`
+}
+
+func (s sessionState) quiet(now float64) bool {
+	return s.LastStep > 0 && now-s.LastStep > followupIdle.Seconds()
 }
 
 type followup struct {
@@ -30,6 +35,11 @@ func (a app) sessionPath(session string) string {
 func (a app) readSession(session string) (sessionState, error) {
 	state := sessionState{Words: map[string]bool{}}
 	err := readJSONOptional(a.sessionPath(session), &state)
+	if err == nil && state.LastStep == 0 {
+		if info, statErr := os.Stat(a.sessionPath(session)); statErr == nil {
+			state.LastStep = seconds(info.ModTime())
+		}
+	}
 	if state.Words == nil {
 		state.Words = map[string]bool{}
 	}

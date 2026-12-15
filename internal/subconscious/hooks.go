@@ -174,19 +174,25 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	var text string
 	var changed bool
 	if recoveryErr == nil && expErr == nil {
-		changed = a.scheduleFollowups(session, queue, via == "tool", live)
+		changed, err = a.scheduleFollowups(session, queue, state.LastStep, via == "tool", live)
+		if err != nil {
+			return "", err
+		}
 		text = a.deliver(session, via, queue, exp)
 	}
 	if changed || len(pending) != before {
-		_ = a.writeFollowups(session, pending)
+		queueErr = a.writeFollowups(session, pending)
 	}
 	if stateErr == nil {
 		if contractErr == nil && (tool || enabled) {
 			err = a.start(event, tool, enabled, &state, live, exp, taskID)
 		}
+		if queueErr == nil && recoveryErr == nil && expErr == nil {
+			state.LastStep = roundSeconds(a.clock())
+		}
 		_ = a.writeSession(session, state)
 	}
-	return text, errors.Join(contractErr, err)
+	return text, errors.Join(contractErr, queueErr, err)
 }
 
 func rawTruthy(data json.RawMessage) bool {

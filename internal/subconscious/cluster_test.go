@@ -183,7 +183,10 @@ func TestClusterAdmitsStartedThenLate(t *testing.T) {
 	}
 }
 
-func TestClusterCollisionClosesBoth(t *testing.T) {
+// A context that has its own cluster and steps into another cluster's worktree
+// is visiting, as an orchestrator does to review. Neither observation is cut
+// short: the step counts as the visitor's own work.
+func TestClusterVisitToAnotherClustersWorktreeCutsNothingShort(t *testing.T) {
 	h, clock := clusterHarness(t)
 	repo := contractRepo(t, "main")
 	x := clusterWorktree(t, repo, "x", "feat/x")
@@ -191,32 +194,41 @@ func TestClusterCollisionClosesBoth(t *testing.T) {
 	clusterStep(t, h, "b", clusterWorktree(t, repo, "y", "feat/y"))
 	clock.advance(time.Minute)
 	clusterStep(t, h, "b", x)
-	collided := hookEvents(t, h.a.state, "cluster_collided")
-	closed := hookEvents(t, h.a.state, "cluster_closed")
-	if len(collided) != 1 || len(collided[0]["clusters"].([]any)) != 2 || collided[0]["session"] != "b" {
-		t.Fatalf("collided = %v", collided)
+	if collided, closed := hookEvents(t, h.a.state, "cluster_collided"), hookEvents(t, h.a.state, "cluster_closed"); len(collided) != 0 || len(closed) != 0 {
+		t.Fatalf("a visit cut observations short: collided %v, closed %v", collided, closed)
 	}
-	if len(closed) != 2 || closed[0]["reason"] != "collision" || closed[1]["reason"] != "collision" {
-		t.Fatalf("closed = %v", closed)
+	a, b := clusterContext(t, h.a, "a"), clusterContext(t, h.a, "b")
+	if a.Cluster == "" || b.Cluster == "" || a.Cluster == b.Cluster || a.Unmeasured != "" || b.Unmeasured != "" {
+		t.Fatalf("contexts = %+v, %+v, want both still measured in their own clusters", a, b)
 	}
-	for _, session := range []string{"a", "b"} {
-		if ctx := clusterContext(t, h.a, session); ctx.Cluster != "" || ctx.Unmeasured != "collision" {
-			t.Fatalf("%s context = %+v", session, ctx)
+	// A context with no cluster of its own takes the task up and joins.
+	clusterStep(t, h, "c", x)
+	if joined := hookEvents(t, h.a.state, "cluster_joined"); len(joined) != 1 || joined[0]["session"] != "c" || joined[0]["cluster"] != a.Cluster {
+		t.Fatalf("joined = %v", joined)
+	}
+	clusterAgree(t, h.a)
+}
+
+// The rule for two clusters meeting in one segment still stands for a ledger
+// that records it: both close and the segment is unmeasured.
+func TestClusterSightingOfAnotherClustersTaskClosesBoth(t *testing.T) {
+	m := &memClusters{contexts: map[string]contextState{}, tasks: map[string]taskState{},
+		clusters: map[string]cluster{}, segments: map[[2]string]string{}, owners: map[segKey]string{}}
+	set := clusterSettings{Admission: 3600, Horizon: 7 * 24 * 3600}
+	see := func(session, task string, at float64) []map[string]any {
+		return clusterSighting(m, set, sighting{Session: session, Segment: 1, Task: task, Kind: "branch", First: true, At: at})
+	}
+	see("a", "tx", 10)
+	see("b", "ty", 20)
+	rows := see("b", "tx", 30)
+	closed := 0
+	for _, row := range rows {
+		if row["event"] == "cluster_closed" && row["reason"] == "collision" {
+			closed++
 		}
 	}
-	clusterStep(t, h, "a", clusterWorktree(t, repo, "w", "feat/w"))
-	if got := hookEvents(t, h.a.state, "task_admitted"); len(got) != 2 {
-		t.Fatalf("admitted after collision: %v", got)
-	}
-	clusterSession(t, h, "b", "clear")
-	clusterStep(t, h, "b", x)
-	started := hookEvents(t, h.a.state, "cluster_started")
-	if len(started) != 3 || started[2]["session"] != "b" || started[2]["segment"] != 2.0 {
-		t.Fatalf("started = %v", started)
-	}
-	clusters := clusterAgree(t, h.a)
-	if len(clusters) != 3 || clusters[0].Closed != "collision" || clusters[1].Closed != "collision" || clusters[2].Closed != "" {
-		t.Fatalf("clusters = %+v", clusters)
+	if closed != 2 || m.contexts["a"].Unmeasured != "collision" || m.contexts["b"].Unmeasured != "collision" {
+		t.Fatalf("rows = %v, contexts = %+v", rows, m.contexts)
 	}
 }
 
@@ -272,8 +284,8 @@ func TestClusterHookPathDoesNotReadLedger(t *testing.T) {
 	if err := os.Chmod(ledger, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(hookEvents(t, h.a.state, "cluster_closed")); got != 3 {
-		t.Fatalf("closed %d clusters, want 3", got)
+	if got := len(hookEvents(t, h.a.state, "cluster_closed")); got != 1 {
+		t.Fatalf("closed %d clusters, want 1", got)
 	}
 	if len(h.calls) != 0 {
 		t.Fatalf("spawned %d workers", len(h.calls))
@@ -442,12 +454,6 @@ func TestClusterBranchSwitchedInTheMainWorkingTreeDoesNotCollide(t *testing.T) {
 		}
 	}
 	clusterAgree(t, h.a)
-	// A linked worktree has its branch to itself, so meeting there still collides.
-	x := clusterWorktree(t, repo, "x", "feat/x")
-	clusterStep(t, h, "b", x)
-	if got := hookEvents(t, h.a.state, "cluster_collided"); len(got) != 1 {
-		t.Fatalf("meeting in a linked worktree did not collide: %v", got)
-	}
 }
 
 func TestClusterExpiredMainWorkingTreeOwnerReleasesBranch(t *testing.T) {
