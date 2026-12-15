@@ -59,13 +59,16 @@ byte-identical and a changed input is detectable.
 ## Acceptance
 
 `acceptance_checked` rows for every `branch` task that is open and belongs to a cluster not yet
-settled: query GitHub PR metadata for the recorded branch and base, including open PRs, creation
-and merge times, head and commits. The recorded task head must match the PR's head or commits.
+settled: query GitHub's REST API through `gh api` for the recorded branch and base in all PR states,
+including creation and merge times and head SHA. The head filter uses the origin repository's owner,
+so PRs opened from forks are not seen. The recorded task head must match the PR's head or commits.
 For a PR created in or after the task's start second, immutable commit ancestry may instead link the recorded
-head to the PR head, covering tasks that start before their first commit. This linkage is not
+head to the PR head, covering tasks that start before their first commit. Fetch the PR's commits
+through REST only when neither head equality nor eligible local ancestry establishes that link. This linkage is not
 acceptance evidence; only GitHub metadata establishes acceptance or nonacceptance. Merges before
-the task start and unrelated old PRs on a reused branch do not count. Missing metadata or history
-leaves acceptance missing and writes no coverage. No local-ref acceptance fallback or `git fetch`.
+the task start and unrelated old PRs on a reused branch do not count. Missing metadata or history,
+including a failed commits lookup, leaves acceptance missing and writes no coverage. No local-ref
+acceptance fallback or `git fetch`.
 Record `source`, `covered_from` (previous check or task start) and `covered_to` (now). Put the
 command runner behind an interface so tests fake it. `context` tasks get no rows of their own;
 their inherited acceptance follows [Task](../../design/goal.md#task).

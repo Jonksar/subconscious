@@ -273,7 +273,7 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
 - `subconscious settle` writes outcomes whose windows have ended. `--dry-run` prints the proposed
   rows and any waiting reasons without publishing them. `--reconcile DAYS` prints JSON coverage
   buckets for main-agent steps and sub-mind spend over that many days, with unknown costs counted
-  separately, without writing outcomes.
+  separately, without writing outcomes. See [acceptance lookup and fork limitations](plans/tasks/s5-settlement.md#acceptance).
 
 ### Utility and invention
 
