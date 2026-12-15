@@ -296,6 +296,14 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 			done[row.Job] = true
 		}
 	}
+	// A follow-up is judged only after more steps in its session. Once the
+	// session has been quiet for followupIdle it can't get there, and it
+	// holds no outcome any longer.
+	lastStep := map[string]float64{}
+	for _, st := range x.in.steps {
+		lastStep[st.session] = max(lastStep[st.session], seconds(st.at))
+	}
+	quiet := func(s string) bool { return x.in.now-lastStep[s] > followupIdle.Seconds() }
 	pending := map[string]string{}
 	notes := map[string]map[string]bool{}
 	unreadable := map[string]bool{}
@@ -362,7 +370,9 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 			queues[s] = queue
 		}
 		if slices.ContainsFunc(queue, func(f followup) bool { return f.Job == job }) {
-			pending[job] = "judging"
+			if !quiet(s) {
+				pending[job] = "judging"
+			}
 			continue
 		}
 		pid, err := lockPID(filepath.Join(a.state, "running", followupLock(s, agent[job])))

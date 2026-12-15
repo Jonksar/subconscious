@@ -15,6 +15,7 @@ func TestSettleRecoverableClaimWaitsForLaterJudging(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "3")
 	f, _ := ruleFixtureWith(t, false)
+	f.step("s1", "", "recent", f.clock-60, "feat/a", 0, "m") // the session is still at work
 	claim := filepath.Join(f.a.state, "notes", "s1", "j1.claimed-999999")
 	if err := f.a.writeState(claim, noteRecord{Job: "j1", Agent: "research", Note: "Recovered finding", Created: nowSeconds()}); err != nil {
 		t.Fatal(err)

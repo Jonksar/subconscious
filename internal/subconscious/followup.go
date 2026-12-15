@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 type followupWork struct {
@@ -14,6 +15,10 @@ type followupWork struct {
 }
 
 func followupTurns() int { return envInt("SUBCONSCIOUS_FOLLOWUP", 10) }
+
+// followupIdle is how long a session may be quiet before a follow-up still
+// queued in it stops holding settlement.
+const followupIdle = 24 * time.Hour
 
 func (a app) readFollowups(session string) ([]followup, error) {
 	var pending []followup

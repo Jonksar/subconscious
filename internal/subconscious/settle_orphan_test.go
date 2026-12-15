@@ -199,6 +199,7 @@ func TestSettleOrphanQueuedNoteWaitsForLaterJudgingSpend(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.rows(map[string]any{"event": "delivered", "job": j.ID, "agent": j.Agent, "at": settleT + 220})
+	f.step(j.Session, "", "recent", f.clock-60, "feat/a", 0, "m") // the session is still at work
 	if err := f.a.writeFollowups(j.Session, []followup{{Job: j.ID, Agent: j.Agent, Delivered: settleT + 220}}); err != nil {
 		t.Fatal(err)
 	}
@@ -506,6 +507,7 @@ func TestSettleResumedLearningWaitsAndIncludesFinishedJudging(t *testing.T) {
 	f, _ := ruleFixtureWith(t, false)
 	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 180},
 		map[string]any{"event": "learning_switched", "on": false, "at": settleT + 300})
+	f.step("s1", "", "recent", f.clock-60, "feat/a", 0, "m") // the session is still at work
 	if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 180}}); err != nil {
 		t.Fatal(err)
 	}

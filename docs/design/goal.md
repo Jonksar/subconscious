@@ -439,7 +439,9 @@ has two parts. The first is everything spent in the cluster within its window: w
 binding and withheld research. The second is the learning spend the cluster caused, wherever and
 whenever that happens: judging its notes, and variant writing spread over the clusters started while
 that variant competes. Holdouts count with zero spend, so savings and spend come from the same
-clusters. The system outcome settles only once that spend is in. That can take as long as a variant
+clusters. The system outcome settles only once that spend is in. A note whose judging waits on more
+work in a context stops holding the outcome once that context has been quiet for a day, since the
+judging can no longer happen. That can take as long as a variant
 competition, which has no fixed end in time. Logs are kept that long.
 
 $N$ is an **assignment effect**. It is what a cluster saves by being run rather than held out, under
