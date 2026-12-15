@@ -408,7 +408,7 @@ module, so the reuse is of established methods and reference formulas:
   is committed.
 - Git: `go-git` reads linked worktrees fully only in its v6 beta, has no squash-merge detection
   and adds a large dependency tree to replace four file reads. Keep the file reader; a reftable
-  repository reports the task as unknown. Acceptance shells out to `gh`, then `git cherry`.
+  repository reports the task as unknown. Acceptance lookup follows [S5](tasks/s5-settlement.md#acceptance).
 - Prices: every public table (LiteLLM, models.dev, OpenRouter, genai-prices) lacks dated rows or
   fills missing prices with guesses, which breaks "unknown stays unknown". Keep the card. Compare
   it with LiteLLM in an offline check that reports differences and never changes a price.

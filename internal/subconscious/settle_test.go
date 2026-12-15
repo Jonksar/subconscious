@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,36 @@ func attempt(phase, job, id string, at, usd float64) []map[string]any {
 	}
 }
 
+// restPullRequests answers checkAcceptance's GitHub REST calls from pull
+// requests written in the fixtures' shape (createdAt, mergedAt, headRefOid,
+// commits): the list call gets each pull request numbered from 1, and a
+// commits call gets that pull request's commits.
+func restPullRequests(call, metadata string) []byte {
+	var prs []struct {
+		CreatedAt  string          `json:"createdAt"`
+		MergedAt   json.RawMessage `json:"mergedAt"`
+		HeadRefOID string          `json:"headRefOid"`
+		Commits    []struct {
+			OID string `json:"oid"`
+		} `json:"commits"`
+	}
+	if json.Unmarshal([]byte(metadata), &prs) != nil {
+		return []byte(metadata)
+	}
+	answer := []map[string]any{}
+	for i, pr := range prs {
+		if strings.Contains(call, fmt.Sprintf("/pulls/%d/commits ", i+1)) {
+			for _, commit := range pr.Commits {
+				answer = append(answer, map[string]any{"sha": commit.OID})
+			}
+		} else if !strings.Contains(call, "/commits ") {
+			answer = append(answer, map[string]any{"number": i + 1, "created_at": pr.CreatedAt, "merged_at": pr.MergedAt, "head": map[string]any{"sha": pr.HeadRefOID}})
+		}
+	}
+	raw, _ := json.Marshal(answer)
+	return raw
+}
+
 // fakeRunner answers git and gh: feat/a was merged at T+3 days, nothing else.
 type fakeRunner struct{ calls []string }
 
@@ -150,12 +181,12 @@ func (r *fakeRunner) run(dir string, timeout time.Duration, name string, args ..
 	switch {
 	case strings.Contains(call, "remote.origin.url"):
 		return []byte("git@github.com:o/r.git\n"), 0, nil
-	case strings.Contains(call, "--head feat/a "):
-		return fmt.Appendf(nil, `[{"createdAt":%q,"mergedAt":%q,"headRefOid":"h0","commits":[{"oid":"h0"}]}]`,
-			time.Unix(int64(settleT), 0).UTC().Format(time.RFC3339), time.Unix(int64(settleT+3*day), 0).UTC().Format(time.RFC3339)), 0, nil
+	case strings.Contains(call, " head=o:feat/a "):
+		return restPullRequests(call, fmt.Sprintf(`[{"createdAt":%q,"mergedAt":%q,"headRefOid":"h0","commits":[{"oid":"h0"}]}]`,
+			time.Unix(int64(settleT), 0).UTC().Format(time.RFC3339), time.Unix(int64(settleT+3*day), 0).UTC().Format(time.RFC3339))), 0, nil
 	case strings.HasPrefix(call, "gh "):
-		return fmt.Appendf(nil, `[{"createdAt":%q,"mergedAt":null,"headRefOid":"h0","commits":[{"oid":"h0"}]}]`,
-			time.Unix(int64(settleT), 0).UTC().Format(time.RFC3339)), 0, nil
+		return restPullRequests(call, fmt.Sprintf(`[{"createdAt":%q,"mergedAt":null,"headRefOid":"h0","commits":[{"oid":"h0"}]}]`,
+			time.Unix(int64(settleT), 0).UTC().Format(time.RFC3339))), 0, nil
 	}
 	return nil, -1, fmt.Errorf("unexpected %s", call)
 }
@@ -882,5 +913,73 @@ func TestSettleHoldsSpendOutcomesUntilJudged(t *testing.T) {
 	settleNear(t, "research learning", got["rule_cost research"]["learning_usd"], .02)
 	if len(got) != 4 {
 		t.Fatalf("second run wrote %v", got)
+	}
+}
+
+// recordingGH answers checkAcceptance's commands and records the gh calls.
+type recordingGH struct {
+	metadata    string
+	ancestor    bool
+	failCommits bool
+	gh          []string
+}
+
+func (r *recordingGH) run(_ string, _ time.Duration, name string, args ...string) ([]byte, int, error) {
+	call := strings.Join(args, " ")
+	switch {
+	case name == "gh":
+		r.gh = append(r.gh, call)
+		if r.failCommits && strings.Contains(call, "/commits ") {
+			return nil, 1, nil
+		}
+		return restPullRequests(call, r.metadata), 0, nil
+	case strings.Contains(call, "remote.origin.url"):
+		return []byte("git@github.com:o/r.git\n"), 0, nil
+	case strings.Contains(call, "merge-base --is-ancestor") && r.ancestor:
+		return nil, 0, nil
+	}
+	return nil, 1, nil
+}
+
+// The acceptance check must spend none of GitHub's GraphQL quota, which every
+// gh caller on the account shares: REST only, one list call per task, and a
+// pull request's commits only when its head and local history do not settle it.
+func TestAcceptanceCheckUsesOnlyGitHubREST(t *testing.T) {
+	stamp := func(at float64) string { return time.Unix(int64(at), 0).UTC().Format(time.RFC3339) }
+	pr := func(created float64, head, commit string) string {
+		return fmt.Sprintf(`[{"createdAt":%q,"mergedAt":%q,"headRefOid":%q,"commits":[{"oid":%q}]}]`, stamp(created), stamp(settleT+day), head, commit)
+	}
+	list := "api -X GET repos/o/r/pulls -f head=o:feat/a -f base=main -f state=all -f per_page=100"
+	commits := "api -X GET repos/o/r/pulls/1/commits -f per_page=100"
+	for _, tc := range []struct {
+		name     string
+		runner   recordingGH
+		calls    []string
+		accepted bool
+		err      string
+	}{
+		{"head matches", recordingGH{metadata: pr(settleT+20, "h0", "other")}, []string{list}, true, ""},
+		{"local history matches", recordingGH{metadata: pr(settleT+20, "final", "other"), ancestor: true}, []string{list}, true, ""},
+		{"listed commit matches", recordingGH{metadata: pr(settleT+20, "final", "h0")}, []string{list, commits}, true, ""},
+		{"older pull request with the commit", recordingGH{metadata: pr(settleT-day, "final", "h0"), ancestor: true}, []string{list, commits}, true, ""},
+		{"nothing matches", recordingGH{metadata: pr(settleT+20, "final", "other")}, []string{list, commits}, false, "no pull request matches the task history"},
+		{"commits unavailable", recordingGH{metadata: pr(settleT+20, "final", "h0"), failCommits: true}, []string{list, commits}, false, "pull request metadata unavailable"},
+		{"no pull request", recordingGH{metadata: `[]`}, []string{list}, false, "no pull request matches the task history"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := checkAcceptance(&tc.runner, "/r", "feat/a", "main", "h0", settleT+10)
+			if !slices.Equal(tc.runner.gh, tc.calls) {
+				t.Fatalf("gh calls = %q, want %q", tc.runner.gh, tc.calls)
+			}
+			if tc.err != "" {
+				if err == nil || err.Error() != tc.err {
+					t.Fatalf("err = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil || result.accepted != tc.accepted || result.at == nil || *result.at != settleT+day {
+				t.Fatalf("result = %+v, %v", result, err)
+			}
+		})
 	}
 }
