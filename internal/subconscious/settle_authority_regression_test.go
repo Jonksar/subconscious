@@ -22,16 +22,10 @@ func (r settlementMetadataRunner) run(_ string, _ time.Duration, name string, ar
 		if r.missing {
 			return nil, -1, errors.New("metadata unavailable")
 		}
-		if r.base != "" && !strings.Contains(call, "--base "+r.base+" ") {
-			return []byte(r.metadata), 0, nil
-		}
-		if r.base != "" {
+		if r.base != "" && strings.Contains(call, " base="+r.base+" ") {
 			return []byte("[]"), 0, nil
 		}
-		if strings.Contains(call, "--state merged") && strings.Contains(r.metadata, `"mergedAt":null`) {
-			return []byte("[]"), 0, nil
-		}
-		return []byte(r.metadata), 0, nil
+		return restPullRequests(call, r.metadata), 0, nil
 	}
 	switch {
 	case strings.Contains(call, "remote.origin.url"):

@@ -106,33 +106,54 @@ func checkAcceptance(r commandRunner, repo, branch, base, head string, started f
 	if err != nil || code != 0 || githubSlug(string(out)) == "" {
 		return acceptanceResult{}, errors.New("GitHub origin unavailable")
 	}
-	out, code, err = r.run(repo, 20*time.Second, "gh", "pr", "list", "--repo", githubSlug(string(out)), "--head", branch,
-		"--base", base, "--state", "all", "--json", "createdAt,mergedAt,headRefOid,commits")
-	var prs []struct {
-		CreatedAt  time.Time       `json:"createdAt"`
-		MergedAt   json.RawMessage `json:"mergedAt"`
-		HeadRefOID string          `json:"headRefOid"`
-		Commits    []struct {
-			OID string `json:"oid"`
-		} `json:"commits"`
+	// GitHub's REST API only: `gh pr list` runs a GraphQL query whose cost
+	// grows with every pull request's commits, and that quota is shared by
+	// every gh caller on the account. The head filter names the origin's own
+	// owner, so a pull request from a fork is not seen.
+	slug := githubSlug(string(out))
+	owner, _, _ := strings.Cut(slug, "/")
+	unavailable := errors.New("pull request metadata unavailable")
+	rest := func(v any, path string, fields ...string) bool {
+		args := []string{"api", "-X", "GET", path}
+		for _, field := range append(fields, "per_page=100") {
+			args = append(args, "-f", field)
+		}
+		out, code, err := r.run(repo, 20*time.Second, "gh", args...)
+		return err == nil && code == 0 && json.Unmarshal(out, v) == nil
 	}
-	if err != nil || code != 0 || json.Unmarshal(out, &prs) != nil {
-		return acceptanceResult{}, errors.New("pull request metadata unavailable")
+	var prs []struct {
+		Number    int             `json:"number"`
+		CreatedAt time.Time       `json:"created_at"`
+		MergedAt  json.RawMessage `json:"merged_at"`
+		Head      struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if !rest(&prs, "repos/"+slug+"/pulls", "head="+owner+":"+branch, "base="+base, "state=all") {
+		return acceptanceResult{}, unavailable
 	}
 	result := acceptanceResult{}
 	matched := false
 	for _, pr := range prs {
 		var merged *time.Time
-		if pr.CreatedAt.IsZero() || pr.HeadRefOID == "" || json.Unmarshal(pr.MergedAt, &merged) != nil || merged != nil && (merged.IsZero() || seconds(*merged) < started) {
+		if pr.CreatedAt.IsZero() || pr.Head.SHA == "" || json.Unmarshal(pr.MergedAt, &merged) != nil || merged != nil && (merged.IsZero() || seconds(*merged) < started) {
 			continue
 		}
-		related := pr.HeadRefOID == head
-		for _, commit := range pr.Commits {
-			related = related || commit.OID == head
-		}
+		related := pr.Head.SHA == head
 		if !related && seconds(pr.CreatedAt) >= math.Floor(started) {
-			_, code, err := git(10*time.Second, "merge-base", "--is-ancestor", head, pr.HeadRefOID)
+			_, code, err := git(10*time.Second, "merge-base", "--is-ancestor", head, pr.Head.SHA)
 			related = err == nil && code == 0
+		}
+		if !related { // only now is the pull request's own commit list needed
+			var commits []struct {
+				SHA string `json:"sha"`
+			}
+			if !rest(&commits, fmt.Sprintf("repos/%s/pulls/%d/commits", slug, pr.Number)) {
+				return acceptanceResult{}, unavailable
+			}
+			for _, commit := range commits {
+				related = related || commit.SHA == head
+			}
 		}
 		if !related {
 			continue
