@@ -1,0 +1,7 @@
+[
+  {"parent":"premise", "specialist":"prior-decision", "terms":["prior decision", "already decided", "previously agreed", "standing rule"]},
+  {"parent":"existing-work", "specialist":"concurrent-work", "terms":["other session", "another session", "other thread", "in flight", "in progress", "already working"]},
+  {"parent":"existing-work", "specialist":"simpler-alternative", "terms":["simplify", "simpler", "reuse", "existing library", "instead of building"]},
+  {"parent":"known-failure", "specialist":"downstream-impact", "terms":["downstream", "backwards compatible", "breaking change", "blast radius", "what breaks"]},
+  {"parent":"known-failure", "specialist":"verification-gap", "terms":["verify", "prove", "regression test", "false positive", "how do we know"]}
+]

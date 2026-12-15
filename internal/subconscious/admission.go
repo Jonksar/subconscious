@@ -84,9 +84,10 @@ func (a app) loadMinds(retired map[string]bool, includeRetired bool) ([]agent, e
 			active++
 		}
 	}
+	limit := rosterLimit()
 	attempted := 0
 	for _, entry := range entries {
-		if attempted >= maxInventorCandidates || (active >= 8 && !includeRetired) {
+		if attempted >= maxInventorCandidates || (active >= limit && !includeRetired) {
 			break
 		}
 		id, jsonFile := strings.CutSuffix(entry.Name(), ".json")
@@ -112,7 +113,7 @@ func (a app) loadMinds(retired map[string]bool, includeRetired bool) ([]agent, e
 			if includeRetired {
 				minds = append(minds, m)
 			}
-		} else if active < 8 {
+		} else if active < limit {
 			minds = append(minds, m)
 			active++
 		}
@@ -264,7 +265,7 @@ func (a app) changeAdmission(out io.Writer, id string, admit bool) error {
 			return fmt.Errorf("candidate name conflicts with an existing agent")
 		}
 	}
-	if len(minds) >= 8 {
+	if len(minds) >= rosterLimit() {
 		return fmt.Errorf("no spare active agent slot")
 	}
 	if err := root.MkdirAll(admissionDir, 0700); err != nil {

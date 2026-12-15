@@ -157,8 +157,38 @@ refresh run directories whose receipts already exist.
 
 Sub-mind files live in `~/.config/subconscious/agents` or the directory set by `SUBCONSCIOUS_AGENTS`.
 Use an absolute or `~/` path. Names use 1 to 32 lowercase letters, digits or hyphens followed by `.md`.
-You can write any number of files. subconscious loads up to eight non-retired valid files in
-alphabetical order.
+You can write any number of files. By default subconscious loads up to eight non-retired valid
+files in alphabetical order. `SUBCONSCIOUS_MAX_AGENTS` can raise the roster to nine or ten,
+including spare slots for admitted inventor candidates. It does not raise `SUBCONSCIOUS_MAX_PARALLEL`
+(default four). Check `subconscious agents` before enabling a larger roster.
+
+### Try a specialist without adding a second investigation
+
+Run `subconscious inventor overlap "$PWD/evals/ownership.json"` from the repository. This reads
+seven days of recorded prompt starts locally. It never runs researchers, calls a model, changes
+admission or spends the inventor budget. Each route names a parent, a proposed specialist and
+literal terms. Use the example as a hypothesis, not a list of installed agents.
+
+`reassigned` counts parent starts that would change hands assuming all candidates were available.
+`multiple_matches` counts starts claimed by several siblings; the first matching route wins.
+`used_at_risk` counts replaced starts whose original notes were judged used. These are counts of
+jobs, not unique requests, avoided calls or predicted savings. The replay cannot see opportunities
+lost to capacity, predict new verdicts or identify equivalent searches with different wording.
+
+To opt in, set `SUBCONSCIOUS_ROUTES` to the absolute path of a reviewed JSON file in the hook
+environment. Keep it unset for normal dispatch. Each specialist belongs to one parent and cannot
+be a parent itself. Use 1–32 routes with 1–20 terms each. Keep active variants out of these families.
+Invalid configuration stops research dispatch; it does not enable a second researcher.
+
+A long prompt selects the first **loaded** matching specialist in the parent's scheduling position,
+before experiment eligibility. Terms match whole phrases ignoring case in the first 4,000 characters.
+No match means the parent runs. No parent means its specialists stay dormant. A route cannot load
+an agent or bypass inventor admission. Specialists have no independent word or periodic wakes;
+the parent keeps those. While a family member runs in a session, no sibling starts there. Unrelated
+families and other sessions remain independent. Remove specialist files or withdraw admitted children
+before unsetting routing, otherwise they become ordinary independent researchers.
+
+### Sub-mind file format
 
 ```markdown
 ---

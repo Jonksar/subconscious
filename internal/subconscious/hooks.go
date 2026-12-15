@@ -241,6 +241,21 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 	if err != nil || len(agents) == 0 {
 		return nil
 	}
+	routes, err := readRoutes(os.Getenv("SUBCONSCIOUS_ROUTES"))
+	if err != nil {
+		return err
+	}
+	var family map[string][]string
+	if len(routes) > 0 {
+		text := ""
+		if long {
+			text = prompt
+		}
+		agents, family, err = routes.selectMinds(agents, text)
+		if err != nil {
+			return err
+		}
+	}
 	every := defaultInterval()
 	if event.Cwd != nil && *event.Cwd != "" {
 		if cwd, err := filepath.Abs(*event.Cwd); err == nil {
@@ -374,7 +389,9 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 			liveSnapshot = live()
 		}
 		name := agentLock(session, mind.Name)
-		if len(liveSnapshot) >= limit || liveSnapshot[name] {
+		if len(liveSnapshot) >= limit || liveSnapshot[name] || slices.ContainsFunc(family[mind.Name], func(member string) bool {
+			return liveSnapshot[agentLock(session, member)]
+		}) {
 			continue
 		}
 		request := prompt
@@ -391,6 +408,9 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if started, _, _ := a.startAgent(j); started {
 			liveSnapshot[name] = true
 			state.Turns[mind.Name] = 0
+			for _, member := range family[mind.Name] {
+				state.Turns[member] = 0 // the specialist consumed the parent's slot
+			}
 			if mind.Rival != "" {
 				state.Turns[mind.Rival] = 0
 			}
