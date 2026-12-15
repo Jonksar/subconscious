@@ -48,7 +48,9 @@ func dashboardHTTPRequest(handler http.Handler, method, target, host, etag strin
 
 func TestDashboardNotes(t *testing.T) {
 	a := app{state: t.TempDir()}
-	contractFile(t, filepath.Join(a.state, "ledger.jsonl"), `{"event":"started","job":"a","cwd":"/private/example","session":"private-id","agent":"finder","prompt":"request excerpt","word":"invoice","stimulus":"word","at":10}
+	contractFile(t, filepath.Join(a.state, "ledger.jsonl"), `{"event":"started","job":"legacy","prompt":"legacy request excerpt","at":1}
+{"event":"finished","job":"legacy","useful":true,"note":"legacy note","at":2}
+{"event":"started","job":"a","cwd":"/private/example","session":"private-id","agent":"finder","prompt":"request excerpt","word":"invoice","stimulus":"word","at":10}
 {"event":"finished","job":"a","useful":true,"note":"<script>note</script>","sources":["report"],"at":20}
 {"event":"delivered","job":"a","via":"prompt","at":21}
 {"event":"reviewed","job":"a","verdict":"ignored","cause":"late","reason":"already done","evidence":"step","at":23}
@@ -72,22 +74,30 @@ broken
 	h.ServeHTTP(w, r)
 	var feed struct {
 		Notes []struct {
-			Note, Prompt, Word, Mind, Project, Delivery, Verdict, Cause, Reason, Evidence, Via string
-			Sources                                                                            []string
+			Note, Prompt, Stimulus, Word, Mind, Project, Delivery, Verdict, Cause, Reason, Evidence, Via string
+			Sources                                                                                      []string
 		}
 		Unreadable int
 	}
-	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &feed) != nil || len(feed.Notes) != 5 || feed.Unreadable != 1 {
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &feed) != nil || len(feed.Notes) != 6 || feed.Unreadable != 1 {
 		t.Fatalf("feed: %d %s", w.Code, w.Body)
 	}
-	for i, want := range []string{"unknown", "expired", "merged", "withheld", "delivered"} {
+	for i, want := range []string{"unknown", "expired", "merged", "withheld", "delivered", "unknown"} {
 		if feed.Notes[i].Delivery != want {
 			t.Errorf("row %d: %+v", i, feed.Notes[i])
 		}
 	}
 	n := feed.Notes[4]
-	if n.Note != "<script>note</script>" || n.Prompt != "request excerpt" || n.Word != "invoice" || n.Mind != "finder" || n.Project != "example" || n.Verdict != "ignored" || n.Cause != "late" || n.Reason != "already done" || n.Evidence != "step" || n.Via != "prompt" || len(n.Sources) != 1 || n.Sources[0] != "report" {
+	if n.Note != "<script>note</script>" || n.Prompt != "request excerpt" || n.Stimulus != "word" || n.Word != "invoice" || n.Mind != "finder" || n.Project != "example" || n.Verdict != "ignored" || n.Cause != "late" || n.Reason != "already done" || n.Evidence != "step" || n.Via != "prompt" || len(n.Sources) != 1 || n.Sources[0] != "report" {
 		t.Fatalf("note: %+v", n)
+	}
+	if n := feed.Notes[5]; n.Note != "legacy note" || n.Prompt != "legacy request excerpt" || n.Stimulus != "prompt" {
+		t.Fatalf("legacy note: %+v", n)
+	}
+	for _, n := range feed.Notes[:4] {
+		if n.Stimulus != "" {
+			t.Fatalf("finish-only note has a stimulus: %+v", n)
+		}
 	}
 	if strings.Contains(w.Body.String(), "private") || feed.Notes[3].Verdict != "" {
 		t.Fatal("unexpected private metadata or fabricated verdict")

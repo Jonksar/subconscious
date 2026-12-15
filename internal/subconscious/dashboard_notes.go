@@ -48,7 +48,7 @@ func dashboardNotes(rows []ledgerRow) []dashboardNote {
 			n.Sources = nil
 		}
 		if s := j.Start; s != nil {
-			n.Prompt, n.Stimulus, n.Word, n.Steps, n.When = s.Prompt, s.Stimulus, s.Word, s.Steps, s.When
+			n.Prompt, n.Stimulus, n.Word, n.Steps, n.When = s.Prompt, j.stimulus(), s.Word, s.Steps, s.When
 		}
 		switch {
 		case j.Delivered != nil:
