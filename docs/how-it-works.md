@@ -247,8 +247,10 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
 ## Checking that it earns its cost
 
 - A follow-up runs after 10 subsequent main-agent tool calls in the delivery session by default.
-  Pending entries live in `followups/<session>.json`, which is removed when its queue empties. Quiet
-  sessions wait for more tool calls; their notes remain available for manual review. A follow-up can
+  Pending entries live in `followups/<session>.json`. Quiet
+  sessions wait for more tool calls for up to a day. After a day without prompt or tool activity,
+  queued follow-ups expire before resumed hooks or manual review can judge them. Older session
+  files use their modification time when no activity timestamp was recorded. A follow-up can
   retry once when the transcript is short or the verdict is unclear.
 - `subconscious review` manually judges up to 20 delivered notes from the past seven days against what
   the main agent did next. Both judges record a verdict and reason. A used verdict needs a quote from

@@ -446,8 +446,10 @@ whenever that happens: judging its notes, and variant writing spread over the cl
 that variant competes. Holdouts count with zero spend, so savings and spend come from the same
 clusters. The system outcome settles only once that spend is in. A note whose judging waits on more
 work in a context stops holding the outcome once its prompt and tool hooks have been quiet for a
-day. The next prompt or tool hook expires the queued follow-up before recording new activity, so resuming the
-context never judges that expired note. Missing activity timestamps keep the outcome waiting.
+day. The next prompt or tool hook, or manual review, expires the queued follow-up before judging
+or recording new activity, so resuming the context never judges that expired note. Older session
+files without an activity timestamp use their modification time. Missing or unreadable session
+state keeps the outcome waiting.
 That can take as long as a variant
 competition, which has no fixed end in time. Logs are kept that long.
 

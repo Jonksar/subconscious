@@ -199,7 +199,9 @@ func TestSettleOrphanQueuedNoteWaitsForLaterJudgingSpend(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.rows(map[string]any{"event": "delivered", "job": j.ID, "agent": j.Agent, "at": settleT + 220})
-	f.step(j.Session, "", "recent", f.clock-60, "feat/a", 0, "m") // the session is still at work
+	if err := f.a.writeSession(j.Session, sessionState{LastStep: f.clock - 60}); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.a.writeFollowups(j.Session, []followup{{Job: j.ID, Agent: j.Agent, Delivered: settleT + 220}}); err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +509,9 @@ func TestSettleResumedLearningWaitsAndIncludesFinishedJudging(t *testing.T) {
 	f, _ := ruleFixtureWith(t, false)
 	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 180},
 		map[string]any{"event": "learning_switched", "on": false, "at": settleT + 300})
-	f.step("s1", "", "recent", f.clock-60, "feat/a", 0, "m") // the session is still at work
+	if err := f.a.writeSession("s1", sessionState{LastStep: f.clock - 60}); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 180}}); err != nil {
 		t.Fatal(err)
 	}
@@ -550,12 +554,11 @@ func TestSettlementAndAuditRefuseMalformedExperiment(t *testing.T) {
 	}
 }
 
-func TestSettleLearningOnManualLiveJudgeWaitsWithoutFollowupQueue(t *testing.T) {
+func TestSettleLearningOnManualPreflightWaitsWithoutFollowupQueue(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	f, _ := ruleFixtureWith(t, false)
-	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 180},
-		map[string]any{"event": "utility_attempt_started", "phase": "judge", "job": "j1", "attempt_id": "manual", "at": settleT + 250})
+	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 180})
 	lock, err := f.a.lockReview("j1")
 	if err != nil {
 		t.Fatal(err)
@@ -564,7 +567,8 @@ func TestSettleLearningOnManualLiveJudgeWaitsWithoutFollowupQueue(t *testing.T) 
 	if got := outcomesBy(settlementCLI(t, f, false)); got["system_cost "] != nil || got["rule_cost research"] != nil {
 		t.Fatalf("live manual judge settled: %v", got)
 	}
-	f.rows(map[string]any{"event": "utility_attempt_finished", "phase": "judge", "job": "j1", "attempt_id": "manual", "priced_calls": bill(.02), "at": settleT + 400},
+	f.rows(map[string]any{"event": "utility_attempt_started", "phase": "judge", "job": "j1", "attempt_id": "manual", "at": settleT + 250},
+		map[string]any{"event": "utility_attempt_finished", "phase": "judge", "job": "j1", "attempt_id": "manual", "priced_calls": bill(.02), "at": settleT + 400},
 		map[string]any{"event": "reviewed", "job": "j1", "agent": "research", "verdict": "used", "at": settleT + 420})
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)

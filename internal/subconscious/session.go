@@ -35,6 +35,11 @@ func (a app) sessionPath(session string) string {
 func (a app) readSession(session string) (sessionState, error) {
 	state := sessionState{Words: map[string]bool{}}
 	err := readJSONOptional(a.sessionPath(session), &state)
+	if err == nil && state.LastStep == 0 {
+		if info, statErr := os.Stat(a.sessionPath(session)); statErr == nil {
+			state.LastStep = seconds(info.ModTime())
+		}
+	}
 	if state.Words == nil {
 		state.Words = map[string]bool{}
 	}

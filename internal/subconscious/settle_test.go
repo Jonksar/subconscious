@@ -856,7 +856,6 @@ func TestSettleHoldsSpendOutcomesUntilJudged(t *testing.T) {
 	if _, quiet := f.settle(true, &fakeRunner{}); strings.Contains(quiet, `"waiting"`) || !strings.Contains(quiet, `"kind":"system_cost"`) {
 		t.Fatalf("a follow-up in a quiet session held the outcomes:\n%s", quiet)
 	}
-	f.step("s1", "", "recent", f.clock-60, "feat/a", 0, "m") // the session is still at work
 	if err := f.a.writeSession("s1", sessionState{LastStep: f.clock - 60}); err != nil {
 		t.Fatal(err)
 	}

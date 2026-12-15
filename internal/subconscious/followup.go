@@ -42,7 +42,7 @@ func (a app) writeFollowups(session string, pending []followup) error {
 	return writeJSONAtomic(path, pending)
 }
 
-func (a app) scheduleFollowups(session string, pending *[]followup, lastStep float64, tool bool, live func() map[string]bool) (bool, error) {
+func (a app) expireFollowups(session string, pending *[]followup, lastStep float64) (bool, error) {
 	if pending == nil {
 		return false, nil
 	}
@@ -70,7 +70,14 @@ func (a app) scheduleFollowups(session string, pending *[]followup, lastStep flo
 		*pending = keep
 		return true, nil
 	}
-	if !tool || followupTurns() <= 0 || !a.learningEnabled() {
+	return false, nil
+}
+
+func (a app) scheduleFollowups(session string, pending *[]followup, lastStep float64, tool bool, live func() map[string]bool) (bool, error) {
+	if changed, err := a.expireFollowups(session, pending, lastStep); changed || err != nil {
+		return changed, err
+	}
+	if pending == nil || !tool || followupTurns() <= 0 || !a.learningEnabled() {
 		return false, nil
 	}
 	changed := false
