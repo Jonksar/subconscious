@@ -215,7 +215,12 @@ See [[#Cost Boundary]].
 checked out in a repository's main working tree shows in every context that runs a step there,
 whoever switched to it, so seeing it is no evidence of taking it up. While another context's open
 cluster owns that branch, a step there counts as the context's own work and no clusters meet. A
-linked worktree has its branch to itself, so a step there does take the task up.
+linked worktree has its branch to itself. A context with no cluster of its own that steps into one
+takes the task up and joins its cluster. A context that already has a cluster is **visiting**, as an
+orchestrator does to review another context's work: its step counts as its own work too. Closing
+both clusters over a visit would cut two observations short for a step that changes neither. The
+price is that a context which really takes over another cluster's task is not detected: that task's
+acceptance stays with the cluster that owns it.
 
 **Collisions.** When tasks of two clusters meet in one segment, every open outcome in both is
 **truncated** at once, whatever the assignments. [[#Missing Data]] defines truncation. Truncating

@@ -185,11 +185,19 @@ func (a app) effectiveTask(store *fileClusters, session, cwd string, now float64
 	if t.Kind != "branch" {
 		return t
 	}
-	if _, _, _, linked, ok := gitCheckout(cwd); !ok || linked {
+	_, _, _, linked, ok := gitCheckout(cwd)
+	if !ok {
 		return t
 	}
 	owner := store.task(t.id()).Cluster
 	if owner == "" {
+		return t
+	}
+	// In a linked worktree a context with no cluster of its own takes the
+	// task up and joins its cluster. One that already has a cluster is
+	// visiting, as an orchestrator does to review: closing both clusters
+	// would cut two observations short over a step that changes neither.
+	if mine := store.context(session).Cluster; linked && (mine == "" || mine == owner) {
 		return t
 	}
 	c, found := store.cluster(owner)
