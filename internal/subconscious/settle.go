@@ -159,6 +159,7 @@ type settleRun struct {
 	rows    []map[string]any // acceptance_checked then outcome_settled, in order
 	waiting []map[string]any // ended outcomes held for late spend; never written
 	settled []string         // clusters with every outcome written after this run
+	input   settleInput
 }
 
 func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
@@ -196,10 +197,7 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 		return run, err
 	}
 	x := newSettleIndex(in)
-	x.in.pending, err = a.pendingSpend(x, false)
-	if err != nil {
-		return run, err
-	}
+	x.in.pending = a.pendingSpend(x)
 	// 1. Acceptance for open branch tasks of clusters not yet settled.
 	checked := map[string]bool{}
 	for _, c := range x.clusters {
@@ -226,10 +224,7 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 			in.rows = append(in.rows, parsed)
 		}
 		x = newSettleIndex(in)
-		x.in.pending, err = a.pendingSpend(x, false)
-		if err != nil {
-			return run, err
-		}
+		x.in.pending = a.pendingSpend(x)
 	}
 	// 2. Outcomes whose windows have ended.
 	run.collect(x)
@@ -241,6 +236,7 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 		}
 		return run, nil
 	}
+	run.input = x.in
 	return run, a.publishSettlement(&run)
 }
 
@@ -277,7 +273,7 @@ func (x *settleIndex) settledCluster(c *settleCluster) bool {
 	return true
 }
 
-func (a app) pendingSpend(x *settleIndex, discardIdle bool) (map[string]string, error) {
+func (a app) pendingSpend(x *settleIndex) map[string]string {
 	learning := a.learningEnabled()
 	session, agent, done := map[string]string{}, map[string]string{}, map[string]bool{}
 	terminal := map[string]bool{}
@@ -296,18 +292,11 @@ func (a app) pendingSpend(x *settleIndex, discardIdle bool) (map[string]string, 
 		case "withheld", "merged", "expired":
 			terminal[row.Job] = true
 			done[row.Job] = true
-		case "reviewed", "checked":
+		case "reviewed", "checked", "followup_expired":
 			done[row.Job] = true
 		}
 	}
-	// A follow-up is judged only after more steps in its session. Once the
-	// session has been quiet for followupIdle it can't get there, and it
-	// holds no outcome any longer.
-	lastStep := map[string]float64{}
-	for _, st := range x.in.steps {
-		lastStep[st.session] = max(lastStep[st.session], seconds(st.at))
-	}
-	quiet := func(s string) bool { return x.in.now-lastStep[s] > followupIdle.Seconds() }
+	quiet := map[string]bool{}
 	pending := map[string]string{}
 	notes := map[string]map[string]bool{}
 	unreadable := map[string]bool{}
@@ -344,7 +333,7 @@ func (a app) pendingSpend(x *settleIndex, discardIdle bool) (map[string]string, 
 	queues := map[string][]followup{}
 	for _, job := range delivered {
 		s := safeSession(session[job])
-		if done[job] || s == "" {
+		if s == "" {
 			continue
 		}
 		if slices.ContainsFunc(x.attempts, func(at settleAttempt) bool { return at.job == job && at.phase == "judge" && !at.finished }) {
@@ -360,11 +349,13 @@ func (a app) pendingSpend(x *settleIndex, discardIdle bool) (map[string]string, 
 				continue
 			}
 		}
-		pid, err := lockPID(filepath.Join(a.state, "running", followupLock(s, agent[job])))
-		if _, statErr := os.Stat(filepath.Join(a.state, "runs", job, "followup.json")); err == nil && pid > 0 && !processGone(pid) && statErr == nil {
+		if a.runningFollowup(s, agent[job], job) {
 			if learning {
 				pending[job] = "judging"
 			}
+			continue
+		}
+		if done[job] {
 			continue
 		}
 		queue, ok := queues[s]
@@ -378,20 +369,17 @@ func (a app) pendingSpend(x *settleIndex, discardIdle bool) (map[string]string, 
 				continue
 			}
 			queues[s] = queue
+			if state, err := a.readSession(s); err == nil {
+				quiet[s] = state.quiet(x.in.now)
+			}
 		}
 		if slices.ContainsFunc(queue, func(f followup) bool { return f.Job == job }) {
-			if discardIdle && quiet(s) {
-				queue = slices.DeleteFunc(queue, func(f followup) bool { return f.Job == job })
-				if err := a.writeFollowups(s, queue); err != nil {
-					return nil, err
-				}
-				queues[s] = queue
-			} else if learning && !quiet(s) {
+			if learning && !quiet[s] {
 				pending[job] = "judging"
 			}
 		}
 	}
-	return pending, nil
+	return pending
 }
 
 func (a app) pendingDelivery(session string) (map[string]bool, error) {
@@ -475,15 +463,10 @@ func (a app) publishSettlement(run *settleRun) error {
 			current = append(current, parsed)
 		}
 	}
-	in, err := a.settleInput(current, roundSeconds(a.clock()))
-	if err != nil {
-		return err
-	}
+	in := run.input
+	in.rows = current
 	x := newSettleIndex(in)
-	x.in.pending, err = a.pendingSpend(x, true)
-	if err != nil {
-		return err
-	}
+	x.in.pending = a.pendingSpend(x)
 	run.rows = fresh
 	run.collect(x)
 	publication := contractPublication{Rows: run.rows}

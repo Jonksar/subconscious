@@ -188,7 +188,7 @@ func (a app) reviewNotes(out io.Writer) error {
 			started[row.Job] = row
 		case "finished":
 			finished[row.Job] = row
-		case "reviewed", "checked", "merged":
+		case "reviewed", "checked", "merged", "followup_expired":
 			reviewed[row.Job] = true
 		}
 	}
@@ -284,7 +284,7 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 			note = row.Note
 		case "delivered":
 			message = row.Message
-		case "withheld", "reviewed", "checked", "merged": // a withheld note is not judged
+		case "withheld", "reviewed", "checked", "merged", "followup_expired": // a withheld note is not judged
 			return start, "", "", true, nil
 		}
 	}

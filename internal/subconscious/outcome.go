@@ -365,7 +365,7 @@ func (x *settleIndex) readJobs() {
 				case "delivered":
 					j.pausedJudge = true
 					j.lines = append(j.lines, row.line)
-				case "reviewed", "checked", "withheld", "merged", "expired":
+				case "reviewed", "checked", "withheld", "merged", "expired", "followup_expired":
 					j.pausedJudge = false
 					j.lines = append(j.lines, row.line)
 				}

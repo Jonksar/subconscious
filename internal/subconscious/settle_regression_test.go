@@ -234,6 +234,9 @@ func TestSettleIdleFollowupCannotJudgeAfterSessionResumes(t *testing.T) {
 			if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130, TurnsLeft: 1}}); err != nil {
 				t.Fatal(err)
 			}
+			if err := f.a.writeSession("s1", sessionState{LastStep: settleT + week + 50}); err != nil {
+				t.Fatal(err)
+			}
 			if learning == "off" {
 				t.Setenv("SUBCONSCIOUS_LEARNING", "0")
 			}
@@ -246,7 +249,16 @@ func TestSettleIdleFollowupCannotJudgeAfterSessionResumes(t *testing.T) {
 			} else if got["system_cost "]["spend_usd"] != nil {
 				t.Fatalf("paused learning spend was treated as known: %v", got["system_cost "])
 			}
+			if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Job != "j1" {
+				t.Fatalf("settlement changed the queue: %+v, %v", pending, err)
+			}
 			t.Setenv("SUBCONSCIOUS_LEARNING", "")
+			t.Setenv("SUBCONSCIOUS", "")
+			hookRun(t, f.a, []string{"hook", "session"}, map[string]any{"session_id": "s1", "source": "resume"})
+			subagent := hookTestEvent("s1")
+			subagent["agent_id"] = "child"
+			hookRun(t, f.a, []string{"hook", "tool"}, subagent)
+			hookRun(t, f.a, []string{"hook", "prompt"}, map[string]any{"session_id": "s1", "prompt": "/clear"})
 			f.step("s1", "", "resumed", f.clock-60, "feat/a", 0, "m")
 			f.flush()
 			var launched []string
@@ -271,39 +283,36 @@ func TestSettleIdleFollowupCannotJudgeAfterSessionResumes(t *testing.T) {
 					t.Fatalf("settled follow-up incurred late spend: %v", row)
 				}
 			}
+			if rows := hookEvents(t, f.a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" || rows[0]["session"] != "s1" {
+				t.Fatalf("resumed follow-up expiry = %v", rows)
+			}
 		})
 	}
 }
 
-func TestSettleCannotPublishUntilIdleFollowupIsDiscarded(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("requires file write permissions")
-	}
+func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
-	f, _ := ruleFixtureWith(t, false)
-	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
-	if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130}}); err != nil {
-		t.Fatal(err)
-	}
-	queueDir := filepath.Join(f.a.state, "followups")
-	if err := os.Chmod(queueDir, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(queueDir, 0700) })
-	f.flush()
-	var out, stderr bytes.Buffer
-	if code := f.a.run([]string{"settle"}, strings.NewReader(""), &out, &stderr); code == 0 {
-		t.Fatal("settlement succeeded with an executable idle follow-up")
-	}
-	if !strings.Contains(stderr.String(), "permission denied") {
-		t.Fatalf("settlement failed before discarding the queue: %s", &stderr)
-	}
-	if rows := hookEvents(t, f.a.state, "outcome_settled"); len(rows) != 0 {
-		t.Fatalf("outcomes published without discarding the idle follow-up: %v", rows)
-	}
-	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Job != "j1" {
-		t.Fatalf("failed discard lost the follow-up: %+v, %v", pending, err)
+	for _, state := range []string{"missing", "unreadable", "absent timestamp"} {
+		t.Run(state, func(t *testing.T) {
+			f, _ := ruleFixtureWith(t, false)
+			f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
+			if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130}}); err != nil {
+				t.Fatal(err)
+			}
+			if state == "unreadable" {
+				contractFile(t, f.a.sessionPath("s1"), "{")
+			} else if state == "absent timestamp" {
+				if err := f.a.writeSession("s1", sessionState{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, dry := range []bool{true, false} {
+				if got := outcomesBy(settlementCLI(t, f, dry)); got["system_cost "] != nil || got["rule_cost research"] != nil {
+					t.Fatalf("unknown activity permitted settlement: %v", got)
+				}
+			}
+		})
 	}
 }
 
@@ -325,21 +334,24 @@ func TestSettleLiveFollowupKeepsIdleQueueUntilRetryFinishes(t *testing.T) {
 	if err := f.a.writeState(filepath.Join(f.a.state, "running", followupLock("s1", "research")), runningLock{PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.a.writeSession("s1", sessionState{LastStep: settleT + week + 50}); err != nil {
+		t.Fatal(err)
+	}
 	got := outcomesBy(settlementCLI(t, f, false))
 	if got["system_cost "] != nil || got["rule_cost research"] != nil {
 		t.Fatalf("live follow-up settled before it could judge: %v", got)
 	}
-	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0] != work.followup {
-		t.Fatalf("idle pruning changed the live follow-up: %+v, %v", pending, err)
+	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 2 || pending[0] != work.followup {
+		t.Fatalf("settlement changed the live queue: %+v, %v", pending, err)
 	}
 	hookRun(t, f.a, []string{"followup", dir}, nil)
-	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Job != "j1" || pending[0].Tries != 1 || pending[0].TurnsLeft != 3 {
+	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 2 || pending[1].Job != "j1" || pending[1].Tries != 1 || pending[1].TurnsLeft != 3 {
 		t.Fatalf("live follow-up did not retry: %+v, %v", pending, err)
 	}
 	got = outcomesBy(settlementCLI(t, f, false))
 	settleNear(t, "spend after idle retry", got["system_cost "]["spend_usd"], .37)
-	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 0 {
-		t.Fatalf("idle retry survived settlement: %+v, %v", pending, err)
+	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 2 {
+		t.Fatalf("settlement changed the retry queue: %+v, %v", pending, err)
 	}
 }
 
@@ -349,13 +361,16 @@ func TestSettlePublicationIncludesInterveningSpend(t *testing.T) {
 	}
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
-	for _, change := range []string{"finished", "queued", "resumed"} {
+	for _, change := range []string{"finished", "queued", "resumed", "transcript removed"} {
 		t.Run(change, func(t *testing.T) {
 			f, _ := ruleFixture(t)
 			if change == "resumed" {
 				f, _ = ruleFixtureWith(t, false)
 				f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
 				if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130, TurnsLeft: 3}}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.a.writeSession("s1", sessionState{LastStep: settleT + week + 50}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -380,11 +395,11 @@ func TestSettlePublicationIncludesInterveningSpend(t *testing.T) {
 				script += " mkdir -p \"$RACE_NOTES\"\n printf '%s\\n' '" + string(noteJSON) + "' > \"$RACE_NOTES/late.json\"\n"
 			}
 			if change == "resumed" {
-				path := filepath.Join(f.root, "p", "s1.jsonl")
-				f.step("s1", "", "resumed", f.clock-60, "feat/a", 0, "m")
-				lines := f.files[path]
-				script += " printf '%s\\n' '" + lines[len(lines)-1] + "' >> \"$RACE_TRANSCRIPT\"\n"
-				f.files[path] = lines[:len(lines)-1]
+				stateJSON, _ := json.Marshal(sessionState{LastStep: f.clock - 60})
+				script += " printf '%s\\n' '" + string(stateJSON) + "' > \"$RACE_SESSION\"\n"
+			}
+			if change == "transcript removed" {
+				script += " rm \"$RACE_TRANSCRIPT\"\n"
 			}
 			script += "fi\nprintf '[]\\n'\n"
 			contractFile(t, filepath.Join(bin, "gh"), script)
@@ -397,6 +412,7 @@ func TestSettlePublicationIncludesInterveningSpend(t *testing.T) {
 			t.Setenv("RACE_LEDGER", filepath.Join(f.a.state, "ledger.jsonl"))
 			t.Setenv("RACE_NOTES", filepath.Join(f.a.state, "notes", "s1"))
 			t.Setenv("RACE_TRANSCRIPT", filepath.Join(f.root, "p", "s1.jsonl"))
+			t.Setenv("RACE_SESSION", f.a.sessionPath("s1"))
 			got := outcomesBy(settlementCLI(t, f, false))
 			if change == "queued" || change == "resumed" {
 				if got["system_cost "] != nil || got["rule_cost research"] != nil {
@@ -410,6 +426,12 @@ func TestSettlePublicationIncludesInterveningSpend(t *testing.T) {
 			} else {
 				settleNear(t, "system spend", got["system_cost "]["spend_usd"], .64)
 				settleNear(t, "rule operating spend", got["rule_cost research"]["operating_usd"], .47)
+				if change == "transcript removed" {
+					if got["system_cost "]["status"] != statusComplete {
+						t.Fatalf("publication reread the unavailable transcript: %v", got["system_cost "])
+					}
+					settleNear(t, "initial transcript cost", got["system_cost "]["usd"], 4)
+				}
 			}
 		})
 	}
