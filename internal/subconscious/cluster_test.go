@@ -405,3 +405,114 @@ func TestClusterInterruptedPublicationRecovers(t *testing.T) {
 		})
 	}
 }
+
+// A branch checked out in the main working tree shows in every context that
+// runs a step there, whoever switched to it. Only the context that took it up
+// has it as a task; for the others the step is their own context's work.
+func TestClusterBranchSwitchedInTheMainWorkingTreeDoesNotCollide(t *testing.T) {
+	h, clock := clusterHarness(t)
+	repo := contractRepo(t, "main")
+	clusterStep(t, h, "a", repo)
+	clusterStep(t, h, "b", repo)
+	clusterStep(t, h, "c", repo)
+	clock.advance(time.Minute)
+	contractFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/feat/x\n")
+	for _, session := range []string{"a", "b", "c"} {
+		clusterStep(t, h, session, repo)
+		clock.advance(time.Minute)
+	}
+	if got := hookEvents(t, h.a.state, "cluster_collided"); len(got) != 0 {
+		t.Fatalf("a branch switch in the shared tree collided clusters: %v", got)
+	}
+	started := 0
+	for _, row := range hookEvents(t, h.a.state, "task_started") {
+		if row["kind"] == "branch" {
+			started++
+			if row["session"] != "a" {
+				t.Fatalf("branch task started by %v, want the first context to see it", row["session"])
+			}
+		}
+	}
+	if started != 1 {
+		t.Fatalf("%d branch tasks started, want 1", started)
+	}
+	for _, session := range []string{"a", "b", "c"} {
+		if ctx := clusterContext(t, h.a, session); ctx.Cluster == "" || ctx.Unmeasured != "" {
+			t.Fatalf("%s context = %+v, want it still measured", session, ctx)
+		}
+	}
+	clusterAgree(t, h.a)
+	// A linked worktree has its branch to itself, so meeting there still collides.
+	x := clusterWorktree(t, repo, "x", "feat/x")
+	clusterStep(t, h, "b", x)
+	if got := hookEvents(t, h.a.state, "cluster_collided"); len(got) != 1 {
+		t.Fatalf("meeting in a linked worktree did not collide: %v", got)
+	}
+}
+
+func TestClusterExpiredMainWorkingTreeOwnerReleasesBranch(t *testing.T) {
+	h, clock := clusterHarness(t)
+	repo := contractRepo(t, "feat/x")
+	clusterStep(t, h, "a", repo)
+	first := hookEvents(t, h.a.state, "cluster_started")[0]["cluster"]
+	clock.advance(8 * 24 * time.Hour)
+	clusterStep(t, h, "b", repo)
+	started := hookEvents(t, h.a.state, "cluster_started")
+	if len(started) != 2 || started[1]["session"] != "b" {
+		t.Fatalf("fresh owner did not start a cluster: %v", started)
+	}
+	closed := hookEvents(t, h.a.state, "cluster_closed")
+	if len(closed) != 1 || closed[0]["cluster"] != first || closed[0]["reason"] != "complete" {
+		t.Fatalf("expired owner was not closed: %v", closed)
+	}
+	seen := hookEvents(t, h.a.state, "task_seen")
+	if len(seen) != 2 || seen[0]["task"] != seen[1]["task"] || seen[1]["cluster"] != started[1]["cluster"] {
+		t.Fatalf("fresh owner did not acquire the branch task: %v", seen)
+	}
+	if got := hookEvents(t, h.a.state, "task_started"); len(got) != 1 || got[0]["kind"] != "branch" {
+		t.Fatalf("expired branch was substituted with a context task: %v", got)
+	}
+	if got := hookEvents(t, h.a.state, "cluster_collided"); len(got) != 0 {
+		t.Fatalf("expired owner collided: %v", got)
+	}
+	clusterAgree(t, h.a)
+}
+
+func TestClusterGitdirFilesKeepSharedCheckoutContexts(t *testing.T) {
+	for _, layout := range []string{"absolute", "relative", "submodule"} {
+		t.Run(layout, func(t *testing.T) {
+			h, _ := clusterHarness(t)
+			repo := contractRepo(t, "main")
+			gitDir := filepath.Join(t.TempDir(), "git")
+			if layout == "relative" {
+				gitDir = filepath.Join(repo, "metadata")
+			} else if layout == "submodule" {
+				gitDir = filepath.Join(t.TempDir(), ".git", "modules", "module")
+			}
+			if err := os.MkdirAll(filepath.Dir(gitDir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(repo, ".git"), gitDir); err != nil {
+				t.Fatal(err)
+			}
+			target := gitDir
+			if layout == "relative" {
+				target = "metadata"
+			}
+			contractFile(t, filepath.Join(repo, ".git"), "gitdir: "+target+"\n")
+			clusterStep(t, h, "a", repo)
+			clusterStep(t, h, "b", repo)
+			before := clusterContext(t, h.a, "b").Cluster
+			contractFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/feat/x\n")
+			clusterStep(t, h, "a", repo)
+			clusterStep(t, h, "b", repo)
+			if got := hookEvents(t, h.a.state, "cluster_collided"); len(got) != 0 {
+				t.Fatalf("shared gitdir-file checkout collided: %v", got)
+			}
+			if ctx := clusterContext(t, h.a, "b"); ctx.Cluster != before || ctx.Unmeasured != "" || len(ctx.Tasks) != 1 {
+				t.Fatalf("borrower lost its context task: %+v", ctx)
+			}
+			clusterAgree(t, h.a)
+		})
+	}
+}

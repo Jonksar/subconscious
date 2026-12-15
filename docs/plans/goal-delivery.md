@@ -61,7 +61,7 @@ events the experiment must act on at once.
 | Field | Source | Notes |
 |---|---|---|
 | Start | `task_started`, written by the hook at the first step it sees on a task | Start uncertainty and pre-contract work follow [Task](../design/goal.md#task) |
-| Membership | Each step's own `cwd` and `gitBranch` in the transcript, main and subagent alike | Branch task key = `<repo>\x00<branch>`, where `repo` is the realpath of the git common directory. On the default branch, a detached HEAD or outside git, the task is the context: key = `session\x00<session>`. Hooks and transcript attribution use the same key derivation, never inferred from content |
+| Membership | Recorded task sightings and each step's own transcript fields, main and subagent alike | Current key derivation and settlement attribution follow [Sessions, segments and tasks](../how-it-works.md#sessions-segments-and-tasks) |
 | Contexts | Context = `sessionId`; subagent steps belong to the parent session's context. Segment boundaries: `SessionStart` hook (`source` = `startup`, `resume`, `clear`, `compact`) and `compact_boundary` lines | `hook session` is new and is installed by `install.sh` / `install.ps1` |
 | Acceptance | `acceptance_checked`, written by settlement: the branch is merged into its base, squash-aware. GitHub PR merge metadata via `gh` when available | Absent or unavailable PR metadata leaves acceptance missing for the time it does not cover. Context tasks inherit acceptance as defined in [Task](../design/goal.md#task) |
 | Workspace | Realpath of the git common directory, so worktrees of one repository share a workspace. `SUBCONSCIOUS_WORKSPACE_GROUP` joins repositories that share persistent memory | Outside git: the working directory. Grouping affects dependence only, never task identity |
@@ -167,7 +167,7 @@ and total priced spend rises by the subagent spend.
 Acceptance tests: branch read through a worktree `.git` file; one repository's checkouts give the
 same branch task key, but two repositories with the same branch name in one workspace group give
 distinct keys; default branch and non-git map to a context task; a `compact` session event opens
-segment 2; a task first seen in a second context gets
+segment 2; a task first seen in a second context in its linked worktree gets
 one `task_started` and two `task_seen`; the hook test asserts no ledger read and no process wait.
 
 Live check: a Claude Code session in a worktree branch, one `/compact`, one subagent call;
@@ -177,8 +177,7 @@ median over 100 calls on the live state.
 ### S3. Clusters
 
 - `cluster.go`: segment joins the one cluster whose tasks continue into it, else starts a cluster at
-  its first task step; a step on a task owned by another cluster is a collision: both clusters
-  close, the segment is unmeasured, the next segment starts a new cluster.
+  its first task step. Shared checkouts and collisions follow [Assignment](../design/goal.md#assignment).
 - Admission: tasks open at start, plus tasks started in the cluster's segments within the admission
   period. Later tasks are members without admission.
 - Closing: admission over and every window ended. Window ends are timestamps in the context state,
@@ -189,10 +188,10 @@ median over 100 calls on the live state.
 
 Acceptance tests: the cases above, each as a ledger fixture and as a hook sequence that must agree;
 a context that never resets reports unmeasured spend after its last window; two contexts sharing a
-branch form one cluster; a collision closes both and logs once.
+linked-worktree branch form one cluster; a collision closes both and logs once.
 
-Live check: two sessions on one branch form one cluster in `experiment show`; `--audit` reports no
-difference over a day of live use.
+Live check: two sessions on one linked-worktree branch form one cluster in `experiment show`;
+`--audit` reports no difference over a day of live use.
 
 ### S4. Assignment, periods and the switch
 

@@ -17,7 +17,7 @@ type contextAssignment struct {
 	rows    []map[string]any
 }
 
-func (a app) contextAssignment(exp experiment, session string, cwd *string, now float64) *contextAssignment {
+func (a app) contextAssignment(exp experiment, session, taskID string, now float64) *contextAssignment {
 	r := &contextAssignment{exp: exp, store: a.clusterFiles(), session: session}
 	ctx := r.store.context(session)
 	r.cluster = ctx.Cluster
@@ -35,13 +35,12 @@ func (a app) contextAssignment(exp experiment, session string, cwd *string, now 
 		return r
 	}
 	r.c, r.live = c, true
-	if cwd == nil || *cwd == "" || now >= c.AdmissionEnds {
+	if taskID == "" || now >= c.AdmissionEnds {
 		return r
 	}
-	id := taskOf(session, *cwd).id()
 	for _, t := range c.Tasks {
-		if t.Task == id && (t.Group == "open" || t.Group == "started") {
-			r.task = id
+		if t.Task == taskID && (t.Group == "open" || t.Group == "started") {
+			r.task = taskID
 		}
 	}
 	return r

@@ -216,6 +216,7 @@ type skipCounts struct {
 	Synthetic     int `json:"synthetic"`
 	Meta          int `json:"meta"`
 	RepeatedID    int `json:"repeated_id"`
+	Copied        int `json:"copied_from_parent_session"`
 	Sidechain     int `json:"sidechain_in_main_file"`
 	NoID          int `json:"no_message_id"`
 	NoTimestamp   int `json:"no_timestamp"`
@@ -223,7 +224,7 @@ type skipCounts struct {
 }
 
 func (s skipCounts) total() int {
-	return s.Synthetic + s.Meta + s.RepeatedID + s.Sidechain + s.NoID + s.NoTimestamp + s.OutsideWindow
+	return s.Synthetic + s.Meta + s.RepeatedID + s.Copied + s.Sidechain + s.NoID + s.NoTimestamp + s.OutsideWindow
 }
 
 // stepCoverage accounts for everything readSteps read: assistant lines seen
@@ -238,9 +239,10 @@ type stepCoverage struct {
 	NoUsage        int        `json:"steps_without_usage"` // returned, with unknown cost
 	Skipped        skipCounts `json:"skipped_assistant_lines"`
 	mainPaths      []string
-	readFiles      int
-	gaps           []stepGap
-	from, to       time.Time
+
+	readFiles int
+	gaps      []stepGap
+	from, to  time.Time
 }
 
 type stepGap struct {
@@ -330,12 +332,18 @@ func readStepsFromContext(ctx context.Context, root string, from, to time.Time, 
 		return seen[transcript]
 	}
 	var steps []mainStep
+	// A forked session's file opens with its parent's lines, each still naming
+	// the parent. While the parent's own file is here they are counted there.
+	sessions := map[string]bool{}
+	for _, path := range mains {
+		sessions[strings.TrimSuffix(filepath.Base(path), ".jsonl")] = true
+	}
 	for _, path := range mains {
 		if ctx.Err() != nil {
 			return steps, coverage
 		}
 		session := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		steps = appendStepFile(ctx, read(path), path, path, session, false, from, to, book, seenIn(path), &coverage, steps)
+		steps = appendStepFile(ctx, read(path), path, path, session, false, from, to, book, seenIn(path), sessions, &coverage, steps)
 	}
 	transcripts := slices.Sorted(maps.Keys(subagents))
 	for _, transcript := range transcripts {
@@ -345,7 +353,7 @@ func readStepsFromContext(ctx context.Context, root string, from, to time.Time, 
 				return steps, coverage
 			}
 			coverage.SubagentFiles++
-			steps = appendStepFile(ctx, read(path), path, transcript, session, true, from, to, book, seenIn(transcript), &coverage, steps)
+			steps = appendStepFile(ctx, read(path), path, transcript, session, true, from, to, book, seenIn(transcript), sessions, &coverage, steps)
 		}
 	}
 	slices.SortStableFunc(steps, func(x, y mainStep) int { return x.at.Compare(y.at) })
@@ -436,7 +444,7 @@ func readTranscriptFileContext(ctx context.Context, path string) transcriptFile 
 }
 
 // appendStepFile skips main-file sidechains: subagent steps use their own files.
-func appendStepFile(ctx context.Context, data transcriptFile, path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]int, coverage *stepCoverage, steps []mainStep) []mainStep {
+func appendStepFile(ctx context.Context, data transcriptFile, path, transcript, session string, subagent bool, from, to time.Time, book priceBook, seen map[string]int, sessions map[string]bool, coverage *stepCoverage, steps []mainStep) []mainStep {
 	bounded := !from.IsZero() || !to.IsZero()
 	for _, record := range data.records {
 		if ctx.Err() != nil {
@@ -452,7 +460,12 @@ func appendStepFile(ctx context.Context, data transcriptFile, path, transcript, 
 				st.agentID = l.AgentID
 			}
 			inWindow := !bounded || !st.at.IsZero() && (from.IsZero() || !st.at.Before(from)) && (to.IsZero() || st.at.Before(to))
+			copied := l.SessionID != "" && l.SessionID != session && sessions[l.SessionID]
 			switch {
+			case copied && l.Type == "assistant":
+				coverage.AssistantLines++
+				coverage.Skipped.Copied++
+			case copied:
 			case l.Type == "system" && l.Subtype == "compact_boundary":
 				if inWindow {
 					st.boundary = true

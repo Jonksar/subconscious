@@ -522,9 +522,10 @@ func taskOfBranch(session, repo, branch, base string) task {
 	return t
 }
 
-// attributeSteps finds each step's task from its own cwd and branch. The repo
-// comes from the cwd's git files while they exist, else from the one repo whose
-// task_started rows name the branch; the base from task_started rows.
+// attributeSteps starts from each step's cwd and branch, then applies recorded
+// context sightings. The repo comes from the cwd's git files while they exist,
+// else from the one repo whose task_started rows name the branch; the base
+// comes from task_started rows.
 func (x *settleIndex) attributeSteps() {
 	bases, byBranch := map[string]string{}, map[string]map[string]bool{}
 	knownBase := map[string]bool{}
@@ -578,6 +579,28 @@ func (x *settleIndex) attributeSteps() {
 			bases[repo] = base
 		}
 		x.stepTask[i] = x.attributed(taskOfBranch(st.session, repo, branch, base))
+	}
+	for i, st := range x.in.steps {
+		id := x.stepTask[i].task
+		if row, ok := x.started[id]; !ok || row.Kind != "branch" || row.At > seconds(st.at) && row.Session == st.session {
+			continue
+		}
+		context, branchSeen := "", false
+		segment := x.segmentAt(st.session, seconds(st.at))
+		for _, row := range x.seen[st.session] {
+			if row.Segment != segment || row.At > seconds(st.at) && !slices.Contains(st.toolUses, row.extra.Step) {
+				continue
+			}
+			if row.Task == id {
+				branchSeen = true
+			}
+			if x.started[row.Task].Kind == "context" {
+				context = row.Task
+			}
+		}
+		if context != "" && !branchSeen {
+			x.stepTask[i] = stepTask{task: context}
+		}
 	}
 	x.dropBeforeTaskStart()
 }
@@ -990,7 +1013,7 @@ func (x *settleIndex) closed(c *settleCluster) bool {
 // settleLogic numbers the rules outcomes are settled by. It rises when a
 // change would settle an already written outcome differently. The ledger is
 // append-only, so the outcome is written again and the later row stands.
-const settleLogic = 2
+const settleLogic = 4
 
 // supersededEvent replaces the event of an outcome row a later row replaced.
 const supersededEvent = "outcome_superseded"

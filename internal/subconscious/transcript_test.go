@@ -14,7 +14,7 @@ import (
 // $1 at valueBook when the model is "m".
 func stepLine(id, model string, at time.Time, extra map[string]any) string {
 	row := map[string]any{
-		"type": "assistant", "timestamp": at, "sessionId": "s1", "cwd": "/work", "gitBranch": "feat/x",
+		"type": "assistant", "timestamp": at, "cwd": "/work", "gitBranch": "feat/x",
 		"message": map[string]any{"id": id, "model": model, "content": []map[string]any{{"type": "text", "text": "working"}},
 			"usage": map[string]any{"input_tokens": 0, "output_tokens": 0, "service_tier": "standard", "cache_creation_input_tokens": 800_000,
 				"cache_creation": map[string]any{"ephemeral_5m_input_tokens": 800_000}}},
@@ -335,5 +335,39 @@ func TestReadStepsAccountsForEveryAssistantLine(t *testing.T) {
 	}
 	if c.AssistantLines != c.Steps+c.Skipped.total() {
 		t.Fatalf("assistant lines %d != steps %d + skipped %d", c.AssistantLines, c.Steps, c.Skipped.total())
+	}
+}
+
+// A forked session's file opens with a copy of its parent's lines. They are
+// the parent's steps and are counted once, in the parent's file.
+func TestReadStepsCountsAForksCopiedHistoryOnce(t *testing.T) {
+	at := valueT0.Add(time.Minute)
+	own := map[string]any{"sessionId": "s1"}
+	parent := []string{stepLine("m1", "m", at, own), stepLine("m2", "m", at.Add(time.Minute), own)}
+	root := stepsRoot(t, parent, nil)
+	fork := append(slices.Clone(parent), stepLine("m3", "m", at.Add(2*time.Minute), map[string]any{"sessionId": "fork"}))
+	if err := os.WriteFile(filepath.Join(root, "p", "fork.jsonl"), []byte(strings.Join(fork, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	steps, coverage, err := readSteps(root, valueT0, valueT0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bySession := map[string]int{}
+	for _, st := range steps {
+		bySession[st.session]++
+	}
+	if len(steps) != 3 || bySession["s1"] != 2 || bySession["fork"] != 1 || coverage.Skipped.Copied != 2 {
+		t.Fatalf("steps by session = %v, copied %d", bySession, coverage.Skipped.Copied)
+	}
+	if coverage.AssistantLines != len(steps)+coverage.Skipped.total() {
+		t.Fatalf("%d lines are not %d steps + %d skipped", coverage.AssistantLines, len(steps), coverage.Skipped.total())
+	}
+	// With the parent's file gone, the copy is the only record and counts.
+	if err := os.Remove(filepath.Join(root, "p", "s1.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if steps, _, _ := readSteps(root, valueT0, valueT0.Add(time.Hour)); len(steps) != 3 {
+		t.Fatalf("%d steps once the parent's file is gone, want 3", len(steps))
 	}
 }

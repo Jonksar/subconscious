@@ -25,18 +25,34 @@ Each `SessionStart` opens a numbered segment in the session, including `startup`
 `resume`, `clear` and `compact`. Its `segment_started` ledger row records the source and, when supplied,
 the model. A prompt or tool hook without a prior segment opens segment 1 with cause `first-seen`.
 
-A task on a non-default Git branch is keyed by the repository's common Git directory and branch.
+A task on a non-default Git branch is normally keyed by the repository's common Git directory and branch.
 Linked worktrees on the same branch share a task. On the default branch, a detached HEAD or outside
 Git, the task is keyed by the session instead. Resolution reads `.git`, `HEAD`, `commondir`, loose refs
 and `packed-refs` without running Git. The default branch comes from `origin/HEAD`, falling back to an
 existing `main`, then `master`. If none resolves, any named branch is a branch task. Task IDs are
-SHA-256 hashes of those keys.
+SHA-256 hashes of those keys. The [shared-checkout rule](design/goal.md#assignment) can resolve a sighting
+to the context task instead. A linked worktree is identified by its `commondir` metadata, not merely a
+`.git` file, which separate Git directories and absorbed submodules also use. Expired cluster ownership
+is resolved before applying that rule. Eligibility uses the task resolved for the sighting without
+resolving it again when the clock advances.
 
 The workspace is the common Git directory, or the absolute working directory outside Git.
 `SUBCONSCIOUS_WORKSPACE_GROUP` overrides this label without changing task identity. The ledger records
 `task_started` once per task and `task_seen` once per task per segment, with the cluster the step belongs to.
 Observation follows the [off control](#which-prompts-are-researched) and skips gate worktrees. Prompt
 and tool events without a working directory record nothing.
+
+Settlement starts from each main or subagent step's recorded `cwd` and `gitBranch`. Recorded context-task
+sightings can override a branch label when no branch sighting applies to the step. A sighting applies
+only in the same segment, at or before the step, unless it names the step's tool use. This preserves
+context attribution even if another session registered the branch task after the step's timestamp.
+Unregistered tasks and work before a task's established start still follow the design's
+[Task](design/goal.md#task) contract.
+
+Transcript intake reads main and subagent files. Forked files can contain copied parent lines that
+still name the parent's `sessionId`. When that parent's main transcript file exists, intake skips
+those lines and reports assistant lines as `copied_from_parent_session`; without the parent file,
+it keeps the copies. Missing usage or prices leave cost unknown.
 
 Observation state lives in `contexts/<session>.json` and `tasks/<task-id>.json` under the state
 directory. A pending publication in `contract-pending.json` lets an interrupted write replay its ledger

@@ -2,6 +2,7 @@
 
 Original worker brief for `feat/price-all-steps`, plan section "S1". The `value` command below
 was removed in S9; the current report is [`subconscious estimate`](../../inventor-utility.md#rule-value).
+Current transcript intake follows [Sessions, segments and tasks](../../how-it-works.md#sessions-segments-and-tasks).
 
 ## Why
 

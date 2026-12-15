@@ -15,11 +15,10 @@ them and build fixtures by hand; with no such rows there are only system outcome
 `clusterReplay` (S3) gives clusters with sessions, segments (start times), tasks and admission
 groups. A main-agent step (from `readSteps`) belongs to a cluster when its session and time fall
 in one of the cluster's segments (segment = from its `segment_started` to the next one in that
-session), and to a task by `taskOf(session, step cwd, step branch)` computed from the step's own
-recorded `cwd` and `gitBranch` (add a pure variant of `taskOf` that takes the branch instead of
-reading `.git`, plus the base branch from the task's `task_started` row). Transcript history before
-the first segment is retained. Task-start authority, pre-contract steps and unassigned steps follow
-[Task](../../design/goal.md#task).
+session). Current transcript intake and task attribution follow
+[Sessions, segments and tasks](../../how-it-works.md#sessions-segments-and-tasks).
+Transcript history before the first segment is retained. Task-start authority, pre-contract steps
+and unassigned steps follow [Task](../../design/goal.md#task).
 
 ## Outcomes (`outcome_settled`, idempotent per logic version)
 
