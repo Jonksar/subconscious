@@ -1,8 +1,13 @@
 package subconscious
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // Work from before the contract's first row belongs to no window. A task it
@@ -259,5 +264,118 @@ func TestSettleCallBeforeOwnBranchRegistrationKeepsContextCohortUnknown(t *testi
 				settleNear(t, key+" total", row["usd"], 1)
 			}
 		})
+	}
+}
+
+// Asking the host about a task's acceptance costs a call each time. An open
+// task is asked again only after a wait that doubles with every check.
+func TestSettleAsksTheHostAboutAnOpenTaskWithADoublingWait(t *testing.T) {
+	f := newSettleFixture(t)
+	c := clusterID("s1", 1, settleT+10)
+	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskB, "feat/b", settleT+10, "s1"), taskSeen(taskB, "s1", 1, settleT+10),
+		map[string]any{"event": "cluster_started", "cluster": c, "session": "s1", "segment": 1, "period": 1, "holdout": false,
+			"tasks": []string{taskB}, "workspace": "/r", "at": settleT + 10},
+		map[string]any{"event": "task_admitted", "cluster": c, "task": taskB, "group": "open", "at": settleT + 10})
+	runner := &fakeRunner{}
+	asked := func() int {
+		n := 0
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "gh ") {
+				n++
+			}
+		}
+		return n
+	}
+	f.clock = settleT + 100
+	for _, step := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 1}, {10 * time.Minute, 1}, {6 * time.Minute, 2}, {20 * time.Minute, 2}, {11 * time.Minute, 3}, {59 * time.Minute, 3}, {2 * time.Minute, 4}} {
+		f.clock += step.after.Seconds()
+		f.settle(false, runner)
+		if got := asked(); got != step.want {
+			t.Fatalf("%v later the host was asked %d times, want %d", step.after, got, step.want)
+		}
+	}
+	f.clock = settleT + 10 + week - 60
+	before := asked()
+	f.settle(false, runner)
+	if got := asked(); got != before+1 {
+		t.Fatalf("before the window's end the host was asked %d more times, want 1", got-before)
+	}
+	before = asked()
+	f.clock += 120
+	run, _ := f.settle(false, runner)
+	checks := 0
+	for _, row := range run.rows {
+		if row["event"] == "acceptance_checked" && row["task"] == taskB {
+			checks++
+			if row["covered_to"] != f.clock {
+				t.Fatalf("window-end acceptance coverage = %v, want %v", row["covered_to"], f.clock)
+			}
+		}
+	}
+	if checks != 1 {
+		t.Fatalf("window-end acceptance checks = %d, want 1", checks)
+	}
+	if row := outcomesBy(run.rows)["system_acceptance "]; row["status"] != statusComplete || row["missing_tasks"] != 0 || row["tasks"] != 1 {
+		t.Fatalf("window-end acceptance = %v, want complete with no missing tasks", row)
+	}
+	f.clock += 60
+	f.settle(false, runner)
+	if asked() != before+1 {
+		t.Fatalf("at the window's end the host was asked %d more times; rows %v", asked()-before, run.rows)
+	}
+}
+
+type failingAcceptanceRunner struct {
+	fakeRunner
+	ghCalls int
+}
+
+func (r *failingAcceptanceRunner) run(dir string, timeout time.Duration, name string, args ...string) ([]byte, int, error) {
+	if name == "gh" && len(args) > 0 && args[0] == "api" {
+		r.ghCalls++
+		return nil, 1, nil
+	}
+	return r.fakeRunner.run(dir, timeout, name, args...)
+}
+
+func TestSettleBacksOffAfterFailedAcceptanceChecks(t *testing.T) {
+	f := newSettleFixture(t)
+	c := clusterID("s1", 1, settleT+10)
+	f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskB, "feat/b", settleT+10, "s1"), taskSeen(taskB, "s1", 1, settleT+10),
+		map[string]any{"event": "cluster_started", "cluster": c, "session": "s1", "segment": 1, "period": 1, "holdout": false,
+			"tasks": []string{taskB}, "workspace": "/r", "at": settleT + 10},
+		map[string]any{"event": "task_admitted", "cluster": c, "task": taskB, "group": "open", "at": settleT + 10})
+	runner := &failingAcceptanceRunner{}
+	for _, step := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 1}, {10 * time.Minute, 1}, {16 * time.Minute, 2}} {
+		f.clock = settleT + 100 + step.after.Seconds()
+		run, _ := f.settle(false, runner)
+		if runner.ghCalls != step.want {
+			t.Fatalf("%v after the first failed check the host was asked %d times, want %d", step.after, runner.ghCalls, step.want)
+		}
+		for _, row := range run.rows {
+			if row["event"] == "acceptance_checked" {
+				t.Fatalf("failed check gained acceptance coverage: %v", row)
+			}
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(f.a.state, "acceptance-checks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts map[string]struct {
+		At    float64 `json:"at"`
+		Tries int     `json:"tries"`
+	}
+	if err := json.Unmarshal(data, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if got := attempts[taskB]; got.Tries != 2 || got.At != f.clock {
+		t.Fatalf("persisted failed checks = %+v, want two tries last checked at %v", got, f.clock)
 	}
 }

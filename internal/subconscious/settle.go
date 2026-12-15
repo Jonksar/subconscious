@@ -220,20 +220,43 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 	x := newSettleIndex(in)
 	x.in.pending = a.pendingSpend(x)
 	// 1. Acceptance for open branch tasks of clusters not yet settled.
+	// Each check is a call to the host. A task is asked again only after a
+	// wait that doubles with every check, from acceptanceRetry up to a day,
+	// except when an acceptance outcome of its cluster is ready to be written
+	// and needs the answer now.
 	checked := map[string]bool{}
+	attempts := map[string]acceptanceAttempt{}
+	attemptsPath := filepath.Join(a.state, "acceptance-checks.json")
+	_ = readJSONOptional(attemptsPath, &attempts)
+	asked := false
 	for _, c := range x.clusters {
 		if x.settledCluster(c) {
 			continue
 		}
+		due := slices.ContainsFunc(x.outcomes(c), func(o pendingOutcome) bool {
+			return o.ended && !x.written[o.key] && strings.Contains(o.key, "_acceptance\x00")
+		})
 		for _, member := range c.Tasks {
 			if checked[member.Task] {
 				continue
 			}
+			last := attempts[member.Task]
+			if !due && now < last.At+last.wait() {
+				continue
+			}
 			checked[member.Task] = true
-			if row := x.acceptanceCheck(opts.runner, member.Task, now); row != nil {
+			row, called := x.acceptanceCheck(opts.runner, member.Task, now)
+			if called {
+				attempts[member.Task] = acceptanceAttempt{At: now, Tries: last.Tries + 1}
+				asked = true
+			}
+			if row != nil {
 				run.rows = append(run.rows, row)
 			}
 		}
+	}
+	if asked && !opts.dryRun {
+		_ = writeJSONAtomic(attemptsPath, attempts)
 	}
 	if len(run.rows) > 0 {
 		for _, row := range run.rows {
@@ -430,16 +453,34 @@ func (a app) pendingDelivery(session string) (map[string]bool, error) {
 	return pending, nil
 }
 
-// acceptanceCheck returns the acceptance_checked row for an open branch task, or nil.
-func (x *settleIndex) acceptanceCheck(r commandRunner, task string, now float64) map[string]any {
+// acceptanceRetry is the wait after a task's first acceptance check.
+const acceptanceRetry = 15 * time.Minute
+
+// acceptanceAttempt is when a task's acceptance was last asked of the host,
+// answered or not, and how many times it has been asked.
+type acceptanceAttempt struct {
+	At    float64 `json:"at"`
+	Tries int     `json:"tries"`
+}
+
+func (t acceptanceAttempt) wait() float64 {
+	if t.Tries == 0 {
+		return 0
+	}
+	return min(acceptanceRetry.Seconds()*math.Pow(2, float64(min(t.Tries-1, 10))), (24 * time.Hour).Seconds())
+}
+
+// acceptanceCheck returns the acceptance_checked row for an open branch task,
+// or nil, and whether it asked the host.
+func (x *settleIndex) acceptanceCheck(r commandRunner, task string, now float64) (map[string]any, bool) {
 	start, ok := x.started[task]
 	if !ok || start.Kind != "branch" || start.Repo == "" || r == nil {
-		return nil
+		return nil, false
 	}
 	from := start.At
 	for _, check := range x.accepts[task] {
 		if check.acceptedFlag() {
-			return nil
+			return nil, false
 		}
 		if to := check.extra.CoveredTo; to != nil && *to > from {
 			from = *to
@@ -447,14 +488,14 @@ func (x *settleIndex) acceptanceCheck(r commandRunner, task string, now float64)
 	}
 	result, err := checkAcceptance(r, start.Repo, start.Branch, start.Base, start.Head, start.At)
 	if err != nil {
-		return nil // a failed check writes nothing
+		return nil, true // a failed check writes no coverage row
 	}
 	row := map[string]any{"event": "acceptance_checked", "task": task, "accepted": result.accepted,
 		"covered_from": from, "covered_to": now, "source": "gh", "at": now}
 	if result.at != nil {
 		row["accepted_at"] = *result.at
 	}
-	return row
+	return row, true
 }
 
 // publishSettlement appends the rows not already in the ledger and marks the
