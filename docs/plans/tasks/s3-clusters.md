@@ -18,6 +18,9 @@ Settings come from `experiment.json` when present, else the defaults: admission 
 
 ## Rules, applied at every sighting (`recordSighting`) and segment start
 
+Sighting task identity follows [Sessions, segments and tasks](../../how-it-works.md#sessions-segments-and-tasks),
+including the design's shared-checkout rule.
+
 1. Close first: a cluster whose `admission_ends` and `window_ends` are both past is closed
    (`cluster_closed`, reason `complete`) the next time any hook touches it. Its tasks lose their
    owner. A context still pointing at it becomes unmeasured (`after-window`) until its next
@@ -31,9 +34,7 @@ Settings come from `experiment.json` when present, else the defaults: admission 
    - unowned: the task joins the cluster. Before `admission_ends` it is admitted
      (`task_admitted`, group `started`); after, it is a member without admission (logged as
      `task_admitted` with group `late`, so membership is still in the ledger);
-   - owned by another open cluster: collision. Write one `cluster_collided` naming both, close
-     both (`cluster_closed`, reason `collision`), mark every context of both clusters unmeasured
-     (`collision`). No further admission in either.
+   - owned by another open cluster: apply [Collisions](../../design/goal.md#assignment).
 4. `segment_started` in a context that is unmeasured or whose cluster has closed clears the
    context's cluster, so the next task step applies rule 2.
 5. A context task (kind `context`) follows the same rules; it can only ever be seen in its own
@@ -55,10 +56,10 @@ collided segment, after the last window, no segment yet} the number of sessions 
 Each as a hook sequence with a fake clock and as the same rows through `clusterReplay`; the two
 must agree.
 
-- First task step starts a cluster; a second session on the same branch joins it; one cluster.
+- First task step starts a cluster; a second session in the same linked worktree joins it; one cluster.
 - A compaction keeps the cluster; tasks continue into the new segment.
 - A task started inside the admission period is admitted `started`; one started after is `late`.
-- Session A on branch X, session B on branch Y, then B steps onto branch X: one
+- Session A on branch X, session B on branch Y, then B steps into X's linked worktree: one
   `cluster_collided`, both closed, both contexts unmeasured, B's next segment starts a new cluster.
 - After admission and window end, the next hook closes the cluster; the context is `after-window`
   until its next segment, which starts a new cluster that the still-open task joins.

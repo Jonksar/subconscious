@@ -522,9 +522,10 @@ func taskOfBranch(session, repo, branch, base string) task {
 	return t
 }
 
-// attributeSteps finds each step's task from its own cwd and branch. The repo
-// comes from the cwd's git files while they exist, else from the one repo whose
-// task_started rows name the branch; the base from task_started rows.
+// attributeSteps starts from each step's cwd and branch, then applies recorded
+// context sightings. The repo comes from the cwd's git files while they exist,
+// else from the one repo whose task_started rows name the branch; the base
+// comes from task_started rows.
 func (x *settleIndex) attributeSteps() {
 	bases, byBranch := map[string]string{}, map[string]map[string]bool{}
 	knownBase := map[string]bool{}
