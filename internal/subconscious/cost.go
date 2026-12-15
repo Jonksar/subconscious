@@ -106,7 +106,8 @@ func decodeStepUsage(raw json.RawMessage) *stepUsage {
 // part of the price cannot be established. When the usage lists iterations,
 // the cost is the sum over them, each at its own model; the "message"
 // iterations must add up to the top-level usage. read and write stay the
-// step's own model's rates, from the top-level usage.
+// step's own model's rates, using the top-level usage and substituting the
+// summed per-call cache split when it covers every cache write.
 func priceStep(model string, at time.Time, raw json.RawMessage, book priceBook) (apiCost, apiCost, apiCost, []stepPart) {
 	return priceStepUsage(model, at, decodeStepUsage(raw), book)
 }
