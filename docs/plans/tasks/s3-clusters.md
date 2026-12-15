@@ -59,8 +59,7 @@ must agree.
 - First task step starts a cluster; a second session in the same linked worktree joins it; one cluster.
 - A compaction keeps the cluster; tasks continue into the new segment.
 - A task started inside the admission period is admitted `started`; one started after is `late`.
-- Session A on branch X, session B on branch Y, then B steps into X's linked worktree: one
-  `cluster_collided`, both closed, both contexts unmeasured, B's next segment starts a new cluster.
+- Linked-worktree visits follow [Assignment](../../design/goal.md#assignment).
 - After admission and window end, the next hook closes the cluster; the context is `after-window`
   until its next segment, which starts a new cluster that the still-open task joins.
 - The hook path does not read the ledger (reuse S2's test).

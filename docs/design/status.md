@@ -33,7 +33,6 @@ change. The [delivery plan](../plans/goal-delivery.md) owns implementation work 
   terms, so it is not shown until the model has been fitted.
 - The old discard-window estimator is removed. Retained status displays, ledger retirements and
   manual commands follow [Persistence](../how-it-works.md#persistence).
-- The follow-up judge runs after about 10 main-agent tool calls; quiet sessions have no timeout.
 - Notes carry claim (≤600 characters), an `action` field ("the main agent should …") and sources.
 - Built-in sub-minds: existing-work, premise, known-failure, external-fact. Trigger words are
   written by hand.
