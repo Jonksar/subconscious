@@ -488,7 +488,7 @@ func (x *settleIndex) acceptanceCheck(r commandRunner, task string, now float64)
 	}
 	result, err := checkAcceptance(r, start.Repo, start.Branch, start.Base, start.Head, start.At)
 	if err != nil {
-		return nil, true // a failed check writes nothing
+		return nil, true // a failed check writes no coverage row
 	}
 	row := map[string]any{"event": "acceptance_checked", "task": task, "accepted": result.accepted,
 		"covered_from": from, "covered_to": now, "source": "gh", "at": now}
