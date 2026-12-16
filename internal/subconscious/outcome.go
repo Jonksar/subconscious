@@ -1104,23 +1104,9 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 		}
 		return apiCost{usd: *p, known: true}
 	}
-	assigned := map[string]bool{}
-	assignedFrom := 0.0
-	for _, r := range rows {
-		if r.Event == "cluster_started" {
-			assigned[r.Cluster] = true
-			if assignedFrom == 0 || r.At < assignedFrom {
-				assignedFrom = r.At
-			}
-		}
-	}
-	before := map[string]bool{}
 	for _, r := range rows {
 		if r.Event != "outcome_settled" {
 			continue
-		}
-		if len(r.extra.Window) == 2 && r.extra.Window[0] < assignedFrom {
-			before[r.Cluster] = true
 		}
 		switch r.Kind {
 		case "system_cost", "rule_cost":
@@ -1150,11 +1136,7 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 	}
 	// A rule's acceptance can settle while its cost still waits. Until the
 	// cost row is written the outcome has no arm and is not settled.
-	// An outcome of a cluster that began before the first assignment was
-	// written before settlement stopped settling those. It is not evidence.
-	return slices.DeleteFunc(out, func(o clusterOutcome) bool {
-		return before[o.Cluster] && !assigned[o.Cluster] || !o.system() && o.Arm == ""
-	})
+	return slices.DeleteFunc(out, func(o clusterOutcome) bool { return !o.system() && o.Arm == "" })
 }
 
 func clusterCovariates(rows []settleRow) map[string][]float64 {
