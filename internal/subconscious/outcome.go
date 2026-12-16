@@ -102,6 +102,7 @@ type settleCluster struct {
 	period      int
 	workspace   string
 	unmeasured  bool    // started while learning was off
+	assigned    bool    // has a cluster_started row, so a draw put it in an arm
 	censorAt    float64 // first collision or switch after its start; 0 for none
 	rules       []settleRow
 	lines       []int // contract rows about the cluster, for the inputs hash
@@ -141,6 +142,8 @@ type settleIndex struct {
 	bindings   []settleBinding
 	attempts   []settleAttempt
 	orphanJobs []settleRow
+	// assignedFrom is when the first cluster was assigned; 0 before any was.
+	assignedFrom float64
 }
 
 type settleBinding struct {
@@ -195,7 +198,10 @@ func newSettleIndex(in settleInput) *settleIndex {
 			if c := x.byID[row.Cluster]; c != nil {
 				c.holdout = row.Holdout != nil && *row.Holdout
 				c.unmeasured = row.Learning != nil && !*row.Learning
-				c.period, c.workspace = row.Period, row.Workspace
+				c.period, c.workspace, c.assigned = row.Period, row.Workspace, true
+				if x.assignedFrom == 0 || row.At < x.assignedFrom {
+					x.assignedFrom = row.At
+				}
 				c.createdLine = row.line
 				c.lines = append(c.lines, row.line)
 			}
@@ -928,7 +934,9 @@ func (x *settleIndex) window(c *settleCluster, from float64) (float64, string) {
 }
 
 func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
-	if c.unmeasured {
+	// A cluster that began before the first assignment has no start row: no
+	// draw put it in an arm, so it is not evidence.
+	if c.unmeasured || !c.assigned && c.Started < x.assignedFrom {
 		return nil
 	}
 	var out []pendingOutcome
@@ -1096,9 +1104,23 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 		}
 		return apiCost{usd: *p, known: true}
 	}
+	assigned := map[string]bool{}
+	assignedFrom := 0.0
+	for _, r := range rows {
+		if r.Event == "cluster_started" {
+			assigned[r.Cluster] = true
+			if assignedFrom == 0 || r.At < assignedFrom {
+				assignedFrom = r.At
+			}
+		}
+	}
+	before := map[string]bool{}
 	for _, r := range rows {
 		if r.Event != "outcome_settled" {
 			continue
+		}
+		if len(r.extra.Window) == 2 && r.extra.Window[0] < assignedFrom {
+			before[r.Cluster] = true
 		}
 		switch r.Kind {
 		case "system_cost", "rule_cost":
@@ -1128,7 +1150,11 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 	}
 	// A rule's acceptance can settle while its cost still waits. Until the
 	// cost row is written the outcome has no arm and is not settled.
-	return slices.DeleteFunc(out, func(o clusterOutcome) bool { return !o.system() && o.Arm == "" })
+	// An outcome of a cluster that began before the first assignment was
+	// written before settlement stopped settling those. It is not evidence.
+	return slices.DeleteFunc(out, func(o clusterOutcome) bool {
+		return before[o.Cluster] && !assigned[o.Cluster] || !o.system() && o.Arm == ""
+	})
 }
 
 func clusterCovariates(rows []settleRow) map[string][]float64 {

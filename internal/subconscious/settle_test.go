@@ -983,3 +983,38 @@ func TestAcceptanceCheckUsesOnlyGitHubREST(t *testing.T) {
 		})
 	}
 }
+
+// A cluster that began before the first assignment was never put in an arm:
+// settlement writes it no outcome, and one written earlier is not read.
+func TestSettleGivesNoOutcomeToAClusterFromBeforeTheFirstAssignment(t *testing.T) {
+	f := newSettleFixture(t)
+	early := clusterID("s0", 1, settleT-3600)
+	c := clusterID("s1", 1, settleT+10)
+	f.rows(segmentStarted("s0", 1, settleT-3700), taskStarted(taskB, "feat/b", settleT-3600, "s0"), taskSeen(taskB, "s0", 1, settleT-3600),
+		segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10),
+		map[string]any{"event": "cluster_started", "cluster": c, "session": "s1", "segment": 1, "period": 1, "holdout": false,
+			"tasks": []string{taskA}, "workspace": "/r", "at": settleT + 10},
+		map[string]any{"event": "task_admitted", "cluster": c, "task": taskA, "group": "open", "at": settleT + 10})
+	f.step("s0", "", "e1", settleT-3500, "feat/b", 2, "m")
+	f.step("s1", "", "m1", settleT+20, "feat/a", 1, "m")
+	run, _ := f.settle(false, &fakeRunner{})
+	for _, row := range run.rows {
+		if row["event"] == "outcome_settled" && row["cluster"] != c {
+			t.Fatalf("outcome for an unassigned cluster: %v", row)
+		}
+	}
+	if got := outcomesBy(run.rows); got["system_cost "] == nil {
+		t.Fatalf("no outcome for the assigned cluster: %v", run.rows)
+	}
+	f.rows(map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": early, "status": "complete", "holdout": false,
+		"period": 0, "usd": 2.0, "spend_usd": 0.0, "window": []float64{settleT - 3600, settleT - 3600 + week}, "at": settleT + 8*day})
+	rows, err := f.a.settleLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range settledOutcomes(rows) {
+		if o.Cluster != c {
+			t.Fatalf("read an outcome of an unassigned cluster: %+v", o)
+		}
+	}
+}
