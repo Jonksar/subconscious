@@ -495,6 +495,14 @@ func TestSettleWithoutRulesGivesSystemOutcomes(t *testing.T) {
 	settleNear(t, "usd", got["system_cost "]["usd"], 1.25)
 	// No research ran: the spend is a known 0, not unknown.
 	settleNear(t, "spend", got["system_cost "]["spend_usd"], 0)
+	report, coverage, err := f.a.reconcileDaysCoverage(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleNear(t, "measured", report.Steps[bucketMeasured].USD, 1.25)
+	if share := unmeasuredShare(coverage, report, nil); share == nil || *share != 0 {
+		t.Fatalf("unmeasured spend share = %v, want 0", share)
+	}
 }
 
 func TestReconcileBucketsSumToTotals(t *testing.T) {
@@ -997,6 +1005,14 @@ func TestSettleGivesNoOutcomeToAClusterFromBeforeTheFirstAssignment(t *testing.T
 		map[string]any{"event": "task_admitted", "cluster": c, "task": taskA, "group": "open", "at": settleT + 10})
 	f.step("s0", "", "e1", settleT-3500, "feat/b", 2, "m")
 	f.step("s1", "", "m1", settleT+20, "feat/a", 1, "m")
+	f.rows(map[string]any{"event": "started", "job": "early", "session": "s0", "agent": "research", "stimulus": "prompt", "at": settleT - 3400},
+		map[string]any{"event": "finished", "job": "early", "priced_calls": bill(.20), "at": settleT - 3300},
+		started("assigned", "research", "prompt", "", "", settleT+30),
+		map[string]any{"event": "finished", "job": "assigned", "priced_calls": bill(.10), "at": settleT + 40})
+	f.rows(attempt("binding", "early", "early-binding", settleT-3200, .03)...)
+	f.rows(attempt("judge", "early", "early-judge", settleT-3100, .004)...)
+	f.rows(attempt("binding", "assigned", "assigned-binding", settleT+50, .02)...)
+	f.rows(attempt("judge", "assigned", "assigned-judge", settleT+70, .003)...)
 	run, _ := f.settle(false, &fakeRunner{})
 	for _, row := range run.rows {
 		if row["event"] == "outcome_settled" && row["cluster"] != c {
@@ -1005,6 +1021,26 @@ func TestSettleGivesNoOutcomeToAClusterFromBeforeTheFirstAssignment(t *testing.T
 	}
 	if got := outcomesBy(run.rows); got["system_cost "] == nil {
 		t.Fatalf("no outcome for the assigned cluster: %v", run.rows)
+	}
+	report, coverage, err := f.a.reconcileDaysCoverage(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleNear(t, "outside", report.Steps[bucketOutside].USD, 2)
+	settleNear(t, "measured", report.Steps[bucketMeasured].USD, 1)
+	settleNear(t, "total", report.StepTotal.USD, 3)
+	if share := unmeasuredShare(coverage, report, nil); share == nil || math.Abs(*share-2.0/3) > 1e-12 {
+		t.Fatalf("unmeasured spend share = %v, want 2/3", share)
+	}
+	for bucket, usd := range map[string]float64{
+		"no cluster: research after the windows": .20,
+		"no cluster: binding after the windows":  .03,
+		"no cluster: judge after the windows":    .004,
+		"operating":                              .12, "learning": .003,
+	} {
+		if got := report.Spend[bucket]; got == nil || !closeTo(got.USD, usd) || got.UnknownCalls != 0 {
+			t.Errorf("%s = %+v, want $%.3f with no unknown calls", bucket, got, usd)
+		}
 	}
 	f.rows(map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": early, "status": "complete", "holdout": false,
 		"period": 0, "usd": 2.0, "spend_usd": 0.0, "window": []float64{settleT - 3600, settleT - 3600 + week}, "at": settleT + 8*day})

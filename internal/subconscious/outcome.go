@@ -933,10 +933,12 @@ func (x *settleIndex) window(c *settleCluster, from float64) (float64, string) {
 	return to, statusComplete
 }
 
+func (x *settleIndex) measured(c *settleCluster) bool {
+	return !c.unmeasured && (c.assigned || c.Started >= x.assignedFrom)
+}
+
 func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
-	// A cluster that began before the first assignment has no start row: no
-	// draw put it in an arm, so it is not evidence.
-	if c.unmeasured || !c.assigned && c.Started < x.assignedFrom {
+	if !x.measured(c) {
 		return nil
 	}
 	var out []pendingOutcome

@@ -739,7 +739,7 @@ func (x *settleIndex) stepBucket(session string, at float64) string {
 
 // inWindow reports whether at falls in a measured window of c.
 func (x *settleIndex) inWindow(c *settleCluster, at float64) bool {
-	if c.unmeasured {
+	if !x.measured(c) {
 		return false
 	}
 	if to, _ := x.window(c, c.Started); at >= c.Started && at < to {
