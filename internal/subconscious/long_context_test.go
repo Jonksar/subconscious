@@ -66,8 +66,13 @@ func TestPriceStepPricesIterationsWithoutAggregateTierRate(t *testing.T) {
 		{"unsupported service tier", func(u map[string]any) { u["service_tier"] = "priority" }, false},
 		{"unsupported geography", func(u map[string]any) { u["inference_geo"] = "us" }, false},
 		{"unsupported speed", func(u map[string]any) { u["speed"] = "fast" }, false},
-		{"inconsistent cache split", func(u map[string]any) {
+		// The host reports only the first call's split at the top level.
+		{"top-level split covers the first call only", func(u map[string]any) {
 			u["cache_creation"] = map[string]any{"ephemeral_1h_input_tokens": 1_000}
+		}, true},
+		{"per-call splits do not account for the cache writes", func(u map[string]any) {
+			u["cache_creation"] = map[string]any{"ephemeral_1h_input_tokens": 1_000}
+			u["iterations"].([]map[string]any)[1]["cache_creation"] = map[string]any{"ephemeral_1h_input_tokens": 500}
 		}, false},
 		{"message totals differ", func(u map[string]any) { u["output_tokens"] = 19 }, false},
 	} {

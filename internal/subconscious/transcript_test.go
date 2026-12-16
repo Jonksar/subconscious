@@ -240,6 +240,22 @@ func TestPriceStepPricesEachIterationAtItsOwnModel(t *testing.T) {
 	if cost, _, _, parts := priceStep("m", valueT0, raw, valueBook); cost.known || cost.usd != 0 || len(parts) != 3 || parts[1].cost.known || !parts[0].cost.known {
 		t.Fatalf("unpriced advisor: cost = %+v parts = %+v, want unknown with only the advisor part unknown", cost, parts)
 	}
+	// The host's top-level cache split covers only the first call of a step.
+	// The per-call entries still add up to the totals, so the step is priced
+	// from them and costs the same.
+	hostShape := advisorUsage(661)
+	hostShape["cache_creation"] = map[string]any{"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 3756}
+	rawHost, _ := json.Marshal(hostShape)
+	if got, read, write, parts := priceStep("m", valueT0, rawHost, advisorBook); !got.known || !near(got.usd, first+last+advisor) ||
+		!read.known || !near(read.usd, .1/1e6) || write.known || len(parts) != 3 || !parts[2].cost.known {
+		t.Fatalf("first-call-only split: cost = %+v read = %+v write = %+v parts = %+v, want %v", got, read, write, parts, first+last+advisor)
+	}
+	// Without per-call entries that account for the cache writes, it stays unknown.
+	delete(hostShape, "iterations")
+	rawBare, _ := json.Marshal(hostShape)
+	if got, _, _, _ := priceStep("m", valueT0, rawBare, advisorBook); got.known {
+		t.Fatalf("a cache split that does not add up was priced without per-call entries: %+v", got)
+	}
 	mismatch, _ := json.Marshal(advisorUsage(660))
 	if cost, _, _, _ := priceStep("m", valueT0, mismatch, advisorBook); cost.known {
 		t.Fatalf("iterations that do not sum to the usage were priced: %+v", cost)
