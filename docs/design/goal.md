@@ -89,8 +89,9 @@ withheld.
 - **Unmeasured work.** In a context that never resets, work after the last outcome window is
   unmeasured. Until a reset it runs as if learning were off, as [[#Switch]] describes. Nothing is
   withheld or held out where nothing is measured. The cluster-size check reports this spend per arm.
-  A cluster without an assignment record is unmeasured if it began before the first recorded
-  cluster assignment. It gets no outcome, and readers ignore any outcome previously written for it.
+  When the ledger records assignments, a replayed cluster needs its own assignment record to count.
+  Without one, its spend remains in the totals as unmeasured work. Settlement writes no outcome for
+  it, and readers ignore earlier outcomes for it, regardless of when the cluster began.
   This rule leaves ledgers with no recorded cluster assignments unchanged.
 - **Leakage.** Memory, shared files and summaries are channels outside the context, and they still
   leak. See [[#System]].

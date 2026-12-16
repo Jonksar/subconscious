@@ -126,24 +126,23 @@ type stepTask struct {
 }
 
 type settleIndex struct {
-	in         settleInput
-	clusters   []*settleCluster
-	byID       map[string]*settleCluster
-	owner      map[segKey]string
-	segStarts  map[string][]settleRow // segment_started per session, in ledger order
-	started    map[string]settleRow   // first task_started per task
-	seen       map[string][]settleRow // task_seen rows per session
-	jobs       map[string]*settleJob
-	jobOrder   []string
-	stepTask   []stepTask // parallel to in.steps
-	written    map[string]bool
-	accepts    map[string][]settleRow // acceptance_checked per task
-	switches   []settleRow
-	bindings   []settleBinding
-	attempts   []settleAttempt
-	orphanJobs []settleRow
-	// assignedFrom is when the first cluster was assigned; 0 before any was.
-	assignedFrom float64
+	in             settleInput
+	clusters       []*settleCluster
+	byID           map[string]*settleCluster
+	owner          map[segKey]string
+	segStarts      map[string][]settleRow // segment_started per session, in ledger order
+	started        map[string]settleRow   // first task_started per task
+	seen           map[string][]settleRow // task_seen rows per session
+	jobs           map[string]*settleJob
+	jobOrder       []string
+	stepTask       []stepTask // parallel to in.steps
+	written        map[string]bool
+	accepts        map[string][]settleRow // acceptance_checked per task
+	switches       []settleRow
+	bindings       []settleBinding
+	attempts       []settleAttempt
+	orphanJobs     []settleRow
+	hasAssignments bool
 }
 
 type settleBinding struct {
@@ -195,9 +194,7 @@ func newSettleIndex(in settleInput) *settleIndex {
 				c.createdLine = row.line
 			}
 		case "cluster_started":
-			if x.assignedFrom == 0 || row.At < x.assignedFrom {
-				x.assignedFrom = row.At
-			}
+			x.hasAssignments = true
 			if c := x.byID[row.Cluster]; c != nil {
 				c.holdout = row.Holdout != nil && *row.Holdout
 				c.unmeasured = row.Learning != nil && !*row.Learning
@@ -934,7 +931,7 @@ func (x *settleIndex) window(c *settleCluster, from float64) (float64, string) {
 }
 
 func (x *settleIndex) measured(c *settleCluster) bool {
-	return !c.unmeasured && (c.assigned || c.Started >= x.assignedFrom)
+	return !c.unmeasured && (c.assigned || !x.hasAssignments)
 }
 
 func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {

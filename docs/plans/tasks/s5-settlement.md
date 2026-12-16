@@ -25,7 +25,7 @@ and unassigned steps follow [Task](../../design/goal.md#task).
 Each outcome records the `settleLogic` version that wrote it. When that version increases,
 settlement appends a replacement for each older outcome. It never rewrites the ledger. Readers
 keep the last row for each kind, cluster, agent and stimulus, marking earlier rows
-`outcome_superseded` in memory. The pre-assignment exclusion in
+`outcome_superseded` in memory. The assignment requirement in
 [Cluster](../../design/goal.md#cluster) also applies to previously written outcomes.
 An ended outcome waiting for an active job's spend keeps its previous row until settlement can
 append the replacement.

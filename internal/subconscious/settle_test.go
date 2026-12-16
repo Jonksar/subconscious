@@ -1069,7 +1069,7 @@ func TestSettleGivesNoOutcomeToAClusterFromBeforeTheFirstAssignment(t *testing.T
 	}
 }
 
-func TestSettleUsesUnmatchedStartAsFirstAssignment(t *testing.T) {
+func TestSettleRequiresAssignmentEvenAfterUnmatchedStart(t *testing.T) {
 	for _, laterMatched := range []bool{false, true} {
 		t.Run(fmt.Sprintf("later-matched=%t", laterMatched), func(t *testing.T) {
 			f := newSettleFixture(t)
@@ -1089,35 +1089,41 @@ func TestSettleUsesUnmatchedStartAsFirstAssignment(t *testing.T) {
 				started("post", "research", "prompt", "", "", settleT+120),
 				map[string]any{"event": "finished", "job": "post", "priced_calls": bill(.10), "at": settleT + 130})
 			run, _ := f.settle(false, &fakeRunner{})
-			found := false
 			for _, row := range run.rows {
-				if row["event"] != "outcome_settled" {
-					continue
-				}
-				if row["cluster"] == early {
-					t.Errorf("outcome before unmatched assignment: %v", row)
-				}
-				if row["cluster"] == post && row["kind"] == "system_cost" {
-					found = true
-					settleNear(t, "post-assignment cost", row["usd"], 1)
+				if row["event"] == "outcome_settled" && (row["cluster"] == early || row["cluster"] == post) {
+					t.Errorf("outcome without recorded assignment: %v", row)
 				}
 			}
-			if !found {
-				t.Fatal("no cost outcome after unmatched assignment")
+			// A previous version settled this replay-only cluster despite its later start.
+			f.rows(map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": post,
+				"status": statusCensored, "usd": 1, "window": []float64{settleT + 100, settleT + day}})
+			ledger, err := f.a.readLedgerStrict()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := liveProgress(ledger); p.Censored != 0 {
+				t.Fatalf("dashboard counted unassigned truncation: %+v", p)
+			}
+			rows, err := f.a.settleLedger()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range settledOutcomes(rows) {
+				if o.Cluster == post {
+					t.Fatal("estimate counted unassigned truncation")
+				}
 			}
 			report, coverage, err := f.a.reconcileDaysCoverage(10)
 			if err != nil {
 				t.Fatal(err)
 			}
-			settleNear(t, "outside", report.Steps[bucketOutside].USD, 2)
-			settleNear(t, "measured", report.Steps[bucketMeasured].USD, 1)
-			if share := unmeasuredShare(coverage, report, nil); share == nil || math.Abs(*share-2.0/3) > 1e-12 {
-				t.Fatalf("unmeasured spend share = %v, want 2/3", share)
+			settleNear(t, "outside", report.Steps[bucketOutside].USD, 3)
+			settleNear(t, "total", report.StepTotal.USD, 3)
+			if share := unmeasuredShare(coverage, report, nil); share == nil || *share != 1 {
+				t.Fatalf("unmeasured spend share = %v, want 1", share)
 			}
-			for bucket, usd := range map[string]float64{"no cluster: research after the windows": .20, "operating": .10} {
-				if got := report.Spend[bucket]; got == nil || !closeTo(got.USD, usd) || got.UnknownCalls != 0 {
-					t.Errorf("%s = %+v, want $%.2f with no unknown calls", bucket, got, usd)
-				}
+			if got := report.Spend["no cluster: research after the windows"]; got == nil || !closeTo(got.USD, .30) || got.UnknownCalls != 0 {
+				t.Errorf("unmeasured research = %+v, want $0.30 with no unknown calls", got)
 			}
 			path := filepath.Join(f.a.state, "ledger.jsonl")
 			before, err := os.ReadFile(path)
