@@ -257,8 +257,8 @@ func (d *checkData) spendSupport(sc checkScope) checkResult {
 	for _, rows := range periods {
 		n := 0
 		for _, i := range rows {
-			o := d.outcomes[i]
-			if o.treated() && o.Status != statusMissing {
+			// The same rows the spend rate is taken over.
+			if d.outcomes[i].treated() && d.informsCost(i) {
 				n++
 			}
 		}
