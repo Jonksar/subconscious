@@ -156,7 +156,9 @@ func newDesign(rows []obsRow) (*design, error) {
 		if !o.Missing && (o.Value < 0 || math.IsNaN(o.Value) || math.IsInf(o.Value, 0)) {
 			return nil, fmt.Errorf("model: row %d needs a finite nonnegative value, got %v", i, o.Value)
 		}
-		if !o.Missing && o.Value == 0 {
+		// A censored value is a lower bound, and a bound of 0 holds for
+		// every cost: it says nothing and is no zero-valued observation.
+		if !o.Missing && !o.Censored && o.Value == 0 {
 			d.unsupported[o.Child] = zeroCostReason
 		}
 		if o.Trials < 0 || o.Successes < 0 || o.Successes > o.Trials {
@@ -192,8 +194,9 @@ func newDesign(rows []obsRow) (*design, error) {
 	}
 	d.byChild = make([][]int, len(d.children))
 	for _, o := range rows {
+		missing := o.Missing || o.Censored && o.Value == 0 // a bound of 0 contributes nothing
 		r := designRow{overall: o.Child == "", treated: o.Treated, child: -1, parent: -1, block: bi[o.Block],
-			unit: ui[o.Unit], cell: wi[cellKey(o)], censored: o.Censored && !o.Missing, missing: o.Missing,
+			unit: ui[o.Unit], cell: wi[cellKey(o)], censored: o.Censored && !missing, missing: missing,
 			successes: o.Successes, trials: o.Trials, x: o.Covariates, unsupported: d.unsupported[o.Child] != ""}
 		if !r.missing && o.Value > 0 {
 			r.logY = math.Log(o.Value)

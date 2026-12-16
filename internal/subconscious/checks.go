@@ -369,7 +369,8 @@ func (d *checkData) evidenceRows(sc checkScope, recent int) []int {
 
 func (d *checkData) unsupportedCost(sc checkScope) bool {
 	for _, i := range sc.rows {
-		if d.outcomes[i].Status != statusMissing && d.outcomes[i].USD == 0 {
+		// A censored 0 is a lower bound that says nothing, not a zero cost.
+		if d.outcomes[i].Status == statusComplete && d.outcomes[i].USD == 0 {
 			return true
 		}
 	}
