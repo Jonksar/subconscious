@@ -379,6 +379,12 @@ func (d *checkData) unsupportedCost(sc checkScope) bool {
 
 func (d *checkData) observed(i int) bool { return d.outcomes[i].Status != statusMissing }
 
+// informsCost reports whether outcome i says anything about its cost. A
+// censored 0 is a lower bound that holds for every cost, so it does not.
+func (d *checkData) informsCost(i int) bool {
+	return d.observed(i) && !(d.outcomes[i].Status == statusCensored && d.outcomes[i].USD == 0)
+}
+
 func (d *checkData) ratioDraws(rows []int, value, total func(int) float64, rate bool, seed uint64) ([]float64, float64) {
 	byCluster := map[string][2]float64{}
 	for _, i := range rows {
@@ -1167,7 +1173,7 @@ func (d *checkData) power(sc checkScope) checkResult {
 	// the recorded bound (censoredNormalVariance). Dropping them would remove
 	// the long windows from the tail and overstate power; taking their bounds
 	// as exact would understate the spread.
-	a := d.arms(sc.rows, d.observed)
+	a := d.arms(sc.rows, d.informsCost)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {
 		return result("power", sc.name, sc.keep, ev, []part{d.tooFew(a)})

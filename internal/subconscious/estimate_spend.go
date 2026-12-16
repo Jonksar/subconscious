@@ -137,6 +137,15 @@ func comparisonSpend(rows []clusterOutcome, d *design, o modelOptions, fit *mode
 				if !row.watching().known || !row.Operating.known || treatedRow(r) && !sumCosts(active(r)).known {
 					return spendTerms{}, "an operating cost is unknown"
 				}
+			}
+			// An outcome cut short before any cost was observed has no cost
+			// to complete its spend from. Under uninformative censoring it
+			// would have gone on like the others, so the rate and the
+			// watching mean are taken over the others.
+			if row.Status == statusCensored && row.USD == 0 {
+				continue
+			}
+			if !system {
 				watchRows = append(watchRows, r)
 			}
 			if treatedRow(r) && row.Status != statusMissing && !(o.IgnoreCensoring && row.Status == statusCensored) {
