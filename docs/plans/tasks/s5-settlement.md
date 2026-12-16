@@ -25,10 +25,12 @@ and unassigned steps follow [Task](../../design/goal.md#task).
 Each outcome records the `settleLogic` version that wrote it. When that version increases,
 settlement appends a replacement for each older outcome. It never rewrites the ledger. Readers
 keep the last row for each kind, cluster, agent and stimulus, marking earlier rows
-`outcome_superseded` in memory. An ended outcome waiting for an active job's spend keeps its
-previous row until settlement can append the replacement.
+`outcome_superseded` in memory. The pre-assignment exclusion in
+[Cluster](../../design/goal.md#cluster) also applies to previously written outcomes.
+An ended outcome waiting for an active job's spend keeps its previous row until settlement can
+append the replacement.
 
-For every closed cluster, and for clusters cut by a collision or `learning_switched`:
+For every measured cluster that has closed or was cut by a collision or `learning_switched`:
 
 - `system_cost`: sum of step cost over all the cluster's steps in [cluster start, start + H).
   `spend_usd`: all sub-mind spend in the cluster in that window (research, binding, judge and

@@ -380,9 +380,8 @@ type ledgerRow struct {
 }
 
 // hideStaleOutcomes renames the outcome rows no reader may count: an older
-// row for an outcome written again, and every outcome of a cluster that began
-// before the first assignment. Such a cluster has no start row, no draw put
-// it in an arm, and an outcome written for it earlier is not evidence.
+// row for an outcome written again, and every outcome of a cluster with no
+// cluster_started row that began before the earliest cluster_started timestamp.
 func hideStaleOutcomes(rows []*ledgerRow) {
 	assigned := map[string]bool{}
 	assignedFrom := 0.0

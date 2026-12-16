@@ -183,7 +183,7 @@ sub-mind.
 ### Persistence
 
 A rule is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`).
-A rule's value comes from the [experiment](#assignment): settlement writes each closed cluster's
+A rule's value comes from the [experiment](#assignment): settlement writes each measured closed cluster's
 outcomes, and `subconscious estimate` fits them into the system saving N and each rule's G, C and U
 with 90% intervals. Learning cost also has a seeded Bayesian-bootstrap 90% interval over settled
 rule clusters; an unknown cluster value keeps it unknown. A number is labelled trusted only when every
