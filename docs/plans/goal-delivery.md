@@ -241,7 +241,7 @@ censors both clusters at the same moment; binder cost splits over handled rules;
 research is learning cost; settling twice under the same logic writes nothing new.
 
 Live check: `subconscious settle --dry-run` over the live state prints outcomes for the oldest
-closed clusters, and three are checked by hand against the transcripts.
+measured closed clusters, and three are checked by hand against the transcripts.
 
 ### S6. The model
 
@@ -441,7 +441,7 @@ orchestrator on this machine's live state and reported with its evidence at each
   binding, judging, stimulus evaluation, writers) equals operating cost plus learning cost plus
   spend attributed to no cluster, with the last reported by cause. Unknown calls are counted, not
   dropped.
-- A4 (S5): every closed cluster has all its outcomes settled as complete, censored or missing.
+- A4 (S5): every measured closed cluster has all its outcomes settled as complete, censored or missing.
   None is absent.
 
 **Accuracy.**
