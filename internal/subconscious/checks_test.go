@@ -1262,6 +1262,47 @@ func TestZeroCostChecksStayUnknownAndSerialize(t *testing.T) {
 	}
 }
 
+func TestClusterCostConcentrationSerializes(t *testing.T) {
+	const clusters = 32
+	s := quickCheckSettings()
+	for _, tc := range []struct {
+		name     string
+		positive int
+		status   checkStatus
+		share    float64
+	}{
+		{"all censored at zero", 0, checkNotShown, 0},
+		{"even costs with one censored zero", clusters - 1, checkPass, 1.0 / (clusters - 1)},
+		{"one positive cost", 1, checkFail, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outcomes := make([]clusterOutcome, clusters)
+			for i := range outcomes {
+				outcomes[i] = clusterOutcome{Cluster: fmt.Sprint(i), Period: 1, Status: statusCensored}
+				if i < tc.positive {
+					outcomes[i].Status, outcomes[i].USD = statusComplete, 1
+				}
+			}
+			report := newCheckReport(outcomes, runChecks(outcomes, nil, s), s)
+			if _, err := json.Marshal(report); err != nil {
+				t.Errorf("check report does not serialize: %v", err)
+			}
+			for _, result := range report.Checks {
+				if result.Name != "cluster size" {
+					continue
+				}
+				share, shown := result.Evidence["top cluster share"]
+				if result.Status != tc.status || shown != (tc.positive > 0) || share != tc.share ||
+					result.Evidence["clusters"] != clusters || result.Evidence["effective clusters"] != clusters {
+					t.Fatalf("cluster size = %+v, want %s and share %v across %d clusters", result, tc.status, tc.share, clusters)
+				}
+				return
+			}
+			t.Fatal("cluster size check missing")
+		})
+	}
+}
+
 func TestAcceptanceGuardUsesSelectedPeriodCohortsAndMissingTasks(t *testing.T) {
 	d := balanceFixture(t, 31, nil, func(arm, cluster int, row *clusterOutcome, extra map[string]any) {
 		row.Period = 1

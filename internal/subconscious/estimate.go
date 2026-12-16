@@ -23,8 +23,8 @@ package subconscious
 // same moment as its cost, so the recorded spend is a lower bound too. One
 // assumption covers both: within the window, sub-mind spend accrues in
 // proportion to main-agent cost, so the unobserved remainder of the window
-// would have added the same fraction to each. A truncated row's full spend is
-// therefore its recorded spend times its cost completion factor
+// would have added the same fraction to each. With a positive cost bound,
+// full spend is therefore its recorded spend times its cost completion factor
 // E[cost | cost > recorded, θ, cluster and workspace-period terms] / recorded,
 // taken from the same posterior draw of the cost model (multilevel.go,
 // completion), which already models the censored cost under uninformative
@@ -32,6 +32,7 @@ package subconscious
 // the rows' completed spend and cost, so imputation and sampling uncertainty
 // are both carried. A missing outcome has no cost to rate its spend by and is
 // left out of the rate under the missing-data assumption.
+// Zero-bound truncations follow the exclusions in estimate_spend.go.
 //
 // Draw names: G/<rule>, C/<rule>, U/<rule>, A/<rule>/<prior>, A/system/<prior>,
 // N/gross, S, N.

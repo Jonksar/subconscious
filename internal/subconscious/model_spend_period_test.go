@@ -3,6 +3,7 @@ package subconscious
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -263,5 +264,43 @@ func setTreated(fit *modelFit, n int, means map[string]float64) {
 		for j := range n {
 			fit.treated[name][j] = mean
 		}
+	}
+}
+
+// An outcome cut short before any cost was observed has no cost to complete
+// its spend from: the rate and the watching mean are taken over the others,
+// and the comparison's spend stays known.
+func TestModelSpendLeavesOutAnOutcomeCutShortAtZero(t *testing.T) {
+	watch, withheld, none := apiCost{known: true, usd: 2}, apiCost{known: true, usd: 3}, apiCost{known: true}
+	rows := []clusterOutcome{
+		{Cluster: "a", Period: 1, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusCensored, USD: 10, Watching: &watch, Operating: apiCost{known: true, usd: 6}},
+		{Cluster: "system1", Period: 1, Status: statusComplete, USD: 40, Spend: apiCost{known: true, usd: 2}},
+		{Cluster: "c", Period: 1, Agent: "m", Stimulus: "s", Arm: armWithheld, Status: statusComplete, USD: 30, Watching: &withheld, Operating: withheld},
+	}
+	spend := func(rows []clusterOutcome) (float64, bool) {
+		d, err := newModelDesign(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.predict(1)
+		o := defaultModelOptions()
+		o.Chains, o.Draws, o.TargetPeriod = 1, 4000, 1
+		fit := &modelFit{drawSet: drawSet{Draws: map[string][]float64{"G/m/s": make([]float64, o.Draws)}}, Unknown: map[string]string{}, completion: map[int][]float64{0: make([]float64, o.Draws)}}
+		for j := range o.Draws {
+			fit.Draws["G/m/s"][j], fit.completion[0][j] = 60, 2
+		}
+		setTreated(fit, o.Draws, map[string]float64{"m/s": 20})
+		addSpend(rows, d, o, fit)
+		mean, _, _, known := fit.summary("C/m/s")
+		if !known {
+			t.Fatalf("spend unknown: %q", fit.Unknown["C/m/s"])
+		}
+		return mean, known
+	}
+	want, _ := spend(rows)
+	cut := clusterOutcome{Cluster: "z", Period: 1, Agent: "m", Stimulus: "s", Arm: armDelivered, Status: statusCensored, Watching: &none, Operating: none}
+	got, _ := spend(append(slices.Clone(rows), cut))
+	if math.Abs(got-want) > 0.12 {
+		t.Fatalf("spend with an outcome cut short at zero = %.4f, want %.4f as without it", got, want)
 	}
 }

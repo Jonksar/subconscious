@@ -17,12 +17,13 @@ import (
 // few expensive rows dominate. Each row's rate, its spend per dollar of its
 // cost, is light-tailed, so the rate is the Bayesian-bootstrap mean of the
 // rows' rates, one weight vector per posterior draw, and the cost model
-// carries the tail. A truncated row's spend and cost stop at the same moment,
-// so its observed rate is its full rate. Missing outcomes, whose cost is
-// unobserved, are left out of the rate under the missing-data assumption. A
-// rule's watching spend, which does not follow its cost, stays a bootstrap
-// mean over all of its rows, completed for truncated rows, with the same
-// weights. The system's spend is the rate over non-holdout rows times the
+// carries the tail. For a truncated row with a positive cost bound, spend and
+// cost stop together, so its observed rate is its full rate.
+// Missing outcomes, whose cost is unobserved, are left out of the rate under
+// the missing-data assumption. A rule's watching spend, which does not follow
+// its cost, stays a bootstrap
+// mean over the rows selected by comparisonSpend, with completion and the
+// same weights. The system's spend is the rate over non-holdout rows times the
 // treated mean, scaled by the non-holdout share 1 − h as the gross saving is.
 //
 // An unsettled target period has no rows: each draw then takes the rate and
@@ -123,7 +124,7 @@ func comparisonSpend(rows []clusterOutcome, d *design, o modelOptions, fit *mode
 	var sources []spendTerms
 	for _, idx := range periods {
 		// The rows of the rate (treated, observed cost) and of the watching
-		// mean (every rule row; none for the system).
+		// mean (rule rows; none for the system), with the exclusions below.
 		var used, watchRows []int
 		for _, r := range idx {
 			row := rows[r]
@@ -137,6 +138,15 @@ func comparisonSpend(rows []clusterOutcome, d *design, o modelOptions, fit *mode
 				if !row.watching().known || !row.Operating.known || treatedRow(r) && !sumCosts(active(r)).known {
 					return spendTerms{}, "an operating cost is unknown"
 				}
+			}
+			// An outcome cut short before any cost was observed has no cost
+			// to complete its spend from. Under uninformative censoring it
+			// would have gone on like the others, so the rate and the
+			// watching mean are taken over the others.
+			if row.Status == statusCensored && row.USD == 0 {
+				continue
+			}
+			if !system {
 				watchRows = append(watchRows, r)
 			}
 			if treatedRow(r) && row.Status != statusMissing && !(o.IgnoreCensoring && row.Status == statusCensored) {

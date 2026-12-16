@@ -65,7 +65,7 @@ type checkSettings struct {
 	CohortMargin      float64 // share of mean cluster cost, 0.10
 	SensitivityMargin float64 // share of mean cluster cost, 0.10
 	MinPerArm         int     // minimum cohorts per arm, 30
-	// MinSpendRows is the fewest treated outcomes with an observed cost a
+	// MinSpendRows is the fewest treated outcomes that inform cost a
 	// source period needs before C, U, S and N are shown: below it their
 	// intervals under-cover in simulation (docs/plans/goal-delivery.md, S6).
 	MinSpendRows      int
@@ -238,7 +238,7 @@ func runChecks(outcomes []clusterOutcome, rows []settleRow, s checkSettings) []c
 const minSpendRows = 15
 
 // spendSupport shows the spend quantities only when every source period of
-// the spend rate has at least MinSpendRows treated outcomes with an observed
+// the spend rate has at least MinSpendRows treated outcomes that inform
 // cost (estimate_spend.go): with fewer, the bootstrapped rate's interval, and
 // with it those of C, U, S and N, cover the truth less often than nominal.
 func (d *checkData) spendSupport(sc checkScope) checkResult {
@@ -257,8 +257,8 @@ func (d *checkData) spendSupport(sc checkScope) checkResult {
 	for _, rows := range periods {
 		n := 0
 		for _, i := range rows {
-			o := d.outcomes[i]
-			if o.treated() && o.Status != statusMissing {
+			// The same rows the spend rate is taken over.
+			if d.outcomes[i].treated() && d.informsCost(i) {
 				n++
 			}
 		}
@@ -369,7 +369,8 @@ func (d *checkData) evidenceRows(sc checkScope, recent int) []int {
 
 func (d *checkData) unsupportedCost(sc checkScope) bool {
 	for _, i := range sc.rows {
-		if d.outcomes[i].Status != statusMissing && d.outcomes[i].USD == 0 {
+		// A censored 0 is a lower bound that says nothing, not a zero cost.
+		if d.outcomes[i].Status == statusComplete && d.outcomes[i].USD == 0 {
 			return true
 		}
 	}
@@ -377,6 +378,12 @@ func (d *checkData) unsupportedCost(sc checkScope) bool {
 }
 
 func (d *checkData) observed(i int) bool { return d.outcomes[i].Status != statusMissing }
+
+// informsCost reports whether outcome i says anything about its cost. A
+// censored 0 is a lower bound that holds for every cost, so it does not.
+func (d *checkData) informsCost(i int) bool {
+	return d.observed(i) && !(d.outcomes[i].Status == statusCensored && d.outcomes[i].USD == 0)
+}
 
 func (d *checkData) ratioDraws(rows []int, value, total func(int) float64, rate bool, seed uint64) ([]float64, float64) {
 	byCluster := map[string][2]float64{}
@@ -608,11 +615,15 @@ func (d *checkData) clusterSize() checkResult {
 			parts = append(parts, part{verdictNotShown, zeroCostReason})
 		} else {
 			top := topShare(costs, 1)
-			ev["top cluster share"] = top
-			if top > d.s.TopClusterCap {
-				parts = append(parts, part{verdictFailed, fmt.Sprintf("one cluster holds %.1f%% of cost, cap %.0f%%", 100*top, 100*d.s.TopClusterCap)})
+			if math.IsNaN(top) || math.IsInf(top, 0) {
+				parts = append(parts, part{verdictNotShown, "cluster cost concentration is undefined"})
 			} else {
-				parts = append(parts, part{s: verdictPassed})
+				ev["top cluster share"] = top
+				if top > d.s.TopClusterCap {
+					parts = append(parts, part{verdictFailed, fmt.Sprintf("one cluster holds %.1f%% of cost, cap %.0f%%", 100*top, 100*d.s.TopClusterCap)})
+				} else {
+					parts = append(parts, part{s: verdictPassed})
+				}
 			}
 		}
 		if ess < d.s.EffectiveShare*float64(len(weights)) {
@@ -1162,11 +1173,11 @@ func (d *checkData) power(sc checkScope) checkResult {
 	if d.unsupportedCost(sc) {
 		return result("power", sc.name, sc.keep, nil, []part{{verdictNotShown, zeroCostReason}})
 	}
-	// Censored rows enter as the cost model takes them: a log cost at least
-	// the recorded bound (censoredNormalVariance). Dropping them would remove
-	// the long windows from the tail and overstate power; taking their bounds
-	// as exact would understate the spread.
-	a := d.arms(sc.rows, d.observed)
+	// Censored rows with positive bounds enter as the cost model takes them:
+	// a log cost at least the recorded bound (censoredNormalVariance). Dropping
+	// them would remove the long windows from the tail and overstate power;
+	// taking their bounds as exact would understate the spread.
+	a := d.arms(sc.rows, d.informsCost)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {
 		return result("power", sc.name, sc.keep, ev, []part{d.tooFew(a)})

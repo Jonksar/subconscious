@@ -155,3 +155,30 @@ func TestModelLeavesAllMissingComparisonsUnknown(t *testing.T) {
 		})
 	}
 }
+
+// A censored value is a lower bound. A bound of 0 holds for every cost, so it
+// tells the fit nothing; only an observed 0 is a zero-valued observation.
+func TestDesignTreatsACensoredZeroAsNoInformation(t *testing.T) {
+	rows := []obsRow{
+		{Unit: "a", Treated: true, Value: 0, Censored: true},
+		{Unit: "b", Treated: true, Value: 3, Censored: true},
+		{Unit: "c", Value: 2},
+	}
+	d, err := newDesign(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := d.unsupported[""]; reason != "" {
+		t.Fatalf("a censored 0 made the comparison unsupported: %q", reason)
+	}
+	if r := d.rows[0]; !r.missing || r.censored {
+		t.Fatalf("a censored 0 still enters the fit: %+v", r)
+	}
+	if r := d.rows[1]; r.missing || !r.censored {
+		t.Fatalf("a positive bound left the fit: %+v", r)
+	}
+	rows[2].Value = 0
+	if d, err = newDesign(rows); err != nil || d.unsupported[""] != zeroCostReason {
+		t.Fatalf("an observed 0 must stay unsupported: %v %q", err, d.unsupported[""])
+	}
+}
