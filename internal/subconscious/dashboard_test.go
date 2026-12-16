@@ -14,6 +14,43 @@ import (
 	"time"
 )
 
+func TestDashboardNoteEffects(t *testing.T) {
+	testAgentsDir(t)
+	a := app{state: t.TempDir()}
+	contractFile(t, filepath.Join(a.state, "ledger.jsonl"), `{"event":"finished","job":"a","useful":true,"note":"õa"}
+{"event":"delivered","job":"a"}
+{"event":"reviewed","job":"a","at":1,"verdict":"used","effect":"harm","evidence":"old"}
+{"event":"reviewed","job":"a","at":2,"verdict":"used","effect":"rework","evidence":"changed approach"}
+{"event":"finished","job":"b","useful":true,"note":"b"}
+{"event":"delivered","job":"b"}
+{"event":"reviewed","job":"b","verdict":"used"}
+{"event":"finished","job":"c","useful":true,"note":"c"}
+{"event":"withheld","job":"c"}
+{"event":"reviewed","job":"c","verdict":"used","effect":"harm","evidence":"not delivered"}
+{"event":"finished","job":"d","useful":true,"note":"d"}
+{"event":"delivered","job":"d"}
+{"event":"reviewed","job":"d","verdict":"used","effect":"none","evidence":"cited"}
+{"event":"delivered","job":"missing"}
+{"event":"reviewed","job":"missing","verdict":"used","effect":"harm","evidence":"orphan"}`)
+	p := dashboardJSON(t, a, "days=1&mind=other").Effects
+	if p.Delivered != 4 || p.MissingText != 1 || p.Characters != 4 || p.Used != 4 || p.Assessed != 2 || p.Signals["rework"] != 1 || p.Signals["harm"] != 0 {
+		t.Fatalf("note effects: %+v", p)
+	}
+	rows, _, _ := a.dashboardLedger()
+	var tagged int
+	for _, n := range dashboardNotes(rows) {
+		if n.Effect != "" {
+			tagged++
+			if n.Effect != "rework" || n.Evidence != "changed approach" {
+				t.Fatalf("unexpected note effect: %+v", n)
+			}
+		}
+	}
+	if tagged != 1 {
+		t.Fatal("expected one tagged note")
+	}
+}
+
 func TestDashboardObservedCosts(t *testing.T) {
 	testAgentsDir(t)
 	a := app{state: t.TempDir()}

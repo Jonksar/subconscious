@@ -242,6 +242,16 @@ scheduled end date among open clusters when known, and settled outcome records b
 Outcome records are not cluster counts: one cluster can produce several system and rule cost and
 acceptance records. Replay evidence is separate.
 
+**What makes up net utility** shows the [seven components](design/goal.md#net-utility-visibility).
+The first four count review signals across all recorded deliveries. A review of a used note can
+identify one primary effect supported by a quote from the following messages, or explicitly find
+none. Reviews without a classification, including older ones, are not zero-effect observations.
+Filter **Notes** by effect to read the evidence. Attention shows the character count of available
+original note texts, not billed tokens or proof of reading. Missing text is counted separately.
+Neither these signals nor replay valuations enter the randomized estimate. The main-agent saving
+and the background deduction use independent trust checks and 90% intervals per cluster. The net
+comes directly from the model, not from subtracting interval endpoints.
+
 The cost breakdown uses the saved estimate's window, not the live cluster sample. Indented rows
 split main-agent steps into measured and outside work, and sub-mind calls into operating,
 learning and unassigned costs. Indented rows are included in their parent totals, not added to them.

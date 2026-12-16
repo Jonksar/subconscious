@@ -349,6 +349,9 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence,
 		"retirement_check": true, "agent_version": start.Version}
 
+	if answer.Effect != "" && start.Via != "withheld" {
+		row["effect"] = answer.Effect
+	}
 	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
 		return err
 	}
@@ -411,7 +414,10 @@ func reviewExcerpt(path string, after float64) (string, int, error) {
 
 var noteVerdicts = [...]string{"used", "ignored", "unclear"}
 
-var judgeSchema = `{"type":"object","additionalProperties":false,"required":["verdict","cause","evidence","reason"],"properties":{"verdict":{"type":"string","enum":["` +
+var noteEffects = [...]string{"research", "rework", "verification", "harm", "none"}
+
+var judgeSchema = `{"type":"object","additionalProperties":false,"required":["verdict","cause","evidence","reason","effect"],"properties":{"effect":{"type":"string","enum":["` +
+	strings.Join(noteEffects[:], `","`) + `"]},"verdict":{"type":"string","enum":["` +
 	strings.Join(noteVerdicts[:], `","`) + `"]},"cause":{"type":"string"},"evidence":{"type":"string"},"reason":{"type":"string"}}}`
 
 const judgeTemplate = "You are the background researcher that wrote the note below for an agent while it was working. Check your own work: decide from the agent's following messages whether the note changed what the agent did. You are graded on honesty, not on how often your notes are used.\n\n" +
@@ -430,10 +436,12 @@ const judgeTemplate = "You are the background researcher that wrote the note bel
 	"## The request or work the note was researched for\n{prompt}\n\n" +
 	"## The note\n{note}\n\n" +
 	"{delivery}## What the agent did next\n{excerpt}\n\n" +
-	"Answer with JSON: `verdict`, `cause` (empty unless ignored), `evidence` (empty unless used) and a one-sentence `reason`.\n"
+	"Answer with JSON: `verdict`, `cause` (empty unless ignored), `evidence` (empty unless used), a one-sentence `reason` and `effect`.\n" +
+	"For a used, delivered note, report only the strongest signal directly supported by the quoted evidence: research (explicitly skipped a lookup), rework (caught a wrong turn before repeating work), verification (extra work checking the note), harm (followed wrong advice and had to correct it). Otherwise use none, including for a mere citation, ambiguous effects or withheld notes. Never infer savings from use alone.\n"
 
 type verdict struct {
 	Verdict  string `json:"verdict"`
+	Effect   string `json:"effect"`
 	Cause    string `json:"cause"`
 	Evidence string `json:"evidence"`
 	Reason   string `json:"reason"`
@@ -515,6 +523,9 @@ func guardVerdict(answer verdict, excerpt string) verdict {
 	}
 	if answer.Verdict != "used" {
 		answer.Evidence = ""
+		answer.Effect = ""
+	} else if !slices.Contains(noteEffects[:], answer.Effect) {
+		answer.Effect = ""
 	}
 	return answer
 }
