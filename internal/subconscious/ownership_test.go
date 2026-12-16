@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -40,21 +41,43 @@ func TestPromptOwnership(t *testing.T) {
 }
 
 func TestOwnershipReplay(t *testing.T) {
-	h := newHookHarness(t)
-	now := h.a.clock()
-	file := filepath.Join(t.TempDir(), "routes.json")
-	if err := os.WriteFile(file, []byte(`[{"parent":"existing-work","specialist":"concurrent","terms":["other session"]}]`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	checkinRows(t, filepath.Join(h.a.state, "ledger.jsonl"), map[string]any{"event": "started", "session": "s", "agent": "existing-work", "job": "a", "at": now - 1, "stimulus": "prompt", "prompt": "other session"}, map[string]any{"event": "reviewed", "job": "a", "verdict": "used"}, map[string]any{"event": "started", "agent": "existing-work", "job": "b", "at": now - 8*86400, "stimulus": "prompt", "prompt": "other session"})
-	raw := hookRun(t, h.a, []string{"inventor", "overlap", file}, nil)
-	var report struct {
-		Prompts int            `json:"prompt_starts"`
-		Routed  map[string]int `json:"routed"`
-		Used    int            `json:"used_at_risk"`
-	}
-	if err := json.Unmarshal([]byte(raw), &report); err != nil || report.Prompts != 1 || report.Routed["concurrent"] != 1 || report.Used != 1 || len(h.calls) > 0 {
-		t.Fatal(raw, err)
+	for _, tc := range []struct {
+		name, prompt                                     string
+		reassigned, multipleMatches, simpler, concurrent int
+	}{
+		{"no match", "separate investigation", 0, 0, 0, 0},
+		{"first route only", "simplify this task", 1, 0, 1, 0},
+		{"second route only", "other session", 1, 0, 0, 1},
+		{"competing claims", "simplify other session", 1, 1, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHookHarness(t)
+			now := h.a.clock()
+			file := filepath.Join(t.TempDir(), "routes.json")
+			if err := os.WriteFile(file, []byte(`[{"parent":"existing-work","specialist":"simpler","terms":["simplify"]},{"parent":"existing-work","specialist":"concurrent","terms":["other session"]}]`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ledger := filepath.Join(h.a.state, "ledger.jsonl")
+			checkinRows(t, ledger, map[string]any{"event": "started", "session": "s", "agent": "existing-work", "job": "a", "at": now - 1, "stimulus": "prompt", "prompt": tc.prompt}, map[string]any{"event": "reviewed", "job": "a", "verdict": "used"}, map[string]any{"event": "started", "agent": "existing-work", "job": "b", "at": now - 8*86400, "stimulus": "prompt", "prompt": "other session"})
+			before, err := os.ReadFile(ledger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := hookRun(t, h.a, []string{"inventor", "overlap", file}, nil)
+			var report struct {
+				Prompts         int            `json:"prompt_starts"`
+				Reassigned      int            `json:"reassigned"`
+				MultipleMatches int            `json:"multiple_matches"`
+				Routed          map[string]int `json:"routed"`
+				Used            int            `json:"used_at_risk"`
+			}
+			if err := json.Unmarshal([]byte(raw), &report); err != nil || report.Prompts != 1 || report.Reassigned != tc.reassigned || report.MultipleMatches != tc.multipleMatches || report.Routed["simpler"] != tc.simpler || report.Routed["concurrent"] != tc.concurrent || report.Used != tc.reassigned || len(h.calls) > 0 {
+				t.Fatal(raw, err)
+			}
+			if after, err := os.ReadFile(ledger); err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("replay changed ledger: %v", err)
+			}
+		})
 	}
 }
 
