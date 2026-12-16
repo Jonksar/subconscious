@@ -377,6 +377,8 @@ type ledgerRow struct {
 	TaskCount     int                 `json:"-"` // outcome_settled's tasks, a count; see UnmarshalJSON
 	OutcomeStatus string              `json:"-"`
 	OutcomeFrom   float64             `json:"-"` // outcome_settled's window start; 0 when unreadable
+	OutcomeUSD    *float64            `json:"-"`
+	SpendUSD      *float64            `json:"-"`
 }
 
 // hideStaleOutcomes renames the outcome rows no reader may count: an older
@@ -447,6 +449,15 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 		var window []float64
 		if json.Unmarshal(row.Window, &window) == nil && len(window) == 2 {
 			r.OutcomeFrom = window[0]
+		}
+		if r.Kind == "system_cost" && r.OutcomeStatus == statusComplete {
+			var cost struct {
+				USD   *float64 `json:"usd"`
+				Spend *float64 `json:"spend_usd"`
+			}
+			if json.Unmarshal(data, &cost) == nil {
+				r.OutcomeUSD, r.SpendUSD = cost.USD, cost.Spend
+			}
 		}
 	}
 	if text := present(row.Cohort); text != nil && r.Event == "rule_eligible" {

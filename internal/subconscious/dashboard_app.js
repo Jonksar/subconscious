@@ -228,15 +228,32 @@
       accuracy?.models_without_row?.length ? "No price listed for " + accuracy.models_without_row.join(", ") + "." : "",
       cov?.unreadable_files?.length || cov?.unparsed_lines ? "Some transcript data could not be read." : ""].filter(Boolean).join(" "));
   }
+  function renderSavings(cached, ready) {
+    const { off, on } = data.progress || {};
+    const complete = off?.count + on?.count;
+    const showCosts = !ready && complete > 0;
+    $("observed").hidden = !showCosts;
+    write("system-label", ready ? "Net savings per cluster: " : "");
+    if (ready) return write("system-n", interval(cached.report.system.n));
+    if (!showCosts) {
+      const fallback = { missing: "No saved estimate", unreadable: "Cannot read saved estimate", stale: "Estimate out of date", checking: "Checking saved estimate" };
+      return write("system-n", fallback[cached.cache] || "Savings not established");
+    }
+    write("system-n", `Observed costs across ${number(complete)} ${complete === 1 ? "cluster" : "clusters"}`);
+    const row = (label, group) => record(label, count(group.count), group.count === 0 ? "No complete costs" :
+      Number.isFinite(group.total) ? money(group.total / group.count) : "Cost not recorded");
+    $("cost-rows").replaceChildren(row("Off", off), row("Enabled", on));
+    write("cost-gap", on.unpriced ? `Background costs are missing for ${number(on.unpriced)} of ${number(on.count)} clusters with research enabled.` : "");
+  }
   function renderEstimate() {
     const cached = data.estimate || {}, rep = cached.report, system = rep?.system, checks = rep?.checks || [];
     const current = cached.cache === "current";
     const ready = current && system?.status === "trusted" && trusted(system.n);
     renderAge();
-    write("system-n", ready ? interval(system.n) : "Unknown");
+    renderSavings(cached, ready);
     const reason = system?.n?.reason;
     write("system-reason", ready ? "Trusted estimate in USD, with a 90% interval." : !rep ? "" :
-      reason === "an arm has fewer than 2 uncensored values" ? "Each group needs at least two fully observed costs to compare work with and without background research." :
+      reason === "an arm has fewer than 2 uncensored values" ? "The saved estimate needs at least two complete costs in each group before it can compare them. Other checks still apply." :
       reason || rep.waiting?.reason || (current ? "The evidence does not support a trusted estimate." : "The saved result has not been validated against current records."));
     const workspace = checks.find((c) => c.name === "workspace dependence");
     const local = workspace?.evidence?.["scoped to this deployment"] === 1;
@@ -245,7 +262,10 @@
       const label = c.scope === "system" ? c.name : `${c.name} (${c.scope})`;
       const limit = c === workspace && /^(\d+) workspace\(s\) carry the evidence, need (\d+); only the exploration budget runs$/.exec(c.reason);
       if (limit) return node("p", `The saved check counted ${limit[1]} workspaces but would need ${limit[2]}. Repositories that share memory count as one workspace. Under that rule only the exploration budget runs.`);
-      return node("p", `Failed check in saved estimate: ${label}. ${c.reason || "Reason unknown"}`);
+      const explanation = (c.reason || "No reason recorded")
+        .replace("acceptance missing share failed below cap", "too many tasks lack acceptance results")
+        .replace("censored share ", "observations cut short: ");
+      return node("p", `Failed check in saved estimate: ${label}. ${explanation}`);
     }));
     write("pending-checks", checks.some((c) => c.status === "not shown") ? "Some checks still lack evidence." : "");
     const rules = (rep?.rules || []).filter((r) => current && r.status === "trusted" && trusted(r.u));

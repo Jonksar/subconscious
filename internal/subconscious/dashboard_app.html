@@ -21,7 +21,15 @@
       </div>
       <div id="panel-estimate" role="tabpanel" aria-labelledby="tab-estimate">
         <section class="assessment" aria-labelledby="system-heading">
-          <h2 id="system-heading">Net savings per cluster: <span id="system-n">Unknown</span></h2>
+          <h2 id="system-heading"><span id="system-label"></span><span id="system-n">Loading savings data…</span></h2>
+          <div id="observed" hidden>
+            <table aria-label="Observed main-agent costs across all recorded experiments">
+              <thead><tr><th>Background research</th><th>Complete clusters</th><th>Average main-agent cost</th></tr></thead>
+              <tbody id="cost-rows"></tbody>
+            </table>
+            <p>These averages exclude background costs. The difference does not establish savings.</p>
+            <p id="cost-gap"></p>
+          </div>
           <p id="system-reason"></p>
           <p id="scope"></p>
           <div id="failures"></div>

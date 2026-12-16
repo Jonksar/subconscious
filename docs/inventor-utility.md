@@ -222,7 +222,10 @@ If validation is still running or its input signature has changed, the response 
 completed for the current input signature.
 
 Net savings per cluster shows N and its 90% interval only when the cache is current and the system
-and N are trusted. Otherwise it reads `Unknown` with the available reason. Failed checks from the
+and N are trusted. Otherwise the dashboard explains what prevents a savings claim. When complete
+system costs exist, it shows the observed average main-agent cost and sample size for each group
+across the ledger. These exclude background costs and incomplete observations. The difference
+between the averages is not an estimate of savings. Failed checks from the
 saved report show explanations, including rule scope where applicable. Workspace checks follow the
 [deployment-scoping rules](design/goal.md#trusting-the-estimate). Checks without evidence share
 one sentence. When the report provides deployment-only scope, the page states that limit.

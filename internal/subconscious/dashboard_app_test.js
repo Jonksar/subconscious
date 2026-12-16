@@ -252,7 +252,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), true, 0, { estimate: { cache: "missing", reason: "no estimate yet: run subconscious estimate --refresh" } });
   assert.equal($("estimate-cache").hidden, false);
   assert.match($("estimate-cache").textContent, /no estimate yet/);
-  assert.equal($("system-n").textContent, "Unknown");
+  assert.equal($("system-n").textContent, "No saved estimate");
 
   const unknown = (reason) => ({ mean: null, lo: null, hi: null, status: "unknown", blocked_by: [], reason });
   const known = (mean, status = "unknown", blocked_by = []) => ({ mean, lo: mean - 1, hi: mean + 1, status, blocked_by });
@@ -302,7 +302,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), true, 0, { estimate: {cache:"stale",reason:"inputs changed",report:sample},
     progress:{started:12,closed:2,collisions:2,total:9,complete:0,no_start:4,no_acceptance:3,censored:2,other:0,first_end:"2026-12-16T10:00:00Z"} });
   assert.match($("estimate-cache").textContent, /inputs changed/);
-  assert.equal($("system-n").textContent, "Unknown");
+  assert.equal($("system-n").textContent, "Estimate out of date");
   assert.equal($("rules").hidden, true);
   assert.match(renderedText($("failures")), /need 5/);
   assert.doesNotMatch(renderedText($("failures")), /balance|calibration/);
@@ -352,7 +352,23 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   sample.system.n = known(3);
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample}});
-  assert.equal($("system-n").textContent,"Unknown");
+  assert.equal($("system-n").textContent, "Savings not established");
+  assert.equal($("observed").hidden, true);
+  sample.system.n = unknown("an arm has fewer than 2 uncensored values");
+  sample.checks = [{name:"censored and missing shares",scope:"system",status:"fail",reason:"censored share 66.7% above 20%; acceptance missing share failed below cap"}];
+  const progress = {off:{count:1,total:0},on:{count:2,total:10,unpriced:1}};
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},progress});
+  assert.equal($("system-n").textContent, "Observed costs across 3 clusters");
+  assert.deepEqual($("cost-rows").children.map(texts), [["Off", "1", "$0.00"], ["Enabled", "2", "$5.00"]]);
+  assert.match($("cost-gap").textContent, /1 of 2/);
+  assert.match(renderedText($("failures")), /observations cut short: 66.7% above 20%; too many tasks lack acceptance results/);
+  assert.match($("system-reason").textContent, /at least two/);
+  progress.off.count = 0;
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"checking",report:sample},progress});
+  assert.equal($("cost-rows").children[0].children[2].textContent, "No complete costs");
+  assert.doesNotMatch(renderedText($("observed")), /\$0.00/);
   $("tab-activity").events.click();
   assert.equal($("panel-estimate").hidden,true);
   $("tab-activity").events.keydown({ key: "ArrowRight" });
