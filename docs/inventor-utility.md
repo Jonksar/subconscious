@@ -222,12 +222,19 @@ If validation is still running or its input signature has changed, the response 
 completed for the current input signature.
 
 Net savings per cluster shows N and its 90% interval only when the cache is current and the system
-and N are trusted. Otherwise it reads `Unknown` with the available reason. Failed checks from the
-saved report show explanations, including rule scope where applicable. Workspace checks follow the
+and N are trusted. Otherwise the dashboard explains what prevents a savings claim. When complete
+system costs exist, it shows the observed average main-agent cost and sample size across the ledger
+for the **Off** holdout group and the **Enabled** group assigned research. These exclude background costs and
+incomplete observations. Missing background prices are counted separately for Enabled clusters
+and do not exclude their known main-agent costs. A group with no complete costs shows
+**No complete costs**, not $0. The difference between the averages is not an estimate of savings.
+Failed checks from the saved report show explanations, including rule scope where applicable.
+Workspace checks follow the
 [deployment-scoping rules](design/goal.md#trusting-the-estimate). Checks without evidence share
 one sentence. When the report provides deployment-only scope, the page states that limit.
-The rule table appears only for current, trusted rule utilities. Full rule quantities, check evidence
-and acceptance diagnostics remain in `subconscious estimate` and `subconscious estimate --checks`.
+The rule table appears only for current, trusted rule utilities. Its other quantities show
+**Not trusted** unless individually trusted. Per-wake utility, check evidence and acceptance
+diagnostics remain in `subconscious estimate` and `subconscious estimate --checks`.
 
 Recorded activity counts cluster starts, closures and closures caused by overlapping work across
 the whole ledger, independently of the saved estimate and Activity filters. It shows the first
@@ -235,9 +242,18 @@ scheduled end date among open clusters when known, and settled outcome records b
 Outcome records are not cluster counts: one cluster can produce several system and rule cost and
 acceptance records. Replay evidence is separate.
 
-Pricing coverage uses the saved estimate's window. It shows agent-step and sub-mind-call counts,
-unpriced counts and priced subtotals. Unpriced records have unknown cost and are excluded from
-those subtotals. Missing rates and unreadable transcript data are reported beside the table.
+The cost breakdown uses the saved estimate's window, not the live cluster sample. Indented rows
+split main-agent steps into measured and outside work, and sub-mind calls into operating,
+learning and unassigned costs. Indented rows are included in their parent totals, not added to them.
+Unpriced records are counted but excluded from dollar subtotals. A row with only unpriced records
+shows **Unknown**; an empty row shows **No records**. A priced zero remains $0. Missing rates and
+unreadable transcript data are reported beside the table. A reconciliation error hides the cost
+rows and reports that coverage is unknown.
+Expand **How costs affect savings** for the [cost boundary](design/goal.md#cost-boundary).
+Reading notes, checking them and correcting mistakes are already part of main-agent work.
+The rule table separates main-agent savings, operating cost, utility and learning per eligible
+cluster. Cluster-linked learning counts against system savings but is not subtracted from rule
+utility. Unassigned spend remains in recorded totals and is not allocated to system savings.
 
 The **Activity** tab holds the filters and the panels below.
 

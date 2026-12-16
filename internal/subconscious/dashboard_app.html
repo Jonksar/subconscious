@@ -21,12 +21,50 @@
       </div>
       <div id="panel-estimate" role="tabpanel" aria-labelledby="tab-estimate">
         <section class="assessment" aria-labelledby="system-heading">
-          <h2 id="system-heading">Net savings per cluster: <span id="system-n">Unknown</span></h2>
+          <h2 id="system-heading"><span id="system-label"></span><span id="system-n">Loading savings data…</span></h2>
+          <div id="observed" hidden>
+            <table aria-label="Observed main-agent costs across all recorded experiments">
+              <thead><tr><th>Background research</th><th>Complete clusters</th><th>Average main-agent cost</th></tr></thead>
+              <tbody id="cost-rows"></tbody>
+            </table>
+            <p>These averages exclude background costs. The difference does not establish savings.</p>
+            <p id="cost-gap"></p>
+          </div>
           <p id="system-reason"></p>
           <p id="scope"></p>
           <div id="failures"></div>
           <p id="pending-checks"></p>
           <p class="snapshot" id="estimate-cache" role="status">Checking the saved estimate</p>
+        </section>
+        <section id="cost-breakdown" aria-labelledby="pricing-heading">
+          <div class="section-heading">
+            <h2 id="pricing-heading">Cost breakdown</h2>
+            <span class="detail" id="pricing-window"></span>
+          </div>
+          <table aria-label="Recorded costs in the saved estimate">
+            <thead><tr><th>Component</th><th>What it includes</th><th>Records</th><th>Unpriced</th><th>Priced subtotal</th></tr></thead>
+            <tbody id="pricing"></tbody>
+          </table>
+          <p id="pricing-note" class="snapshot"></p>
+          <details>
+            <summary>How costs affect savings</summary>
+            <table aria-label="How savings and costs are counted">
+              <thead><tr><th>Component</th><th>How it counts</th></tr></thead>
+              <tbody>
+                <tr><td>Avoided research</td><td>A useful note can save the main agent a search or investigation.</td></tr>
+                <tr><td>Avoided rework</td><td>A warning can prevent a wrong turn or a fix after review.</td></tr>
+                <tr><td>Extra verification</td><td>Checking a note’s claims can add work.</td></tr>
+                <tr><td>Harm</td><td>Following bad advice can cost time and require corrections.</td></tr>
+                <tr><td>Attention</td><td>Reading a note uses tokens. All five effects are part of main-agent cost, not separate charges or credits.</td></tr>
+                <tr><td>Watching</td><td>Watching counts as $0 in operating cost because word and step checks use no model tokens. If a research call declines, its usage stays with that call.</td></tr>
+                <tr><td>Research and binding</td><td>Investigating a trigger and combining related notes are operating costs. Research withheld for comparison and binding after the window count as learning instead.</td></tr>
+                <tr><td>Judging and variants</td><td>Reviewing a note and writing alternative rules are learning costs. The current report does not allocate variant writing to clusters.</td></tr>
+                <tr><td>Rule utility</td><td>Compare main-agent costs when a rule’s notes are withheld versus delivered. Subtract operating cost per eligible cluster. Report learning separately.</td></tr>
+                <tr><td>System net savings</td><td>Subtract estimated main-agent cost with research enabled from estimated cost in the holdout group (research off). Multiply by the share assigned to research. Then subtract average background cost across both groups, counting holdouts at zero. This includes reviews tied to those jobs, even later ones, but not unallocated reviews or variant writing.</td></tr>
+              </tbody>
+            </table>
+
+          </details>
         </section>
         <div class="estimate-grid">
           <section aria-labelledby="progress-heading">
@@ -38,19 +76,12 @@
             <table aria-label="Recorded outcomes by status"><tbody id="outcomes"></tbody></table>
             <p class="snapshot">One cluster groups related work. It can produce several cost and acceptance records for the system and individual rules.</p>
           </section>
-          <section aria-labelledby="pricing-heading">
-            <h2 id="pricing-heading">Pricing coverage</h2>
-            <p class="snapshot" id="pricing-window"></p>
-            <table aria-label="Pricing in the saved estimate">
-              <thead><tr><th>Source</th><th>Records</th><th>Unpriced</th><th>Priced subtotal</th></tr></thead>
-              <tbody id="pricing"></tbody>
-            </table>
-            <p id="pricing-note"></p>
-          </section>
+
         </div>
         <section id="rules" hidden>
-          <h2>Trusted net savings by rule</h2>
-          <table><thead><tr><th>Rule</th><th>USD per eligible cluster (90% interval)</th></tr></thead>
+          <h2>Rule utility</h2>
+          <p>USD per eligible cluster, with 90% intervals. Utility subtracts operating cost from savings. Learning is separate.</p>
+          <table><thead><tr><th>Rule</th><th>Main-agent savings</th><th>Operating cost</th><th>Utility</th><th>Learning cost</th></tr></thead>
             <tbody id="rule-rows"></tbody>
           </table>
         </section>

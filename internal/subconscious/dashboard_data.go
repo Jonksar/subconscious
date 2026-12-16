@@ -126,16 +126,26 @@ type dashboardCause struct {
 // Count recorded events across the whole ledger, independent of Activity's
 // filters and of the estimate's older, narrower evidence window.
 type dashboardProgress struct {
-	Started      int        `json:"started"`
-	Closed       int        `json:"closed"`
-	Collisions   int        `json:"collisions"`
-	FirstEnd     *time.Time `json:"first_end,omitempty"`
-	Total        int        `json:"total"`
-	Complete     int        `json:"complete"`
-	Censored     int        `json:"censored"`
-	NoStart      int        `json:"no_start"`
-	NoAcceptance int        `json:"no_acceptance"`
-	Other        int        `json:"other"`
+	Off          observedCosts `json:"off"`
+	On           observedCosts `json:"on"`
+	Started      int           `json:"started"`
+	Closed       int           `json:"closed"`
+	Collisions   int           `json:"collisions"`
+	FirstEnd     *time.Time    `json:"first_end,omitempty"`
+	Total        int           `json:"total"`
+	Complete     int           `json:"complete"`
+	Censored     int           `json:"censored"`
+	NoStart      int           `json:"no_start"`
+	NoAcceptance int           `json:"no_acceptance"`
+	Other        int           `json:"other"`
+}
+
+// These are observed main-agent costs, not model estimates. Count missing
+// background prices separately; they do not erase a known main-agent cost.
+type observedCosts struct {
+	Count    int     `json:"count"`
+	Total    float64 `json:"total"`
+	Unpriced int     `json:"unpriced"`
 }
 
 func liveProgress(rows []ledgerRow) dashboardProgress {
@@ -179,6 +189,16 @@ func liveProgress(rows []ledgerRow) dashboardProgress {
 			switch {
 			case r.OutcomeStatus == statusComplete:
 				p.Complete++
+				if r.Kind == "system_cost" && r.Cluster != "" && r.Holdout != nil && r.OutcomeUSD != nil && *r.OutcomeUSD >= 0 {
+					group := &p.On
+					if *r.Holdout {
+						group = &p.Off
+					} else if r.SpendUSD == nil {
+						group.Unpriced++
+					}
+					group.Count++
+					group.Total += *r.OutcomeUSD
+				}
 			case r.OutcomeStatus == statusCensored:
 				p.Censored++
 			case r.OutcomeStatus == statusMissing && r.Reason == "unknown task start":
