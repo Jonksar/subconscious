@@ -157,19 +157,21 @@ refresh run directories whose receipts already exist.
 
 Sub-mind files live in `~/.config/subconscious/agents` or the directory set by `SUBCONSCIOUS_AGENTS`.
 Use an absolute or `~/` path. Names use 1 to 32 lowercase letters, digits or hyphens followed by `.md`.
-You can write any number of files. By default subconscious loads up to eight non-retired valid
-files in alphabetical order. `SUBCONSCIOUS_MAX_AGENTS` can raise the roster to nine or ten,
-including spare slots for admitted inventor candidates. It does not raise `SUBCONSCIOUS_MAX_PARALLEL`
-(default four). Check `subconscious agents` before enabling a larger roster.
+You can write any number of files. The loader selects non-retired valid files in alphabetical order
+up to the `SUBCONSCIOUS_MAX_AGENTS` limit in [Settings](#settings). Admitted inventor candidates fill
+spare roster slots. Check `subconscious agents` before enabling a larger roster.
 
 ### Try a specialist without adding a second investigation
 
 Run `subconscious inventor overlap "$PWD/evals/ownership.json"` from the repository. This reads
 seven days of recorded prompt starts locally. It never runs researchers, calls a model, changes
-admission or spends the inventor budget. Each route names a parent, a proposed specialist and
-literal terms. Use the example as a hypothesis, not a list of installed agents.
+admission or spends the inventor budget. It prints aggregate JSON without writing state.
+Each route has `parent`, `specialist` and `terms` fields, as in the
+[example file](../evals/ownership.json). Use the example as a hypothesis, not a list of installed agents.
 
-`reassigned` counts parent starts that would change hands assuming all candidates were available.
+`prompt_starts` counts all recorded prompt starts in the window. `reassigned` counts parent starts
+that would change hands assuming all candidates were available; `routed` breaks those counts down
+by specialist.
 `multiple_matches` counts starts claimed by several siblings; the first matching route wins.
 `used_at_risk` counts replaced starts whose original notes were judged used. These are counts of
 jobs, not unique requests, avoided calls or predicted savings. The replay cannot see opportunities
@@ -177,16 +179,20 @@ lost to capacity, predict new verdicts or identify equivalent searches with diff
 
 To opt in, set `SUBCONSCIOUS_ROUTES` to the absolute path of a reviewed JSON file in the hook
 environment. Keep it unset for normal dispatch. Each specialist belongs to one parent and cannot
-be a parent itself. Use 1–32 routes with 1–20 terms each. Keep active variants out of these families.
-Invalid configuration stops research dispatch; it does not enable a second researcher.
+be a parent itself. Use 1–32 routes with 1–20 terms each. Terms must contain 2–40 characters after
+trimming, with no line breaks. Keep active variants out of these families.
+Invalid configuration stops new hook research dispatch; it does not enable a second researcher.
 
-A long prompt selects the first **loaded** matching specialist in the parent's scheduling position,
-before experiment eligibility. Terms match whole phrases ignoring case in the first 4,000 characters.
+A [long prompt](#which-prompts-are-researched) selects the first **loaded** matching specialist in
+the parent's scheduling position, before experiment eligibility. Terms match whole phrases ignoring
+case in the first 4,000 characters.
 No match means the parent runs. No parent means its specialists stay dormant. A route cannot load
 an agent or bypass inventor admission. Specialists have no independent word or periodic wakes;
-the parent keeps those. While a family member runs in a session, no sibling starts there. Unrelated
-families and other sessions remain independent. Remove specialist files or withdraw admitted children
-before unsetting routing, otherwise they become ordinary independent researchers.
+the parent keeps those. Starting a family member resets the whole family's periodic counters.
+While a family member runs in a session, no sibling starts there. Selection precedes the concurrency
+and family-lock checks; a busy family does not fall back to another matching specialist or the parent.
+Unrelated families and other sessions remain independent. Remove specialist files or withdraw
+admitted children before unsetting routing, otherwise they become ordinary independent researchers.
 
 ### Sub-mind file format
 
@@ -201,9 +207,10 @@ Check the API version in the project and read the current official documentation
 The optional front matter starts on the first line and ends at the next `---` line. `words` accepts
 up to 20 comma-separated literal terms of 2 to 40 characters each. Matching ignores case. `when` is
 the sub-mind's trigger, one sentence of up to 400 characters. Put the research instructions in the
-body. All sub-minds have a fixed periodic interval of 50 main-agent tool calls by default, configurable
-with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Stage 1 runs every due stimulus at full wake share,
-subject to [assignment](#assignment) and available slots. Plain Markdown files have no trigger or words.
+body. Independently scheduled sub-minds have a fixed periodic interval of 50 main-agent tool calls
+by default, configurable with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Stage 1 runs every due stimulus at full wake share,
+subject to [assignment](#assignment) and available slots. [Routed specialists](#try-a-specialist-without-adding-a-second-investigation)
+follow their family's scheduling rules. Plain Markdown files have no trigger or words.
 
 With no valid files, four built-ins check for existing work, a mistaken premise, known failures and
 changed external facts. `subconscious agents init` writes all four as Markdown files and reports the
@@ -250,6 +257,9 @@ historical sub-minds, except the old default `research` unless it is configured.
 
 ## Which prompts are researched
 
+These are the independent wake rules, subject to opt-in
+[specialist routing](#try-a-specialist-without-adding-a-second-investigation).
+
 - A `prompt` stimulus wakes all eligible
   sub-minds and needs at least 40 characters and five words. Bare slash commands, leading tagged blocks and
   automation prefixes such as `issue-watch report` are skipped. Add prefixes with
@@ -259,8 +269,8 @@ historical sub-minds, except the old default `research` unless it is configured.
   and digits mark the edges of a match. Each word wakes its sub-mind at most once per session.
 - Each main-agent tool call increments each eligible sub-mind's counter. A sub-mind wakes with a `turns`
   stimulus when its counter reaches the interval. Starting research (prompt, word or turns) resets
-  that sub-mind's counter and its paired rival's counter, if any. Skipped prompts, notifications and
-  failed launches leave it alone. Stage 1 has no learned-share skips.
+  that sub-mind's counter and its paired rival's counter, if any, subject to the linked family rules.
+  Skipped prompts, notifications and failed launches leave it alone. Stage 1 has no learned-share skips.
   If a slot is busy, a due check stays due for the next main-agent tool call. A due turns wake takes
   precedence over a word match.
 
@@ -320,6 +330,8 @@ price cards, evidence JSON, replay and budget settings.
 | `SUBCONSCIOUS_MODEL` | `gpt-6-luna` | Codex model of the researcher |
 | `SUBCONSCIOUS_EFFORT` | `medium` | Reasoning effort |
 | `SUBCONSCIOUS_AGENTS` | `~/.config/subconscious/agents` | Directory of sub-mind Markdown files |
+| `SUBCONSCIOUS_MAX_AGENTS` | `8` | Roster limit, clamped to 8–10; does not change the parallel limit |
+| `SUBCONSCIOUS_ROUTES` | unset | Absolute JSON path for opt-in [specialist routing and replay](#try-a-specialist-without-adding-a-second-investigation) |
 | `SUBCONSCIOUS_TIMEOUT` | `300` | Default timeout in seconds for Codex jobs; binding uses 90 seconds |
 | `SUBCONSCIOUS_BIND_WAIT` | `45` | Maximum seconds from the first saved note to wait for the other jobs and the binder. Zero disables waiting. |
 | `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Research and follow-up jobs at once across all sessions |

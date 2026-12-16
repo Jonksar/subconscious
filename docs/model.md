@@ -83,8 +83,9 @@ never fill missing baseline fields.
 
 ## Where the tool follows the model
 
-- **Each sub-mind decides alone.** There is no router. A sub-mind reads its own trigger and declines or
-  researches.
+- **Each dispatched sub-mind decides alone.** A sub-mind reads its own trigger and declines or
+  researches. Optional [specialist routing](how-it-works.md#try-a-specialist-without-adding-a-second-investigation)
+  controls which family member is dispatched.
 - **The response is the feedback.** The main agent is never asked to grade a note. What it did next is the
   evidence.
 - **Importance depends on the situation.** The record is shown overall and for the current working

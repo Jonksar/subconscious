@@ -113,7 +113,7 @@ and research, and notes woken together can arrive as one message.
 
 ![Matching triggers wake researchers, which can return a note. Other researchers stay asleep.](docs/mind-system.svg)
 
-To edit the four built-ins, run `subconscious agents init` first. Once you add a valid Markdown file to the agents directory, only file-defined researchers run. A file's `words` wake it when they appear in the work, its `when` sentence says when its research is worth doing, and the body says what to look for:
+To edit the four built-ins, run `subconscious agents init` first. Once you add a valid Markdown file to the agents directory, only file-defined researchers run. By default, a file's `words` wake it when they appear in the work; opt-in [specialists follow their family's routing rules](docs/how-it-works.md#try-a-specialist-without-adding-a-second-investigation). Its `when` sentence says when its research is worth doing, and the body says what to look for:
 
 ```markdown
 ---

@@ -253,6 +253,9 @@ The footer shows ledger coverage, the latest event, and the state directory.
 
 ## Run the inventor
 
+For a no-spend check of hypothetical prompt ownership, use
+[specialist overlap replay](how-it-works.md#try-a-specialist-without-adding-a-second-investigation).
+
 With no config, invention is off. Point `SUBCONSCIOUS_INVENTOR_CONFIG` at an absolute path to a
 local JSON file. For example, with a matching price card and recent evidence:
 
