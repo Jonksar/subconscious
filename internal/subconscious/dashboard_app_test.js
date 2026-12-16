@@ -289,6 +289,39 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const renderedText = (element) => [element.textContent, ...element.children.map(renderedText)].join(" ");
   assert.match(renderedText($("pricing")), /4 1 \$3.00/);
   assert.match($("pricing-note").textContent, /unlisted/);
+  const costs = report({});
+  const coverage = costs.acceptance.coverage;
+  coverage.spend_total = {count:10, unknown_count:4, priced_usd:9};
+  coverage.spend_buckets = [
+    {name:"operating",count:4,unknown_count:1,priced_usd:7},
+    {name:"learning",count:2,unknown_count:2,priced_usd:0},
+    {name:"no cluster: research outside a cluster",count:3,unknown_count:1,priced_usd:2},
+    {name:"no cluster: tune",count:1,unknown_count:0,priced_usd:0},
+  ];
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current", report:costs}});
+  const costLines = () => $("pricing").children.map((row) => texts(row).filter((_, i) => i !== 1));
+  assert.deepEqual(costLines(), [
+    ["Main agent", "4", "1", "$3.00"], ["Measured work", "3", "1", "$2.00"], ["Outside measurement", "1", "0", "$1.00"],
+    ["Sub-minds", "10", "4", "$9.00"], ["Operating", "4", "1", "$7.00"], ["Learning", "2", "2", "Unknown"],
+    ["Unassigned", "4", "1", "$2.00"],
+  ]);
+  assert.doesNotMatch(renderedText($("pricing")), /\$0\.00/);
+  coverage.spend_buckets.push({name:"new category",count:2,unknown_count:0,priced_usd:1});
+  coverage.spend_total = {count:12,unknown_count:4,priced_usd:10};
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:costs}});
+  assert.deepEqual(costLines().at(-1), ["Other", "2", "0", "$1.00"]);
+  const children = costLines().slice(4);
+  for (const index of [1,2,3]) {
+    const sum = children.filter((row) => row[index] !== "Unknown").reduce((total,row) => total + Number(row[index].replace("$", "")), 0);
+    assert.equal(sum, [null,12,4,10][index]);
+  }
+  coverage.error = "unreconciled";
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"stale", report:costs}});
+  assert.equal($("pricing").children.length, 0);
+  assert.match($("pricing-note").textContent, /unreconciled/);
   const sample = report({ checks: [
     { name: "balance", scope: "system", status: "not shown", reason: "not enough" },
     { name: "workspace dependence", scope: "system", status: "fail", reason: "2 workspace(s) carry the evidence, need 5; only the exploration budget runs" },
@@ -296,7 +329,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   ] });
   sample.system.n = known(2.5, "trusted");
   sample.system.status = "trusted";
-  sample.rules = [{rule:"test", status:"trusted", u:known(1,"trusted")}];
+  sample.rules = [{rule:"test", status:"trusted", u:known(1,"trusted"), g:known(3,"trusted"), c:known(2,"trusted"), learning_cost:known(49)}];
   sample.acceptance.coverage.spend_total = {count:5, unknown_count:5, priced_usd:0};
   poll();
   await succeed(requests.at(-1), true, 0, { estimate: {cache:"stale",reason:"inputs changed",report:sample},
@@ -332,7 +365,12 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("pending-checks").textContent, "");
   assert.equal($("failures").children.length, 0);
   assert.match(renderedText($("pricing")), /\$0\.00/);
-  assert.match(renderedText($("rule-rows")), /test.*\+\$1.00/);
+  assert.match(renderedText($("rule-rows")), /test.*\+\$3.00.*\$2.00.*\+\$1.00.*Not trusted/);
+  assert.doesNotMatch(renderedText($("rule-rows")), /49.00/);
+  sample.rules[0].learning_cost = known(0.75, "trusted");
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample}});
+  assert.match($("rule-rows").firstChild.children[4].textContent, /\$0.75/);
   assert.equal($("horizon").textContent, "");
   for (const [label, evidence] of [
     ["numeric zero", { workspaces: 5, "largest workspace share": 0.2, "scoped to this deployment": 0 }],

@@ -238,9 +238,13 @@ scheduled end date among open clusters when known, and settled outcome records b
 Outcome records are not cluster counts: one cluster can produce several system and rule cost and
 acceptance records. Replay evidence is separate.
 
-Pricing coverage uses the saved estimate's window. It shows agent-step and sub-mind-call counts,
-unpriced counts and priced subtotals. Unpriced records have unknown cost and are excluded from
-those subtotals. Missing rates and unreadable transcript data are reported beside the table.
+The cost breakdown uses the saved estimate's window, not the live cluster sample. Indented rows
+split main-agent steps into measured and outside work, and sub-mind calls into operating,
+learning and unassigned costs. Unpriced records are counted but excluded from dollar subtotals.
+Expand **How costs affect savings** for the [cost boundary](design/goal.md#cost-boundary).
+Reading notes, checking them and correcting mistakes are already part of main-agent work.
+The rule table separates main-agent savings, operating cost, utility and learning per eligible
+cluster. Learning counts against system savings but is not subtracted from rule utility.
 
 The **Activity** tab holds the filters and the panels below.
 

@@ -398,11 +398,17 @@ footer {
   max-width: none;
   margin: 16px 0 0;
 }
-.estimate-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 40px;
-}
+#cost-breakdown .section-heading { margin-bottom: 0; }
+#cost-breakdown :is(th, td):nth-child(2) { text-align: left; }
+#cost-breakdown :is(th, td):first-child { width: 21%; }
+#panel-estimate #cost-breakdown :is(th, td):nth-child(n+3) { white-space: nowrap; padding-left: 14px; }
+#panel-estimate #pricing-note { max-width: none; }
+#cost-breakdown .cost-total td { font-weight: 650; background: var(--surface); }
+#cost-breakdown #pricing tr:not(.cost-total) td:first-child { padding-left: 18px; }
+#cost-breakdown summary { cursor: pointer; font-weight: 600; width: fit-content; }
+.estimate-grid section { display: grid; grid-template-columns: 1fr 1fr; column-gap: 36px; }
+.estimate-grid section > * { grid-column: 1; }
+#panel-estimate .estimate-grid table { grid-column: 2; grid-row: 1 / span 6; margin: 0; }
 #panel-estimate table {
   margin: 12px 0;
   font-size: 14px;
@@ -851,9 +857,10 @@ footer {
 }
 @media (max-width: 899px) {
   .chart-grid,
-  .estimate-grid {
+  .estimate-grid section {
     grid-template-columns: 1fr;
   }
+  #panel-estimate .estimate-grid table { grid-column: 1; grid-row: auto; }
   .page-header {
     flex-wrap: wrap;
   }
