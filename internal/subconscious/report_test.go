@@ -1679,3 +1679,30 @@ func TestEstimateCacheTracksWindowReconciliationSpend(t *testing.T) {
 		})
 	}
 }
+
+// The cached estimate is checked against the rows as of its generation. Rows
+// of clusters started later are dropped, and a row kept after them must still
+// be found by its line.
+func TestEstimateCacheReadsRowsKeptAfterDroppedLaterClusters(t *testing.T) {
+	f := newSettleFixture(t)
+	f.clock = settleT + day
+	c := clusterID("s1", 1, settleT)
+	f.rows(map[string]any{"event": "period_started", "period": 1, "at": settleT},
+		segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT, "s1"), taskSeen(taskA, "s1", 1, settleT),
+		map[string]any{"event": "cluster_started", "cluster": c, "at": settleT, "learning": true},
+		map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete, "usd": 1})
+	f.step("s1", "", "one", settleT+100, "feat/a", 1, "m")
+	f.flush()
+	if _, err := f.a.refreshEstimate(quickReportOptions()); err != nil {
+		t.Fatal(err)
+	}
+	later := clusterID("s2", 1, f.clock+1)
+	f.rows(segmentStarted("s2", 1, f.clock),
+		map[string]any{"event": "cluster_started", "cluster": later, "at": f.clock + 1, "learning": true},
+		map[string]any{"event": "task_seen", "task": "other-task", "session": "s2", "segment": 1, "cluster": later, "at": f.clock + 1},
+		map[string]any{"event": "rule_eligible", "cluster": later, "agent": "ma", "stimulus": "saa", "period": 1, "at": f.clock + 2})
+	f.rows(attempt("judge", "j-later", "k1", f.clock+5, .02)...)
+	if cached := f.a.cachedEstimate(); cached.Report == nil {
+		t.Fatalf("cached estimate lost its report: %+v", cached)
+	}
+}

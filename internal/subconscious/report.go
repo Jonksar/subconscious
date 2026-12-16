@@ -819,7 +819,7 @@ func rowsAsOf(rows []settleRow, t float64) []settleRow {
 			laterCluster[row.Cluster] = true
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(rows), func(row settleRow) bool {
+	kept := slices.DeleteFunc(slices.Clone(rows), func(row settleRow) bool {
 		if row.At <= t {
 			return false
 		}
@@ -829,6 +829,11 @@ func rowsAsOf(rows []settleRow, t float64) []settleRow {
 		}
 		return row.Cluster != "" && laterCluster[row.Cluster]
 	})
+	// A row's line is its index in the rows it is read with.
+	for i := range kept {
+		kept[i].line = i
+	}
+	return kept
 }
 
 func (c cachedEstimate) stale(reason string) cachedEstimate {
