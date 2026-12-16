@@ -615,11 +615,15 @@ func (d *checkData) clusterSize() checkResult {
 			parts = append(parts, part{verdictNotShown, zeroCostReason})
 		} else {
 			top := topShare(costs, 1)
-			ev["top cluster share"] = top
-			if top > d.s.TopClusterCap {
-				parts = append(parts, part{verdictFailed, fmt.Sprintf("one cluster holds %.1f%% of cost, cap %.0f%%", 100*top, 100*d.s.TopClusterCap)})
+			if math.IsNaN(top) || math.IsInf(top, 0) {
+				parts = append(parts, part{verdictNotShown, "cluster cost concentration is undefined"})
 			} else {
-				parts = append(parts, part{s: verdictPassed})
+				ev["top cluster share"] = top
+				if top > d.s.TopClusterCap {
+					parts = append(parts, part{verdictFailed, fmt.Sprintf("one cluster holds %.1f%% of cost, cap %.0f%%", 100*top, 100*d.s.TopClusterCap)})
+				} else {
+					parts = append(parts, part{s: verdictPassed})
+				}
 			}
 		}
 		if ess < d.s.EffectiveShare*float64(len(weights)) {
