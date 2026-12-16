@@ -142,7 +142,13 @@ func parseAgentText(text string, requireFrontMatter bool) (agent, error) {
 	return parsed, nil
 }
 
+// Expanding the roster does not raise the concurrent worker limit.
+func rosterLimit() int {
+	return min(10, max(8, envInt("SUBCONSCIOUS_MAX_AGENTS", 8)))
+}
+
 func loadAgents(retired map[string]bool, includeRetired bool) ([]agent, error) {
+	limit := rosterLimit()
 	dir, err := agentsPath()
 	if err != nil {
 		return nil, err
@@ -154,7 +160,7 @@ func loadAgents(retired map[string]bool, includeRetired bool) ([]agent, error) {
 		return strings.Compare(strings.TrimSuffix(a.Name(), ".md"), strings.TrimSuffix(b.Name(), ".md"))
 	})
 	for _, entry := range entries {
-		if !includeRetired && len(active) == 8 {
+		if !includeRetired && len(active) == limit {
 			break
 		}
 		name, markdown := strings.CutSuffix(entry.Name(), ".md")
@@ -166,7 +172,7 @@ func loadAgents(retired map[string]bool, includeRetired bool) ([]agent, error) {
 			if !includeRetired && hasValidFile {
 				continue
 			}
-		} else if len(active) == 8 {
+		} else if len(active) == limit {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())

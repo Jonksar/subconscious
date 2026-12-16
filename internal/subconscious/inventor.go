@@ -284,6 +284,9 @@ func (c inventorConfig) history(rows []ledgerRow) inventorHistory {
 }
 
 func (a app) inventorCLI(args []string, out io.Writer) error {
+	if len(args) == 2 && args[0] == "overlap" && args[1] != "" {
+		return a.overlap(args[1], out)
+	}
 	if len(args) == 1 && args[0] == "run" {
 		return a.runInventor(out, false)
 	}
@@ -294,7 +297,7 @@ func (a app) inventorCLI(args []string, out io.Writer) error {
 		return a.changeAdmission(out, args[1], args[0] == "admit")
 	}
 	if len(args) > 1 || (len(args) == 1 && args[0] != "status") {
-		return fmt.Errorf("usage: subconscious inventor {status,run,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")
+		return fmt.Errorf("usage: subconscious inventor {status,run,overlap ROUTES,inspect CHILD_ID,admit CHILD_ID,withdraw CHILD_ID}")
 	}
 	lock, err := a.lockState()
 	if err != nil {
