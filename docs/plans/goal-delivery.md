@@ -254,8 +254,8 @@ closed clusters, and three are checked by hand against the transcripts.
   check's `modelContrast`, requires at least two observed, uncensored values in each arm of a
   comparison. Comparisons below that minimum, including all-missing comparisons, leave their
   cost quantities unknown with "an arm has fewer than 2 uncensored values"; an existing
-  zero-valued-cost reason takes precedence. After unsupported comparisons are excluded, at
-  least 30 distinct units must have an observed, uncensored value across the remaining
+  reason for a complete zero-cost observation takes precedence. After unsupported comparisons
+  are excluded, at least 30 distinct units must have an observed, uncensored value across the remaining
   comparisons. Below that minimum, their cost quantities stay unknown with "fewer than 30
   units have an uncensored value". These are support limits, not model errors. Supported
   comparisons can still fit when a sibling is unsupported; acceptance fitting is unchanged.
@@ -272,13 +272,14 @@ closed clusters, and three are checked by hand against the transcripts.
   vary by period around their long-run effects, with half-normal(0.2) priors on their standard deviations.
   Sub-mind spend accrues in proportion to main-agent cost, so a comparison's active spend is
   its mean spend rate (spend per dollar of the outcome's cost, a Bayesian bootstrap over the
-  treated rows with an observed cost, from that period only) times the cost model's treated
+  treated rows that inform cost, from that period only) times the cost model's treated
   arm mean in the same draw; a bootstrap of mean spend, or of total spend over total cost,
   under-covers the cost's heavy tail (about 55% for a nominal 90%). For an unsettled target,
   each draw selects one earlier period's rate (at least two periods), retaining
   between-period variation and exact zeros, and applies it to the predicted treated mean.
-  Rule watching keeps its own denominator (all of the rule's rows) and shares the weights;
-  system spending is the non-holdout rate times the treated mean times the configured
+  Rule watching keeps its own denominator and shares the weights; zero-bound exclusions follow
+  [Missing Data](../design/goal.md#missing-data).
+  System spending is the non-holdout rate times the treated mean times the configured
   non-holdout share. Unknown source spend stays unknown.
   This exchangeable-period model predicts from observed support rather than extrapolating
   a trend or inventing unseen positive costs; sequential replay checks its coverage.
@@ -317,7 +318,8 @@ outcomes in the target period (rule rows for C and U, non-holdout system rows fo
 
 Pooled, C covers 84.5% below 15 outcomes and 86.7% from 15 (U 87.6% and 89.4%); S covers
 89.6% from 10. The `spend support` check therefore shows C, U, S and N only when every
-source period has at least 15 treated outcomes with an observed cost, and reports the count
+source period has at least 15 treated outcomes that inform cost, following
+[Missing Data](../design/goal.md#missing-data), and reports the count
 and the minimum as evidence. The buckets hold 30-120 data sets each, so their own
 differences are mostly noise; C sits at the lower edge of the band even above the minimum.
 

@@ -65,7 +65,7 @@ type checkSettings struct {
 	CohortMargin      float64 // share of mean cluster cost, 0.10
 	SensitivityMargin float64 // share of mean cluster cost, 0.10
 	MinPerArm         int     // minimum cohorts per arm, 30
-	// MinSpendRows is the fewest treated outcomes with an observed cost a
+	// MinSpendRows is the fewest treated outcomes that inform cost a
 	// source period needs before C, U, S and N are shown: below it their
 	// intervals under-cover in simulation (docs/plans/goal-delivery.md, S6).
 	MinSpendRows      int
@@ -238,7 +238,7 @@ func runChecks(outcomes []clusterOutcome, rows []settleRow, s checkSettings) []c
 const minSpendRows = 15
 
 // spendSupport shows the spend quantities only when every source period of
-// the spend rate has at least MinSpendRows treated outcomes with an observed
+// the spend rate has at least MinSpendRows treated outcomes that inform
 // cost (estimate_spend.go): with fewer, the bootstrapped rate's interval, and
 // with it those of C, U, S and N, cover the truth less often than nominal.
 func (d *checkData) spendSupport(sc checkScope) checkResult {
@@ -1173,10 +1173,10 @@ func (d *checkData) power(sc checkScope) checkResult {
 	if d.unsupportedCost(sc) {
 		return result("power", sc.name, sc.keep, nil, []part{{verdictNotShown, zeroCostReason}})
 	}
-	// Censored rows enter as the cost model takes them: a log cost at least
-	// the recorded bound (censoredNormalVariance). Dropping them would remove
-	// the long windows from the tail and overstate power; taking their bounds
-	// as exact would understate the spread.
+	// Censored rows with positive bounds enter as the cost model takes them:
+	// a log cost at least the recorded bound (censoredNormalVariance). Dropping
+	// them would remove the long windows from the tail and overstate power;
+	// taking their bounds as exact would understate the spread.
 	a := d.arms(sc.rows, d.informsCost)
 	ev := map[string]float64{}
 	if !enough(a, d.s.MinPerArm) {

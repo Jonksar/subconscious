@@ -324,7 +324,11 @@ Incomplete outcomes stay in the model, each kind under one stated assumption.
 - **Truncated.** A truncated outcome is one cut short by a collision or the switch. It is censored,
   meaning its cost is at least what was observed. An outcome cut short before any cost was observed
   says only that its cost is at least 0, which is true of every cost, so it adds nothing to the fit;
-  it still counts in the censored share. Dropping a truncated outcome would select against long, expensive
+  it does not count toward cost power or spend support. It has no cost from which to complete its
+  spend, so under uninformative censoring the spend rate and watching mean use the other rows.
+  It still counts in the censored share and all other tallies, and its acceptance is unchanged.
+  A complete outcome with cost 0 still leaves its cost comparison unsupported.
+  Dropping an informative truncated outcome would select against long, expensive
   windows, where much of the value lives. The sub-mind spend charged against it is the rule's
   operating cost, or the cluster's system spend. That spend is censored at the same moment and
   modelled with it, so the model reconstructs both savings and spend for the original assignment
