@@ -17,6 +17,7 @@
       <div class="tabs" role="tablist" aria-label="Views">
         <button type="button" role="tab" id="tab-estimate" aria-selected="true" aria-controls="panel-estimate">Estimate</button>
         <button type="button" role="tab" id="tab-activity" aria-selected="false" aria-controls="panel-activity" tabindex="-1">Activity</button>
+        <button type="button" role="tab" id="tab-notes" aria-selected="false" aria-controls="panel-notes" tabindex="-1">Notes</button>
       </div>
       <div id="panel-estimate" role="tabpanel" aria-labelledby="tab-estimate">
         <section class="assessment" aria-labelledby="system-heading">
@@ -123,7 +124,23 @@
         </div>
       </section>
       </div>
-      <footer>
+      <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" hidden>
+        <div class="note-tools">
+          <input type="search" id="note-search" placeholder="Search notes, requests, projects…" aria-label="Search notes and context" autocomplete="off" />
+          <select id="note-mind" aria-label="Filter notes by sub-mind"><option value="">All sub-minds</option></select>
+          <select id="note-review" aria-label="Filter by review">
+            <option value="">All reviews</option><option value="used">Used</option><option value="ignored">Ignored</option>
+            <option value="unclear">Unclear</option><option value="unreviewed">Not reviewed</option>
+          </select>
+          <label><input id="note-delivered" type="checkbox" /> Delivered only</label>
+          <button type="button" id="note-refresh">Refresh notes</button>
+        </div>
+        <div class="note-summary"><span id="note-count" role="status"></span><span id="note-status" role="status"></span></div>
+        <p class="detail">Newest first, across all projects and dates. Reviews judge whether the main agent used a note, not how much it saved.</p>
+        <div id="note-list"></div>
+        <button type="button" id="note-more" hidden>Show older notes</button>
+      </div>
+      <footer id="activity-footer">
         <p id="records">Waiting for ledger records</p>
         <p id="latest">Latest event —</p>
         <p id="state-dir" class="state-dir"></p>

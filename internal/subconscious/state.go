@@ -331,6 +331,7 @@ type ledgerRow struct {
 	RawExit      json.RawMessage `json:"exit"`
 	Seconds      json.Number     `json:"seconds"`
 	Note         string          `json:"note"`
+	Sources      json.RawMessage `json:"sources,omitempty"`
 	Kind         string          `json:"kind"`
 	Claim        string          `json:"claim"`
 	Action       string          `json:"action"`

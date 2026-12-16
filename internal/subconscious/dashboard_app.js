@@ -254,7 +254,96 @@
     renderProgress(data.progress);
     renderPricing(rep);
   }
-  const tabs = ["estimate", "activity"];
+  // Hold a snapshot while reading. Polling should never reorder the list or
+  // close a disclosure while someone is inspecting the evidence.
+  let feed;
+  const reviewNames = { used: "Used", ignored: "Ignored", unclear: "Unclear" };
+  const deliveryNames = { delivered: "Delivered", withheld: "Withheld", merged: "Merged into another note", expired: "Expired" };
+  function trigger(n) {
+    if (n.stimulus === "word") return n.word ? `Mention of “${n.word}”` : "Word match";
+    if (n.stimulus === "turns") return n.steps ? `After ${number(n.steps)} steps` : "Step interval";
+    return n.stimulus === "prompt" ? "New request" : "Trigger unknown";
+  }
+  function noteEntry(n) {
+    const article = node("article"), header = node("div", null, "note-header");
+    const when = n.at > 0 && n.at < 253402300800 ? new Date(n.at * 1000).toLocaleString() : "Time unknown";
+    header.append(node("h3", n.mind), node("span", n.project), node("span", trigger(n)), node("time", when));
+    const context = node("div"), body = node("div"), review = node("div");
+    context.append(node("strong", n.stimulus === "prompt" ? "Request excerpt" : "Recent context"));
+    const prompt = n.prompt || "No context recorded";
+    if (prompt.length > 240) {
+      const details = node("details");
+      details.append(node("summary", "Read more context"), node("p", prompt));
+      context.append(node("p", Array.from(prompt).slice(0, 220).join("") + "…", "excerpt"), details);
+    } else context.append(node("p", prompt));
+    if (n.when) {
+      const rule = node("details");
+      rule.append(node("summary", "Trigger rule"), node("p", n.when));
+      context.append(rule);
+    }
+    body.append(node("strong", "Note"), node("p", n.note));
+    if (n.sources?.length || n.model) {
+      const sources = node("details");
+      sources.append(node("summary", n.sources?.length ? "Sources and model" : "Model"));
+      for (const source of n.sources || []) sources.append(node("p", source));
+      if (n.model) sources.append(node("p", "Model: " + n.model));
+      body.append(sources);
+    }
+    const delivery = deliveryNames[n.delivery] || "Delivery unknown";
+    review.append(node("strong", reviewNames[n.verdict] || "Not reviewed"),
+      node("p", n.via ? `${delivery} via ${n.via}` : delivery, "delivery"));
+    if (n.cause || n.reason) review.append(node("p", [n.cause, n.reason].filter(Boolean).join(" · ")));
+    if (n.evidence) {
+      const evidence = node("details");
+      evidence.append(node("summary", "Review evidence"), node("p", n.evidence));
+      review.append(evidence);
+    }
+    article.append(header, context, body, review);
+    return article;
+  }
+  function showNotes(append = false) {
+    if (!feed) return;
+    const query = $("note-search").value.trim().toLowerCase(), mind = $("note-mind").value, review = $("note-review").value;
+    const deliveredOnly = $("note-delivered").checked;
+    const matches = feed.notes.filter((n) => (!deliveredOnly || n.delivery === "delivered") &&
+      (!mind || n.mind === mind) && (!review || (n.verdict || "unreviewed") === review) &&
+      (!query || [n.prompt, n.project, n.mind, n.note, trigger(n), n.when, n.reason, n.cause, n.evidence, n.model, ...(n.sources || [])]
+        .join("\n").toLowerCase().includes(query)));
+    const list = $("note-list");
+    if (!append) {
+      list.replaceChildren();
+      if (!$("panel-notes").hidden) window.scrollTo(0, 0);
+    }
+    const offset = list.children.length;
+    list.append(...matches.slice(offset, offset + 30).map(noteEntry));
+    $("note-more").hidden = list.children.length >= matches.length;
+    const countText = matches.length ? `Showing ${number(list.children.length)} of ${number(matches.length)} notes` :
+      feed.notes.length ? "No matches" : "No notes recorded";
+    write("note-count", countText + (feed.unreadable ? ` · ${number(feed.unreadable)} unreadable ledger lines` : ""));
+  }
+  async function loadNotes() {
+    const button = $("note-refresh");
+    if (button.disabled) return;
+    button.disabled = true;
+    write("note-status", "Loading notes…");
+    try {
+      const response = await fetch("/notes.json", { cache: "no-store", headers: { "X-Dashboard-Notes": "1" } });
+      if (!response.ok) throw new Error("Notes unavailable");
+      feed = await response.json();
+      updateOptions("note-mind", [...new Set(feed.notes.map((n) => n.mind))].sort());
+      showNotes();
+      write("note-status", "Notes loaded " + new Date().toLocaleTimeString());
+    } catch {
+      write("note-status", feed ? "Refresh failed. Showing previous notes." : "Could not load notes. Try Refresh notes.");
+    } finally {
+      button.disabled = false;
+    }
+  }
+  $("note-refresh").addEventListener("click", loadNotes);
+  $("note-more").addEventListener("click", () => showNotes(true));
+  $("note-search").addEventListener("input", () => showNotes());
+  for (const id of ["note-review", "note-mind", "note-delivered"]) $(id).addEventListener("change", () => showNotes());
+  const tabs = ["estimate", "activity", "notes"];
   function selectTab(name, focus = false) {
     for (const tab of tabs) {
       const on = tab === name;
@@ -263,6 +352,8 @@
       $("panel-" + tab).hidden = !on;
       if (on && focus) $("tab-" + tab).focus();
     }
+    $("connection").hidden = $("activity-footer").hidden = name === "notes";
+    if (name === "notes" && !feed) loadNotes();
     if (name === "activity" && data) {
       renderAnalytics();
       renderSparks();
@@ -373,7 +464,7 @@
       return;
     select.replaceChildren(
       ...values.map((value) => {
-        const option = node("option", value || (id === "mind" ? "All sub-minds" : "All projects"));
+        const option = node("option", value || (id === "project" ? "All projects" : "All sub-minds"));
         option.value = value;
         return option;
       }),

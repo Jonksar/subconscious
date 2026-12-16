@@ -185,8 +185,8 @@ policy. Retirements already in the ledger stay in force.
 ## Dashboard
 
 Run `subconscious dashboard` and open the printed URL, normally `http://127.0.0.1:7843/`.
-Use `--addr HOST:PORT` to choose another loopback address or port. The dashboard is read-only
-and refreshes every five seconds while visible. Press Ctrl-C to stop it.
+Use `--addr HOST:PORT` to choose another loopback address or port. The dashboard is read-only.
+Estimate and Activity refresh every five seconds while visible. Press Ctrl-C to stop it.
 Dollar totals keep recorded costs and rates. Stored unpriced calls can gain a price under the
 [stored-call pricing rules](#price-cards), without rewriting the ledger.
 When no selected call has a dollar price, spend charts use reported tokens, including older runs with
@@ -196,6 +196,15 @@ usage remain unknown.
 Choose a local calendar range (including today), sub-mind, project, and billing basis above the
 charts. Selections stay in the URL fragment. Project is the last component of the run's working
 directory, or `unknown` when absent. Activity charts have table views with their exact values.
+
+The **Notes** tab loads a private snapshot when you first open it. It pairs each note with its recorded
+request or recent work excerpt, trigger, delivery status and any review, where available. Expand the
+trigger rule, sources or review evidence for detail. Search and filter locally across all dates;
+**Show older notes** appends older matches. **Not reviewed** is separate from **Ignored**.
+Use **Refresh notes** to reload the snapshot; automatic updates leave the list alone. A review records
+a judgment about use, not proof of savings. Notes and context may contain sensitive text. Keep this
+tab out of screen shares. Private excerpts stay out of the default dashboard response. The Notes
+request reads the ledger, without reading original transcripts or calling a model.
 
 The **Estimate** tab, shown first, reads `estimate.json` and shows its age separately from the live
 record updates. It validates the cached report against current inputs in the background.
