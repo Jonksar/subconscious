@@ -102,6 +102,7 @@ type settleCluster struct {
 	period      int
 	workspace   string
 	unmeasured  bool    // started while learning was off
+	assigned    bool    // has a cluster_started row, so a draw put it in an arm
 	censorAt    float64 // first collision or switch after its start; 0 for none
 	rules       []settleRow
 	lines       []int // contract rows about the cluster, for the inputs hash
@@ -141,6 +142,8 @@ type settleIndex struct {
 	bindings   []settleBinding
 	attempts   []settleAttempt
 	orphanJobs []settleRow
+	// assignedFrom is when the first cluster was assigned; 0 before any was.
+	assignedFrom float64
 }
 
 type settleBinding struct {
@@ -192,10 +195,13 @@ func newSettleIndex(in settleInput) *settleIndex {
 				c.createdLine = row.line
 			}
 		case "cluster_started":
+			if x.assignedFrom == 0 || row.At < x.assignedFrom {
+				x.assignedFrom = row.At
+			}
 			if c := x.byID[row.Cluster]; c != nil {
 				c.holdout = row.Holdout != nil && *row.Holdout
 				c.unmeasured = row.Learning != nil && !*row.Learning
-				c.period, c.workspace = row.Period, row.Workspace
+				c.period, c.workspace, c.assigned = row.Period, row.Workspace, true
 				c.createdLine = row.line
 				c.lines = append(c.lines, row.line)
 			}
@@ -927,8 +933,12 @@ func (x *settleIndex) window(c *settleCluster, from float64) (float64, string) {
 	return to, statusComplete
 }
 
+func (x *settleIndex) measured(c *settleCluster) bool {
+	return !c.unmeasured && (c.assigned || c.Started >= x.assignedFrom)
+}
+
 func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
-	if c.unmeasured {
+	if !x.measured(c) {
 		return nil
 	}
 	var out []pendingOutcome

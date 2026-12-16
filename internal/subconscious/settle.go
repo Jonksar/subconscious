@@ -40,17 +40,11 @@ func (a app) settleLedger() ([]settleRow, error) {
 			rows = append(rows, row)
 		}
 	}
-	latest := map[string]bool{}
-	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].Event != "outcome_settled" {
-			continue
-		}
-		key := outcomeKey(rows[i].Kind, rows[i].Cluster, rows[i].Agent, rows[i].Stimulus)
-		if latest[key] {
-			rows[i].Event = supersededEvent
-		}
-		latest[key] = true
+	refs := make([]*ledgerRow, len(rows))
+	for i := range rows {
+		refs[i] = &rows[i].ledgerRow
 	}
+	hideStaleOutcomes(refs)
 	return rows, nil
 }
 
@@ -745,7 +739,7 @@ func (x *settleIndex) stepBucket(session string, at float64) string {
 
 // inWindow reports whether at falls in a measured window of c.
 func (x *settleIndex) inWindow(c *settleCluster, at float64) bool {
-	if c.unmeasured {
+	if !x.measured(c) {
 		return false
 	}
 	if to, _ := x.window(c, c.Started); at >= c.Started && at < to {

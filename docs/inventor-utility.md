@@ -157,10 +157,9 @@ There is no second contribution from the rollup.
 ## Rule value
 
 A rule is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word
-(`word:deprecated`). Its value comes from the [experiment](how-it-works.md#assignment): settlement
-writes each closed cluster's outcomes, and `subconscious estimate` fits them into the rule's saving
-G, its operating cost C and its utility U = G − C, per eligible cluster with 90% intervals, beside
-the system saving N. A number is trusted only when every check of
+(`word:deprecated`). `subconscious estimate` fits [settled outcomes](how-it-works.md#persistence)
+into the rule's saving G, its operating cost C and its utility U = G − C, per eligible cluster with
+90% intervals, beside the system saving N. A number is trusted only when every check of
 [Trusting the Estimate](design/goal.md#trusting-the-estimate) that blocks it has passed; otherwise it
 is reported unknown with the blocking check. Any unknown cost makes the quantity built on it unknown,
 never zero.
