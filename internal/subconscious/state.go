@@ -376,6 +376,42 @@ type ledgerRow struct {
 	CohortTasks   []string            `json:"-"` // rule_eligible's cohort; see UnmarshalJSON
 	TaskCount     int                 `json:"-"` // outcome_settled's tasks, a count; see UnmarshalJSON
 	OutcomeStatus string              `json:"-"`
+	OutcomeFrom   float64             `json:"-"` // outcome_settled's window start; 0 when unreadable
+}
+
+// hideStaleOutcomes renames the outcome rows no reader may count: an older
+// row for an outcome written again, and every outcome of a cluster that began
+// before the first assignment. Such a cluster has no start row, no draw put
+// it in an arm, and an outcome written for it earlier is not evidence.
+func hideStaleOutcomes(rows []*ledgerRow) {
+	assigned := map[string]bool{}
+	assignedFrom := 0.0
+	for _, r := range rows {
+		if r.Event == "cluster_started" {
+			assigned[r.Cluster] = true
+			if assignedFrom == 0 || r.At < assignedFrom {
+				assignedFrom = r.At
+			}
+		}
+	}
+	unassigned := map[string]bool{}
+	for _, r := range rows {
+		if r.Event == "outcome_settled" && !assigned[r.Cluster] && r.OutcomeFrom > 0 && r.OutcomeFrom < assignedFrom {
+			unassigned[r.Cluster] = true
+		}
+	}
+	latest := map[string]bool{}
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if r.Event != "outcome_settled" {
+			continue
+		}
+		key := outcomeKey(r.Kind, r.Cluster, r.Agent, r.Stimulus)
+		if latest[key] || unassigned[r.Cluster] {
+			r.Event = supersededEvent
+		}
+		latest[key] = true
+	}
 }
 
 func (r ledgerRow) launchFailed() bool { return r.Event == "finished" && r.Cause == "launch_failed" }
@@ -393,6 +429,7 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 		Tasks  json.RawMessage `json:"tasks"`
 		Arm    json.RawMessage `json:"arm"`
 		Status json.RawMessage `json:"status"`
+		Window json.RawMessage `json:"window"`
 	}{plain: (*plain)(r)}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
@@ -408,6 +445,10 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 	var errs []error
 	if r.Event == "outcome_settled" {
 		_ = json.Unmarshal(row.Status, &r.OutcomeStatus)
+		var window []float64
+		if json.Unmarshal(row.Window, &window) == nil && len(window) == 2 {
+			r.OutcomeFrom = window[0]
+		}
 	}
 	if text := present(row.Cohort); text != nil && r.Event == "rule_eligible" {
 		errs = append(errs, json.Unmarshal(text, &r.CohortTasks))
@@ -466,17 +507,11 @@ func (a app) ledgerRows(strict bool) ([]ledgerRow, int, error) {
 		row.Agent = agentName(row.Agent)
 		rows = append(rows, row)
 	}
-	latest := map[string]bool{}
-	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].Event != "outcome_settled" {
-			continue
-		}
-		key := outcomeKey(rows[i].Kind, rows[i].Cluster, rows[i].Agent, rows[i].Stimulus)
-		if latest[key] {
-			rows[i].Event = supersededEvent
-		}
-		latest[key] = true
+	refs := make([]*ledgerRow, len(rows))
+	for i := range rows {
+		refs[i] = &rows[i]
 	}
+	hideStaleOutcomes(refs)
 	return rows, unreadable, nil
 }
 

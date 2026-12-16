@@ -40,36 +40,11 @@ func (a app) settleLedger() ([]settleRow, error) {
 			rows = append(rows, row)
 		}
 	}
-	// A cluster that began before the first assignment has no start row. An
-	// outcome written for one before settlement stopped settling those is
-	// not evidence, so no reader sees it.
-	assigned := map[string]bool{}
-	assignedFrom := 0.0
-	for _, r := range rows {
-		if r.Event == "cluster_started" {
-			assigned[r.Cluster] = true
-			if assignedFrom == 0 || r.At < assignedFrom {
-				assignedFrom = r.At
-			}
-		}
+	refs := make([]*ledgerRow, len(rows))
+	for i := range rows {
+		refs[i] = &rows[i].ledgerRow
 	}
-	unassigned := map[string]bool{}
-	for _, r := range rows {
-		if r.Event == "outcome_settled" && !assigned[r.Cluster] && len(r.extra.Window) == 2 && r.extra.Window[0] < assignedFrom {
-			unassigned[r.Cluster] = true
-		}
-	}
-	latest := map[string]bool{}
-	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].Event != "outcome_settled" {
-			continue
-		}
-		key := outcomeKey(rows[i].Kind, rows[i].Cluster, rows[i].Agent, rows[i].Stimulus)
-		if latest[key] || unassigned[rows[i].Cluster] {
-			rows[i].Event = supersededEvent
-		}
-		latest[key] = true
-	}
+	hideStaleOutcomes(refs)
 	return rows, nil
 }
 

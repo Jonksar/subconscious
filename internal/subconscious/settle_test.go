@@ -1017,4 +1017,18 @@ func TestSettleGivesNoOutcomeToAClusterFromBeforeTheFirstAssignment(t *testing.T
 			t.Fatalf("read an outcome of an unassigned cluster: %+v", o)
 		}
 	}
+	// The dashboard's progress counts the same outcomes the estimate reads.
+	ledger, err := f.a.readLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := 0
+	for _, row := range run.rows {
+		if row["event"] == "outcome_settled" {
+			written++
+		}
+	}
+	if p := liveProgress(ledger); p.Total != written || p.Total == 0 {
+		t.Fatalf("progress counts %d outcomes, the assigned cluster has %d: %+v", p.Total, written, p)
+	}
 }
