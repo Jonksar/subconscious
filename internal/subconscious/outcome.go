@@ -195,13 +195,13 @@ func newSettleIndex(in settleInput) *settleIndex {
 				c.createdLine = row.line
 			}
 		case "cluster_started":
+			if x.assignedFrom == 0 || row.At < x.assignedFrom {
+				x.assignedFrom = row.At
+			}
 			if c := x.byID[row.Cluster]; c != nil {
 				c.holdout = row.Holdout != nil && *row.Holdout
 				c.unmeasured = row.Learning != nil && !*row.Learning
 				c.period, c.workspace, c.assigned = row.Period, row.Workspace, true
-				if x.assignedFrom == 0 || row.At < x.assignedFrom {
-					x.assignedFrom = row.At
-				}
 				c.createdLine = row.line
 				c.lines = append(c.lines, row.line)
 			}

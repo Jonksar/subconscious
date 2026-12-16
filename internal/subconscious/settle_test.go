@@ -1068,3 +1068,67 @@ func TestSettleGivesNoOutcomeToAClusterFromBeforeTheFirstAssignment(t *testing.T
 		t.Fatalf("progress counts %d outcomes, the assigned cluster has %d: %+v", p.Total, written, p)
 	}
 }
+
+func TestSettleUsesUnmatchedStartAsFirstAssignment(t *testing.T) {
+	for _, laterMatched := range []bool{false, true} {
+		t.Run(fmt.Sprintf("later-matched=%t", laterMatched), func(t *testing.T) {
+			f := newSettleFixture(t)
+			early := clusterID("s0", 1, settleT-3600)
+			post := clusterID("s1", 1, settleT+100)
+			f.rows(segmentStarted("s0", 1, settleT-3700), taskStarted(taskB, "feat/b", settleT-3600, "s0"), taskSeen(taskB, "s0", 1, settleT-3600),
+				map[string]any{"event": "cluster_started", "cluster": clusterID("resumed", 2, settleT+10), "session": "resumed", "segment": 2, "at": settleT + 10},
+				segmentStarted("s1", 1, settleT+90), taskStarted(taskA, "feat/a", settleT+100, "s1"), taskSeen(taskA, "s1", 1, settleT+100))
+			if laterMatched {
+				f.rows(segmentStarted("s2", 1, settleT+190), taskStarted(taskC, "feat/c", settleT+200, "s2"), taskSeen(taskC, "s2", 1, settleT+200),
+					map[string]any{"event": "cluster_started", "cluster": clusterID("s2", 1, settleT+200), "session": "s2", "segment": 1, "at": settleT + 200})
+			}
+			f.step("s0", "", "early", settleT-3500, "feat/b", 2, "m")
+			f.step("s1", "", "post", settleT+110, "feat/a", 1, "m")
+			f.rows(map[string]any{"event": "started", "job": "early", "session": "s0", "agent": "research", "stimulus": "prompt", "at": settleT - 3400},
+				map[string]any{"event": "finished", "job": "early", "priced_calls": bill(.20), "at": settleT - 3300},
+				started("post", "research", "prompt", "", "", settleT+120),
+				map[string]any{"event": "finished", "job": "post", "priced_calls": bill(.10), "at": settleT + 130})
+			run, _ := f.settle(false, &fakeRunner{})
+			found := false
+			for _, row := range run.rows {
+				if row["event"] != "outcome_settled" {
+					continue
+				}
+				if row["cluster"] == early {
+					t.Errorf("outcome before unmatched assignment: %v", row)
+				}
+				if row["cluster"] == post && row["kind"] == "system_cost" {
+					found = true
+					settleNear(t, "post-assignment cost", row["usd"], 1)
+				}
+			}
+			if !found {
+				t.Fatal("no cost outcome after unmatched assignment")
+			}
+			report, coverage, err := f.a.reconcileDaysCoverage(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settleNear(t, "outside", report.Steps[bucketOutside].USD, 2)
+			settleNear(t, "measured", report.Steps[bucketMeasured].USD, 1)
+			if share := unmeasuredShare(coverage, report, nil); share == nil || math.Abs(*share-2.0/3) > 1e-12 {
+				t.Fatalf("unmeasured spend share = %v, want 2/3", share)
+			}
+			for bucket, usd := range map[string]float64{"no cluster: research after the windows": .20, "operating": .10} {
+				if got := report.Spend[bucket]; got == nil || !closeTo(got.USD, usd) || got.UnknownCalls != 0 {
+					t.Errorf("%s = %+v, want $%.2f with no unknown calls", bucket, got, usd)
+				}
+			}
+			path := filepath.Join(f.a.state, "ledger.jsonl")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, _ := f.settle(false, &fakeRunner{})
+			after, err := os.ReadFile(path)
+			if err != nil || len(again.rows) != 0 || !bytes.Equal(before, after) {
+				t.Fatalf("second settlement changed the ledger: rows=%v, error=%v", again.rows, err)
+			}
+		})
+	}
+}
