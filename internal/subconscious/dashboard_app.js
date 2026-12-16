@@ -245,7 +245,6 @@
         ["Operating", "Research and combining notes for delivery within a cluster window.", (name) => name === "operating"],
         ["Learning", "Cluster-linked reviews, withheld research and late binding.", (name) => name === "learning"],
         ["Unassigned", "Other calls, including reviews outside measured work and variant writing.", (name) => name.startsWith("no cluster:")],
-        ["Other", "Calls with an unrecognized cost category.", (name) => !["operating", "learning"].includes(name) && !name.startsWith("no cluster:")],
       ]);
     }
     $("pricing").replaceChildren(...lines);

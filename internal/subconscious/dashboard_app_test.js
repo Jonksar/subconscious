@@ -307,15 +307,10 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     ["Unassigned", "4", "1", "$2.00"],
   ]);
   assert.doesNotMatch(renderedText($("pricing")), /\$0\.00/);
-  coverage.spend_buckets.push({name:"new category",count:2,unknown_count:0,priced_usd:1});
-  coverage.spend_total = {count:12,unknown_count:4,priced_usd:10};
-  poll();
-  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:costs}});
-  assert.deepEqual(costLines().at(-1), ["Other", "2", "0", "$1.00"]);
   const children = costLines().slice(4);
   for (const index of [1,2,3]) {
     const sum = children.filter((row) => row[index] !== "Unknown").reduce((total,row) => total + Number(row[index].replace("$", "")), 0);
-    assert.equal(sum, [null,12,4,10][index]);
+    assert.equal(sum, [null,10,4,9][index]);
   }
   coverage.error = "unreconciled";
   poll();
