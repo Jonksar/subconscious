@@ -376,29 +376,18 @@ type ledgerRow struct {
 	CohortTasks   []string            `json:"-"` // rule_eligible's cohort; see UnmarshalJSON
 	TaskCount     int                 `json:"-"` // outcome_settled's tasks, a count; see UnmarshalJSON
 	OutcomeStatus string              `json:"-"`
-	OutcomeFrom   float64             `json:"-"` // outcome_settled's window start; 0 when unreadable
 	OutcomeUSD    *float64            `json:"-"`
 	SpendUSD      *float64            `json:"-"`
 }
 
 // hideStaleOutcomes renames the outcome rows no reader may count: an older
 // row for an outcome written again, and every outcome of a cluster with no
-// cluster_started row that began before the earliest cluster_started timestamp.
+// cluster_started row in a ledger that records assignments.
 func hideStaleOutcomes(rows []*ledgerRow) {
 	assigned := map[string]bool{}
-	assignedFrom := 0.0
 	for _, r := range rows {
 		if r.Event == "cluster_started" {
 			assigned[r.Cluster] = true
-			if assignedFrom == 0 || r.At < assignedFrom {
-				assignedFrom = r.At
-			}
-		}
-	}
-	unassigned := map[string]bool{}
-	for _, r := range rows {
-		if r.Event == "outcome_settled" && !assigned[r.Cluster] && r.OutcomeFrom > 0 && r.OutcomeFrom < assignedFrom {
-			unassigned[r.Cluster] = true
 		}
 	}
 	latest := map[string]bool{}
@@ -408,7 +397,7 @@ func hideStaleOutcomes(rows []*ledgerRow) {
 			continue
 		}
 		key := outcomeKey(r.Kind, r.Cluster, r.Agent, r.Stimulus)
-		if latest[key] || unassigned[r.Cluster] {
+		if latest[key] || len(assigned) > 0 && !assigned[r.Cluster] {
 			r.Event = supersededEvent
 		}
 		latest[key] = true
@@ -430,7 +419,6 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 		Tasks  json.RawMessage `json:"tasks"`
 		Arm    json.RawMessage `json:"arm"`
 		Status json.RawMessage `json:"status"`
-		Window json.RawMessage `json:"window"`
 	}{plain: (*plain)(r)}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
@@ -446,10 +434,6 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 	var errs []error
 	if r.Event == "outcome_settled" {
 		_ = json.Unmarshal(row.Status, &r.OutcomeStatus)
-		var window []float64
-		if json.Unmarshal(row.Window, &window) == nil && len(window) == 2 {
-			r.OutcomeFrom = window[0]
-		}
 		if r.Kind == "system_cost" && r.OutcomeStatus == statusComplete {
 			var cost struct {
 				USD   *float64 `json:"usd"`
