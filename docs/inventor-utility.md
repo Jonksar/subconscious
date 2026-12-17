@@ -246,7 +246,15 @@ acceptance records. Replay evidence is separate.
 The first four count review signals across all recorded deliveries, independently of Activity filters.
 Each note uses its latest recorded review. A review of a used note can identify one primary effect
 supported by a quote from the following messages, or explicitly find none.
-Reviews without a classification, including older ones, are not zero-effect observations.
+Automatic follow-ups classify new used notes during the existing review call. Reviews without a
+classification, including older ones, are not zero-effect observations. To display previously
+assessed evidence without rewriting the ledger, the dashboard also reads the optional local file
+`dashboard-effects.json` in the state directory. It maps `contentID([]string{job, note, evidence, reason})`
+(SHA-256 of Go's compact JSON array, lowercase hex) to `research`, `rework`, `verification`, `harm`
+or `none`. Only use `none` for a reviewed passage without a clear signal. Omit unassessed entries.
+Only delivered, used notes with a quote and matching text qualify. Native classifications take
+precedence. The dashboard labels retrospective assessments separately. Removing the file hides
+these assessments without affecting the experiment, review queue or automatic review results.
 The coverage count includes explicit findings of no effect. The first four rows show **Not assessed**
 when there are no assessments; otherwise zero signals means none of the assessed notes had that effect.
 Filter **Notes** by one of the four signals to read the evidence. Attention shows the character count

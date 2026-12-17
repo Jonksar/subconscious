@@ -115,7 +115,7 @@ func TestFollowupExpiredNotesCannotBeJudged(t *testing.T) {
 
 func TestFollowupExpiryPreservesLaunchedWorker(t *testing.T) {
 	h := newHookHarness(t)
-	checkinJudge(t, `{"verdict":"used","evidence":"Applied the finding.","reason":"used"}`)
+	checkinJudge(t, `{"verdict":"used","effect":"rework","evidence":"Applied the finding.","reason":"used"}`)
 	now := nowSeconds()
 	h.a.now = func() float64 { return now }
 	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
@@ -143,6 +143,9 @@ func TestFollowupExpiryPreservesLaunchedWorker(t *testing.T) {
 	hookRun(t, h.a, []string{"followup", dir}, nil)
 	if rows := hookEvents(t, h.a.state, "reviewed"); len(rows) != 1 || rows[0]["job"] != "active" || rows[0]["verdict"] != "used" {
 		t.Fatalf("launched worker lost its verdict: %v", rows)
+	}
+	if p := dashboardJSON(t, h.a, "").Effects; p.Assessed != 1 || p.Historical != 0 || p.Signals["rework"] != 1 {
+		t.Fatalf("automatic review missing from dashboard: %+v", p)
 	}
 }
 

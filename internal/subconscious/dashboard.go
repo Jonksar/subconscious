@@ -163,7 +163,8 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func(cont
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			_ = json.NewEncoder(w).Encode(map[string]any{"notes": dashboardNotes(rows), "unreadable": unreadable})
+			history, historyErr := a.loadHistoricalEffects()
+			_ = json.NewEncoder(w).Encode(map[string]any{"notes": dashboardNotes(rows, history), "unreadable": unreadable, "history_error": historyErr != nil})
 		case "/data.json":
 			filter, err := dashboardQuery(r.URL.RawQuery)
 			if err != nil {
@@ -410,7 +411,7 @@ func (a app) dashboardEstimateSources() string {
 }
 
 func (a app) dashboardSnapshot(now time.Time, estimate cachedEstimate) (string, error) {
-	paths := []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(),
+	paths := []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(), filepath.Join(a.state, historicalEffectsFile),
 		filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)}
 	agents, err := agentsPath()
 	if err != nil {

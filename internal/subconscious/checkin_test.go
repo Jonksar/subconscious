@@ -214,7 +214,7 @@ func checkinDelivered(t *testing.T, a app, name string, at time.Time, transcript
 	t.Helper()
 	checkinRows(t, filepath.Join(a.state, "ledger.jsonl"),
 		map[string]any{"at": float64(at.Add(-time.Minute).Unix()), "event": "started", "job": name, "session": "session", "prompt": "original requested task", "transcript": transcript},
-		map[string]any{"at": float64(at.Add(-time.Second).Unix()), "event": "finished", "job": name, "session": "session", "note": "delivered research finding"},
+		map[string]any{"at": float64(at.Add(-time.Second).Unix()), "event": "finished", "job": name, "session": "session", "useful": true, "note": "delivered research finding"},
 		map[string]any{"at": float64(at.Unix()), "event": "delivered", "job": name, "session": "session", "via": "tool"},
 	)
 }

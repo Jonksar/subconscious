@@ -3,6 +3,7 @@ package subconscious
 import (
 	"cmp"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -11,48 +12,73 @@ import (
 // Keep private excerpts out of the polling payload. Only the Notes tab asks
 // for these fields, never session IDs, transcript paths or entire ledger rows.
 type dashboardNote struct {
-	At       float64  `json:"at"`
-	Mind     string   `json:"mind"`
-	Project  string   `json:"project"`
-	Prompt   string   `json:"prompt,omitempty"`
-	Stimulus string   `json:"stimulus,omitempty"`
-	Word     string   `json:"word,omitempty"`
-	Steps    int      `json:"steps,omitempty"`
-	When     string   `json:"when,omitempty"`
-	Note     string   `json:"note"`
-	Sources  []string `json:"sources,omitempty"`
-	Model    string   `json:"model,omitempty"`
-	Delivery string   `json:"delivery"`
-	Via      string   `json:"via,omitempty"`
-	Verdict  string   `json:"verdict,omitempty"`
-	Effect   string   `json:"effect,omitempty"`
-	Reason   string   `json:"reason,omitempty"`
-	Cause    string   `json:"cause,omitempty"`
-	Evidence string   `json:"evidence,omitempty"`
+	At         float64  `json:"at"`
+	Mind       string   `json:"mind"`
+	Project    string   `json:"project"`
+	Prompt     string   `json:"prompt,omitempty"`
+	Stimulus   string   `json:"stimulus,omitempty"`
+	Word       string   `json:"word,omitempty"`
+	Steps      int      `json:"steps,omitempty"`
+	When       string   `json:"when,omitempty"`
+	Note       string   `json:"note"`
+	Sources    []string `json:"sources,omitempty"`
+	Model      string   `json:"model,omitempty"`
+	Delivery   string   `json:"delivery"`
+	Via        string   `json:"via,omitempty"`
+	Verdict    string   `json:"verdict,omitempty"`
+	Effect     string   `json:"effect,omitempty"`
+	Historical bool     `json:"historical,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+	Cause      string   `json:"cause,omitempty"`
+	Evidence   string   `json:"evidence,omitempty"`
 }
 
 type noteEffectsSummary struct {
-	Delivered   int            `json:"delivered"`
-	Characters  int            `json:"characters"`
-	MissingText int            `json:"missing_text"`
-	Used        int            `json:"used"`
-	Assessed    int            `json:"assessed"`
-	Signals     map[string]int `json:"signals"`
+	Delivered    int            `json:"delivered"`
+	Characters   int            `json:"characters"`
+	MissingText  int            `json:"missing_text"`
+	Used         int            `json:"used"`
+	Assessed     int            `json:"assessed"`
+	Signals      map[string]int `json:"signals"`
+	Historical   int            `json:"historical"`
+	HistoryError bool           `json:"history_error,omitempty"`
 }
 
 func (j dashboardJob) deliveredNote() bool {
 	return j.Delivered != nil && j.Finished != nil && j.Finished.Useful && strings.TrimSpace(j.Finished.Note) != ""
 }
 
-func (j dashboardJob) reviewedEffect() string {
-	if j.deliveredNote() && j.judged() && j.Review.Verdict == "used" && strings.TrimSpace(j.Review.Evidence) != "" && slices.Contains(noteEffects[:], j.Review.Effect) {
-		return j.Review.Effect
+const historicalEffectsFile = "dashboard-effects.json"
+
+type historicalEffects map[string]string
+
+func (a app) loadHistoricalEffects() (historicalEffects, error) {
+	var history historicalEffects
+	if err := readJSONOptional(filepath.Join(a.state, historicalEffectsFile), &history); err != nil {
+		return nil, err
 	}
-	return ""
+	return history, nil
 }
 
-func summarizeNoteEffects(jobs []dashboardJob) noteEffectsSummary {
-	s := noteEffectsSummary{Signals: map[string]int{}}
+func (j dashboardJob) reviewedEffect(history historicalEffects) (string, bool) {
+	if !j.deliveredNote() || !j.judged() || j.Review.Verdict != "used" || strings.TrimSpace(j.Review.Evidence) == "" {
+		return "", false
+	}
+	r := j.Review
+	effect := r.Effect
+	if effect == "" && len(history) > 0 {
+		// A changed note or review must not inherit a prior assessment.
+		effect = history[contentID([]string{r.Job, j.Finished.Note, r.Evidence, r.Reason})]
+	}
+	if !slices.Contains(noteEffects[:], effect) {
+		return "", false
+	}
+	return effect, r.Effect == ""
+}
+
+func (a app) summarizeNoteEffects(jobs []dashboardJob) noteEffectsSummary {
+	history, err := a.loadHistoricalEffects()
+	s := noteEffectsSummary{Signals: map[string]int{}, HistoryError: err != nil}
 	for _, j := range jobs {
 		if j.Delivered == nil {
 			continue
@@ -67,7 +93,10 @@ func summarizeNoteEffects(jobs []dashboardJob) noteEffectsSummary {
 			s.Used++
 		}
 		// An explicit none is an assessment. Older reviews without this field are not.
-		if effect := j.reviewedEffect(); effect != "" {
+		if effect, historical := j.reviewedEffect(history); effect != "" {
+			if historical {
+				s.Historical++
+			}
 			s.Assessed++
 			s.Signals[effect]++
 		}
@@ -75,7 +104,7 @@ func summarizeNoteEffects(jobs []dashboardJob) noteEffectsSummary {
 	return s
 }
 
-func dashboardNotes(rows []ledgerRow) []dashboardNote {
+func dashboardNotes(rows []ledgerRow, history historicalEffects) []dashboardNote {
 	withheld := map[string]bool{}
 	for i := range rows {
 		if rows[i].Event == "withheld" && rows[i].Job != "" {
@@ -109,7 +138,9 @@ func dashboardNotes(rows []ledgerRow) []dashboardNote {
 		if j.judged() {
 			r := j.Review
 			n.Verdict, n.Reason, n.Cause, n.Evidence = r.Verdict, r.Reason, r.Cause, r.Evidence
-			if effect := j.reviewedEffect(); effect != "none" {
+			effect, historical := j.reviewedEffect(history)
+			n.Historical = historical
+			if effect != "none" {
 				n.Effect = effect
 			}
 		}

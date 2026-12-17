@@ -14,6 +14,69 @@ import (
 	"time"
 )
 
+func TestDashboardHistoricalEffects(t *testing.T) {
+	testAgentsDir(t)
+	a := app{state: t.TempDir()}
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	const events = `{"event":"finished","job":"a","useful":true,"note":"original"}
+{"event":"delivered","job":"a"}
+{"event":"reviewed","job":"a","verdict":"used","evidence":"quoted","reason":"checked","at":1}
+{"event":"finished","job":"b","useful":true,"note":"other"}
+{"event":"delivered","job":"b"}
+{"event":"reviewed","job":"b","verdict":"used","evidence":"quoted","at":1}`
+	contractFile(t, ledger, events)
+	h := dashboardTestHandler(t, a, "127.0.0.1", "7843")
+	etag := ""
+	read := func() noteEffectsSummary {
+		t.Helper()
+		w := dashboardHTTPRequest(h, "GET", "/data.json", "127.0.0.1:7843", etag)
+		var p dashboardPayload
+		if w.Code != 200 {
+			t.Fatalf("expected fresh aggregates, got HTTP %d", w.Code)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(w.Body.String(), "quoted") {
+			t.Fatal("private quote leaked in polling data")
+		}
+		etag = w.Header().Get("ETag")
+		return p.Effects
+	}
+	if p := read(); p.Assessed != 0 {
+		t.Fatal(p)
+	}
+	file := filepath.Join(a.state, "dashboard-effects.json")
+	key := contentID([]string{"a", "original", "quoted", "checked"})
+	other := contentID([]string{"b", "other", "quoted", ""})
+	contractFile(t, file, fmt.Sprintf(`{"%s":"rework","%s":"none"}`, key, other))
+	if p := read(); p.Assessed != 2 || p.Historical != 2 || p.Signals["rework"] != 1 || p.Signals["none"] != 1 {
+		t.Fatal(p)
+	}
+	rows, _, _ := a.dashboardLedger()
+	history, err := a.loadHistoricalEffects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := dashboardNotes(rows, history)
+	if !slices.ContainsFunc(notes, func(n dashboardNote) bool { return n.Historical && n.Effect == "rework" }) {
+		t.Fatal(notes)
+	}
+	if got, err := os.ReadFile(ledger); err != nil || strings.TrimSpace(string(got)) != events {
+		t.Fatal("dashboard changed ledger")
+	}
+	contractFile(t, ledger, events+`
+{"event":"reviewed","job":"a","verdict":"used","evidence":"quoted","reason":"checked","at":2,"effect":"harm"}
+{"event":"reviewed","job":"b","verdict":"used","evidence":"changed","at":2}`)
+	if p := read(); p.Assessed != 1 || p.Historical != 0 || p.Signals["harm"] != 1 {
+		t.Fatal(p)
+	}
+	contractFile(t, file, `{`)
+	if p := read(); !p.HistoryError || p.Assessed != 1 {
+		t.Fatal(p)
+	}
+}
+
 func TestDashboardNoteEffects(t *testing.T) {
 	testAgentsDir(t)
 	a := app{state: t.TempDir()}
@@ -38,7 +101,7 @@ func TestDashboardNoteEffects(t *testing.T) {
 	}
 	rows, _, _ := a.dashboardLedger()
 	var tagged int
-	for _, n := range dashboardNotes(rows) {
+	for _, n := range dashboardNotes(rows, nil) {
 		if n.Effect != "" {
 			tagged++
 			if n.Effect != "rework" || n.Evidence != "changed approach" {
