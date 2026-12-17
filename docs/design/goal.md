@@ -488,8 +488,7 @@ supports a dollar estimate. Show these together on Estimate, in this order:
 
 **Net utility = the combined main-agent saving from the first five effects − attributed operating
 costs − attributed learning costs.** [[#System]] defines the target in dollars per cluster, including
-variant writing spread over the competition. The current estimate includes linked reviews but leaves
-variant writing and discovery unassigned. Show the combined effect, background spend and net with
+variant writing spread over the competition. Show the combined effect, background spend and net with
 their uncertainty, sample sizes, horizon and trust limits.
 Do not subtract reading or verification twice. [[#Utility]] for a rule excludes learning costs.
 

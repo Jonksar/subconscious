@@ -243,14 +243,18 @@ Outcome records are not cluster counts: one cluster can produce several system a
 acceptance records. Replay evidence is separate.
 
 **What makes up net utility** shows the [seven components](design/goal.md#net-utility-visibility).
-The first four count review signals across all recorded deliveries. A review of a used note can
-identify one primary effect supported by a quote from the following messages, or explicitly find
-none. Reviews without a classification, including older ones, are not zero-effect observations.
-Filter **Notes** by effect to read the evidence. Attention shows the character count of available
-original note texts, not billed tokens or proof of reading. Missing text is counted separately.
+The first four count review signals across all recorded deliveries, independently of Activity filters.
+Each note uses its latest recorded review. A review of a used note can identify one primary effect
+supported by a quote from the following messages, or explicitly find none.
+Reviews without a classification, including older ones, are not zero-effect observations.
+The coverage count includes explicit findings of no effect. The first four rows show **Not assessed**
+when there are no assessments; otherwise zero signals means none of the assessed notes had that effect.
+Filter **Notes** by one of the four signals to read the evidence. Attention shows the character count
+of available original note texts, not billed tokens or proof of reading. Missing text is counted separately.
+The operating and learning rows use saved-window priced totals, not per-cluster costs.
 Neither these signals nor replay valuations enter the randomized estimate. The main-agent saving
-and the background deduction use independent trust checks and 90% intervals per cluster. The net
-comes directly from the model, not from subtracting interval endpoints.
+and the background deduction use independent trust checks and 90% intervals per cluster, and require
+a current cache. The net comes directly from the model, not from subtracting interval endpoints.
 
 The cost breakdown uses the saved estimate's window, not the live cluster sample. Indented rows
 split main-agent steps into measured and outside work, and sub-mind calls into operating,
@@ -263,7 +267,8 @@ Expand **How costs affect savings** for the [cost boundary](design/goal.md#cost-
 Reading notes, checking them and correcting mistakes are already part of main-agent work.
 The rule table separates main-agent savings, operating cost, utility and learning per eligible
 cluster. Cluster-linked learning counts against system savings but is not subtracted from rule
-utility. Unassigned spend remains in recorded totals and is not allocated to system savings.
+utility. Unassigned spend, including variant writing and discovery, remains in recorded totals and
+is not allocated to system savings.
 
 The **Activity** tab holds the filters and the panels below.
 
