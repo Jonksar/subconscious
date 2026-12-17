@@ -322,6 +322,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     { name: "workspace dependence", scope: "system", status: "fail", reason: "2 workspace(s) carry the evidence, need 5; only the exploration budget runs" },
     { name: "calibration", scope: "system", status: "pass" },
   ] });
+  sample.continuous = {limit:100, pending:7, net:{off:9,on:81,gaps:2,clipped:3,low:-4,high:0,radius:12}, work:{lookup:{low:1,high:1,gaps:0}}, attention:{messages:3,priced:2,usd:0.15}, watch:{"test/prompt":0.5}};
   sample.system.n = known(2.5, "trusted");
   sample.system.gross = known(4, "trusted");
   sample.system.mean_spend = known(1.5, "trusted");
@@ -334,6 +335,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     progress:{started:12,closed:2,collisions:2,total:9,complete:0,no_start:4,no_acceptance:3,censored:2,other:0,first_end:"2026-12-16T10:00:00Z"} });
   assert.match($("estimate-cache").textContent, /inputs changed/);
   assert.equal($("system-n").textContent, "Estimate out of date");
+  assert.doesNotMatch($("trial-net").textContent, /\$/);
   assert.doesNotMatch(renderedText($("utility-math")), /\$/);
   assert.equal($("rules").hidden, true);
   assert.match(renderedText($("failures")), /need 5/);
@@ -356,6 +358,10 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), true, 0, { estimate: {cache:"current",report:sample} });
   assert.equal($("system-n").textContent, "+$2.50 (+$1.50 to +$3.50)");
   assert.match(renderedText($("utility-math")), /\+\$4.00.*−\$1.50/);
+  assert.match($("trial-net").textContent, /-\$4.00 to \$0.00.*-\$16.00 to \+\$12.00/);
+  assert.match($("trial-work").textContent, /Lookups: \+\$1.00/);
+  assert.match($("trial-watch").textContent, /test\/prompt: 50%/);
+  assert.match(renderedText($("utility-components")), /\$0.15.*2 of 3/);
   assert.match(renderedText($("utility-components")), /Not assessed/);
   assert.match(renderedText($("utility-components")), /5 unpriced/);
   assert.deepEqual($("utility-components").children.map((r) => texts(r)[0]), ["+ Avoided research", "+ Avoided rework", "− Additional verification", "− Harm from bad advice", "− Main-agent attention", "− Operating costs", "− Learning costs"]);

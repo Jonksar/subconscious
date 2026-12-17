@@ -290,19 +290,21 @@ func (a app) liveLocks() map[string]bool {
 }
 
 type ledgerRow struct {
-	BillingBasis string             `json:"billing_basis"`
-	Stage        string             `json:"stage"`
-	Version      *agentVersion      `json:"agent_version"`
-	Decision     *decisionEvidence  `json:"decision"`
-	Candidate    *inventorCandidate `json:"candidate"`
-	Trial        *inventorTrial     `json:"trial"`
-	Attempt      string             `json:"attempt_id"`
-	Calls        []pricedCall       `json:"priced_calls"`
-	Reserve      float64            `json:"reserved_usd"`
-	Cohort       string             `json:"cohort"`
-	Scope        string             `json:"scope"`
-	Cursor       int                `json:"cursor"`
-	Phase        string             `json:"phase"`
+	Watch        map[string]float64   `json:"watch,omitempty"`
+	Watches      map[string]watchDraw `json:"watch_draws,omitempty"`
+	BillingBasis string               `json:"billing_basis"`
+	Stage        string               `json:"stage"`
+	Version      *agentVersion        `json:"agent_version"`
+	Decision     *decisionEvidence    `json:"decision"`
+	Candidate    *inventorCandidate   `json:"candidate"`
+	Trial        *inventorTrial       `json:"trial"`
+	Attempt      string               `json:"attempt_id"`
+	Calls        []pricedCall         `json:"priced_calls"`
+	Reserve      float64              `json:"reserved_usd"`
+	Cohort       string               `json:"cohort"`
+	Scope        string               `json:"scope"`
+	Cursor       int                  `json:"cursor"`
+	Phase        string               `json:"phase"`
 
 	Cwd          string          `json:"cwd"`
 	When         string          `json:"when"`
@@ -336,6 +338,7 @@ type ledgerRow struct {
 	Claim        string          `json:"claim"`
 	Action       string          `json:"action"`
 	Message      string          `json:"message"`
+	MessageBytes int             `json:"message_bytes,omitempty"`
 	Prompt       string          `json:"prompt"`
 	Transcript   string          `json:"transcript"`
 	Verdict      string          `json:"verdict"`

@@ -87,8 +87,11 @@ factor, read as a number in [0, 1), so the ledger reproduces every assignment.
   the arm for the rest of the cluster. A withheld rule still researches, but its notes are never
   shown, never bound with other notes and never judged; each gets one `withheld` row. A stimulus
   outside those conditions draws nothing and its notes are delivered.
-- **Every stimulus wakes.** There are no learned wake shares. The parallel limit and the per-session
-  locks still apply.
+- **Watch or skip.** At period rollover, previously eligible rules enter a two-arm experiment.
+  Each new enabled cluster draws once per rule before stimuli occur. The `watch` probabilities
+  in `period_started` and the `watch_draws` in `cluster_started` reproduce the decisions. A skipped
+  rule starts no research; only watched rules enter the delivery experiment. Unseen rules run as
+  before until the next period. Parallel limits, locks and existing retirements still apply.
 - **The switch.** `SUBCONSCIOUS_LEARNING=0` turns learning off at the next hook that sees it
   (`learning_switched`). Then nothing is drawn, holdouts receive research and every note is delivered.
   Clusters started while off are never measured. When the variable is removed, learning turns on with a
@@ -208,7 +211,7 @@ The optional front matter starts on the first line and ends at the next `---` li
 up to 20 comma-separated literal terms of 2 to 40 characters each. Matching ignores case. `when` is
 the sub-mind's trigger, one sentence of up to 400 characters. Put the research instructions in the
 body. Independently scheduled sub-minds have a fixed periodic interval of 50 main-agent tool calls
-by default, configurable with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Stage 1 runs every due stimulus at full wake share,
+by default, configurable with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Watched rules run on due stimuli,
 subject to [assignment](#assignment) and available slots. [Routed specialists](#try-a-specialist-without-adding-a-second-investigation)
 follow their family's scheduling rules. Plain Markdown files have no trigger or words.
 
@@ -229,8 +232,8 @@ cache, `estimate.json`, after it writes an outcome, and `subconscious estimate -
 demand. The dashboard's Estimate tab shows that cache and its age; it never fits a model itself.
 
 The old estimator, which valued rules from discarded work in the 30 minutes after a note and wrote
-`value.json` and `value-history.jsonl`, is removed with `subconscious value`. Stage 1 makes no policy
-calls: every rule wakes on every eligible stimulus and nothing is retired automatically. The keep,
+`value.json` and `value-history.jsonl`, is removed with `subconscious value`. Adaptive watch shares
+allocate opportunities without automatically retiring anything. The keep,
 retire and explore calls return with the stage-2 learning policy. Retirements already in the ledger (`retired` rows,
 for example with `selected_by: value`) stay in force until a `revived` row. Retirement stops prompt,
 word and turns wakes and keeps the sub-mind's file, notes and record. Pending follow-ups can still settle.
@@ -270,7 +273,7 @@ These are the independent wake rules, subject to opt-in
 - Each main-agent tool call increments each eligible sub-mind's counter. A sub-mind wakes with a `turns`
   stimulus when its counter reaches the interval. Starting research (prompt, word or turns) resets
   that sub-mind's counter and its paired rival's counter, if any, subject to the linked family rules.
-  Skipped prompts, notifications and failed launches leave it alone. Stage 1 has no learned-share skips.
+  Skipped prompts, notifications and failed launches leave it alone. An unwatched turns rule does not block a watched word.
   If a slot is busy, a due check stays due for the next main-agent tool call. A due turns wake takes
   precedence over a word match.
 

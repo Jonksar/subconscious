@@ -173,6 +173,56 @@ complete settled rule-cost windows. Both counts use only those windows and exclu
 The report names that wake-rate period. Without complete windows or any wakes, utility per wake stays
 unknown; displayed cluster counts still cover all periods.
 
+### Continuous randomized comparison
+
+The separate `continuous` report measures the deployed policy against switching research off.
+It is exploratory. It is not the predictive, uncapped N, a decision to retire a rule or evidence of
+unchanged task quality. Every measured cluster past its full horizon enters, even when it cost
+nothing, produced no note, closed early or still lacks a final bill. Pending horizons stay separate.
+
+For holdout probability h, cap main plus linked background spend at $100 per cluster, including
+linked learning. This limits the influence of large bills and makes missing-cost sensitivity finite.
+It also discards real dollars above that threshold. For an off assignment count (1−h)/h times the
+capped main cost; for enabled count minus the capped combined bill. Average over **all** mature
+assignments. Positive favors research. Weighting follows the recorded probabilities, not the observed
+arm split. An inconsistent draw or a missing arm prevents publication. For incomplete bills use both
+the known floor and the cap, reversing endpoints for deductions. Never infer the sign of the true
+effect from this missing-data range alone.
+
+At one prespecified look, with independent clusters and fixed probabilities, each complete score
+has range width 100/h. The displayed conservative radius is sqrt(log(40) × sum((100/h)²) / 2) / n
+by Hoeffding's inequality. It is not valid for repeated testing, dependent work or adaptive stopping.
+The dashboard shows it only as a precision diagnostic. Keep checking the original acceptance,
+coverage, drift and concentration diagnostics separately.
+
+The same comparison runs separately on lookup, verification, correction, disputed-advice and
+residual response bills. These are proxies, not causal labels. Markers are applied identically
+in both arms before discarding text. New settlements retain only aggregate `work_v1` dollars;
+legacy labels use the lifetime transcript scan only if their sum matches the settled main bill.
+The separate first-insertion estimate uses one token per four bytes, rounded up per message,
+at the first main response's input or cache-write rate within an hour. Neither that allocation
+nor a quoted response is an additional bill. Legacy deliveries may lack text or omit the wrapper.
+
+### Adaptive exploration
+
+At each normal period boundary the detached worker takes the eligible rules seen since the last
+learning switch. For each, draw watch versus skip for each new non-holdout cluster. Store the
+probability and seeded draw before acting. Existing clusters keep their draws. A skipped rule does
+no research. Watch includes the ordinary delivery lottery; a silent rule still enters the comparison.
+This tests the marginal effect of watching one rule in the current mix, not the sum of rule effects.
+
+Start at 50% and require five mature assignments on each side before adjusting. Use total cluster
+loss bounded to [0,1] by dividing the capped bill by $100. A documented acceptance failure gets
+loss 1. Incomplete quality or cost evidence spans the known floor to 1. Compute separate weighted
+means in each arm with weights inverse to its draw probability. For the skip-minus-watch loss
+interval choose the endpoint nearest zero, or zero when it spans both signs. Divide by the square
+root of the sum of reciprocal effective sample sizes (each size is squared sum of weights divided
+by sum of squared weights). The next share is 0.1 + 0.8 times the logistic of this score. Consistent
+advantages concentrate assignments; ambiguity restores exploration. This allocation heuristic is
+not a confidence test, a monetary spending guarantee or a substitute for the system holdout.
+
+### Refreshing estimates
+
 `subconscious estimate --refresh` writes the result to `estimate.json` in the state directory; the
 detached settle run does the same after it writes an outcome. `subconscious estimate --json` prints
 the payload without writing it, and `--checks` prints the checks alone.

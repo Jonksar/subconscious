@@ -659,6 +659,7 @@ func (x *settleIndex) contractStart() float64 {
 // of those tasks; a step assigned to no task leaves only that sum unknown,
 // with unassigned saying which step.
 type windowCost struct {
+	work          workBill
 	total, cohort apiCost
 	reason        string
 	unassigned    string
@@ -700,6 +701,7 @@ func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []st
 		if task == "" && w.unassigned == "" {
 			w.unassigned = "unattributed step " + st.id
 		}
+		w.work.add(st.work, st.cost.usd)
 		w.total = sumCosts(w.total, st.cost)
 		if task != "" {
 			w.byTask[task] = true
@@ -948,6 +950,9 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 	out = append(out, pendingOutcome{outcomeKey("system_cost", c.ID, "", ""), ended, waiting, func() map[string]any {
 		w := x.windowCost(c, from, to, cohort)
 		row := x.outcomeRow("system_cost", c, "", "", from, to, status, w.reason)
+		if w.total.known && status == statusComplete {
+			row["work_v1"] = w.work
+		}
 		row["usd"], row["cohort_usd"] = w.total.pointer(), w.cohort.pointer()
 		row["later_tasks"] = x.laterTasks(c, cohort, from, to, w.reason)
 		lines := slices.Clone(c.lines)

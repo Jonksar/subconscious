@@ -25,6 +25,7 @@ type experimentSettings struct {
 var defaultExperimentSettings = experimentSettings{HoldoutP: 0.10, WithholdP: 0.30, AdmissionHours: 24, HorizonDays: 7, PeriodDays: 7}
 
 type experiment struct {
+	Watch    map[string]float64 `json:"watch,omitempty"`
 	Period   int                `json:"period"`
 	Started  float64            `json:"started"`
 	Seed     string             `json:"seed"` // hex, 32 random bytes
@@ -104,6 +105,7 @@ func nextPeriod(e experiment, now float64) (experiment, map[string]any, error) {
 	if err != nil {
 		return e, nil, err
 	}
+	e.Watch = nil
 	e.Period, e.Started, e.Seed = e.Period+1, now, seed
 	if e.Series == 0 {
 		e.Series = 1
@@ -186,12 +188,25 @@ func (a app) schedulePeriod() {
 // runPeriod is the detached period command: under the lock it starts the next
 // period when the current one is over.
 func (a app) runPeriod() error {
+	defer a.releaseSlot(periodLock)
+	// Freeze an evidence snapshot outside the hook's state lock.
+	prior, err := a.readExperiment()
+	if err != nil {
+		return err
+	}
+	var policy map[string]float64
+	if prior.Learning && prior.over(a.clock()) {
+		rows, err := a.settleLedger()
+		if err != nil {
+			return err
+		}
+		policy = nextWatch(rows, prior, a.clock())
+	}
 	lock, err := a.lockState()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	defer a.releaseSlot(periodLock)
 	if err := a.recoverContract(); err != nil {
 		return err
 	}
@@ -200,12 +215,16 @@ func (a app) runPeriod() error {
 		return err
 	}
 	now := roundSeconds(a.clock())
-	if !e.over(now) {
+	if !e.over(now) || prior.Seed != e.Seed || prior.Switched != e.Switched {
 		return nil
 	}
 	e, row, err := nextPeriod(e, now)
 	if err != nil {
 		return err
+	}
+	if len(policy) > 0 {
+		e.Watch = policy
+		row["watch"] = policy
 	}
 	return a.publishExperiment(e, []map[string]any{row})
 }
