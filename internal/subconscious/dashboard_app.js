@@ -229,10 +229,20 @@
     if (!item || !item.count) return "No records";
     return item.count > item.unknown_count && Number.isFinite(item.priced_usd) ? money(item.priced_usd) : "Unknown";
   }
+  const range = ({low, high}) => low === high ? signedMoney(low) : `${signedMoney(low)} to ${signedMoney(high)}`;
+  const valid = q => Number.isFinite(q?.low) && Number.isFinite(q.high) && q.low <= q.high;
+  const markers = {research:["lookup","Lookups"],rework:["repair","Self-corrections"],verification:["check","Checks"],harm:["advice","Disputed advice"]};
+  function uncappedScore(u) {
+    if (!u) return "";
+    if (valid(u) && u.low === u.high && !u.gaps) {
+      return `Uncapped experimental score per cluster: ${signedMoney(u.low)} before sampling uncertainty. Not a verified saving.`;
+    }
+    const bound = Number.isFinite(u.high) ? `at most ${signedMoney(u.high)}` : Number.isFinite(u.low) ? `at least ${signedMoney(u.low)}` : "unbounded in both directions";
+    return `Uncapped experimental score per cluster: ${bound} before sampling uncertainty · ${count(u.gaps)} incomplete bills.`;
+  }
   function renderTrial(trial, checking) {
     const net = trial?.net;
-    const range = ({low, high}) => low === high ? signedMoney(low) : `${signedMoney(low)} to ${signedMoney(high)}`;
-    const valid = q => Number.isFinite(q?.low) && Number.isFinite(q.high) && q.low <= q.high;
+    write("trial-uncapped", checking ? "" : uncappedScore(net?.uncapped));
     const available = valid(net) && Number.isFinite(net.radius) && net.radius >= 0;
     const estimate = available ? range({low:net.low-net.radius,high:net.high+net.radius}) : "";
     const prefix = checking ? "Saved snapshot · validation pending. " : "";
@@ -281,7 +291,10 @@
       const bills = `${number(calls)} distinct priced ${calls === 1 ? "call" : "calls"}`;
       coverage.push(`${label}: ${number(signals)} ${signals === 1 ? "signal" : "signals"}, ${bills}.`);
       if (!benefit && calls && calls < signals) context.push(`${label}: ${bills}; ${number(signals)} cases recorded in total.`);
-      return record(title, detail, notes?.assessed ? amount : "Not assessed");
+      const [bucket, activity] = markers[key];
+      const q = current && trial?.work?.[bucket];
+      const review = notes?.assessed ? amount : "Not assessed";
+      return record(title, detail, valid(q) ? `${activity}: ${range(q)} per cluster · ${review}` : review);
     });
     if (notes?.price_error) context.push("Historical dollar evidence could not be read.");
     write("effect-prices", context.join(" "));

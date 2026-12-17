@@ -345,6 +345,80 @@ func TestDashboardCacheTracksDefaultPriceCard(t *testing.T) {
 	check(card, true)
 }
 
+func TestDashboardCacheTracksBillingEvidence(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	a := app{state: t.TempDir()}
+	card := filepath.Join(a.state, "prices.json")
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	book := priceBook{Schema: 1, Rates: []priceRate{{Model: "m", Version: "v1", Basis: "api", Effective: "2025-01-01", Input: 1, CacheRead: .1, Output: 2, AcceptRequested: true}}}
+	if err := writeJSON(card, book); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.state, "runs", "one")
+	research := filepath.Join(dir, "codex.log")
+	binding := filepath.Join(dir, "binding", "codex.log")
+	legacy := filepath.Join(a.state, "runs", "old", "codex.log")
+	log := `{"type":"thread.started"}` + "\n" + `{"type":"item.completed","item":{"text":"` + strings.Repeat("a", legacyLogLimit) + `"}}` + "\n" + `{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10}}` + "\n"
+	contractFile(t, research, log)
+	contractFile(t, binding, invalidPluginTransport)
+	if err := writeJSON(filepath.Join(dir, "job.json"), job{ID: "one", Agent: "a", Session: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	for _, path := range []string{research, binding} {
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := pricedCall{Requested: "m", Identity: "rejected", PricedAt: at, Usage: &tokenUsage{Input: 100, Output: 10}}
+	b := pricedCall{Requested: "m", Model: "m", Identity: "requested", PricedAt: at}
+	old := pricedCall{Requested: "m", Identity: "unreported", PricedAt: at, Usage: &tokenUsage{Input: 100}}
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	checkinRows(t, ledger,
+		map[string]any{"event": "finished", "agent": "a", "model": "m", "session": "s", "job": "one", "exit": 0, "at": seconds(at), "priced_calls": []pricedCall{r}},
+		map[string]any{"event": "utility_attempt_finished", "agent": "a", "job": "one", "phase": "binding", "attempt_id": "attempt", "at": seconds(at), "priced_calls": []pricedCall{b}},
+		map[string]any{"event": "finished", "agent": "a", "model": "m", "job": "old", "at": seconds(at), "priced_calls": []pricedCall{old}},
+	)
+	original := workerRead(t, ledger)
+	if err := a.utilityCLI([]string{"recover-prices", "--apply"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
+	etag := ""
+	checkSpend := func(wantUSD *float64, wantUnpriced int) {
+		t.Helper()
+		response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag)
+		next := response.Header().Get("ETag")
+		var data dashboardPayload
+		if response.Code != http.StatusOK || next == "" || next == etag || json.Unmarshal(response.Body.Bytes(), &data) != nil {
+			t.Fatalf("billing evidence response = %d/%s/%v", response.Code, response.Body, response.Header())
+		}
+		got := data.Spend.PricedUSD
+		if data.Spend.UnpricedRuns != wantUnpriced || (got == nil) != (wantUSD == nil) || got != nil && !near(*got, *wantUSD) {
+			t.Fatalf("spend after evidence change: %s", response.Body)
+		}
+		etag = next
+		if cached := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", etag); cached.Code != http.StatusNotModified {
+			t.Fatalf("unchanged billing evidence response = %d/%s", cached.Code, cached.Body)
+		}
+	}
+	checkSpend(new(.00022), 0)
+	contractFile(t, research, log+"changed\n")
+	checkSpend(new(.00010), 1)
+	contractFile(t, binding, "timeout")
+	checkSpend(new(.00010), 2)
+	contractFile(t, legacy, `{"type":"thread.started","model":"different"}`+"\n")
+	checkSpend(nil, 3)
+	if err := os.RemoveAll(filepath.Dir(legacy)); err != nil {
+		t.Fatal(err)
+	}
+	checkSpend(new(.00010), 2)
+	if workerRead(t, ledger) != original {
+		t.Fatal("billing recovery or dashboard changed the ledger")
+	}
+}
+
 func TestDashboardCacheTracksAgentFilesAndAdmissions(t *testing.T) {
 	agents := testAgentsDir(t)
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")

@@ -370,7 +370,8 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:3,historical:2,signals:{rework:2,verification:1},
       costs:{rework:{calls:2,usd:8.1,benchmarks:1,benchmark_usd:52.59},verification:{calls:1,usd:0}}}});
   const evidence = () => $("utility-components").children.slice(0,4).map((row) => texts(row)[2]);
-  assert.deepEqual(evidence(), ["No priced comparison", "$52.59 repeat benchmark", "$0.00 in quoted calls", "No priced calls"]);
+  assert.deepEqual(evidence(), ["Lookups: +$1.00 per cluster · No priced comparison", "$52.59 repeat benchmark", "$0.00 in quoted calls", "No priced calls"]);
+  sample.continuous.net.uncapped = {low:null,high:-6,gaps:3};
   assert.match($("effect-counts").textContent, /\$8.10.*8 delivered · 42 characters · 1 missing text/);
   assert.equal($("effect-prices").textContent, "Avoided rework: 1 distinct repeat benchmark; 2 cases recorded in total.");
   assert.match($("effect-coverage").textContent, /3 of 6.*2 retrospective, 1 automatic.*0 had no clear effect/);
@@ -382,13 +383,17 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     effects:{delivered:3,characters:42,missing_text:0,used:3,assessed:3,signals:{rework:3},
       costs:{rework:{calls:2,usd:8.1,benchmarks:2,benchmark_usd:50}}}});
   assert.equal(evidence()[1], "$50.00 total across 2 benchmarks");
+  assert.match($("trial-uncapped").textContent, /at most -\$6.00.*3 incomplete/);
+  sample.continuous.net.uncapped = {low:0,high:0,gaps:0};
   assert.match($("effect-prices").textContent, /2 distinct repeat benchmarks; 3 cases recorded in total/);
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
     effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:1,historical:0,signals:{none:1},history_error:true}});
   assert.match($("effect-coverage").textContent, /1 of 6.*Historical assessments could not be read\./);
+  assert.equal($("trial-uncapped").textContent, "Uncapped experimental score per cluster: $0.00 before sampling uncertainty. Not a verified saving.");
   assert.doesNotMatch($("effect-prices").textContent, /52.59|8.10/);
-  assert.ok(evidence().every((s) => !s.includes("$")));
+  assert.equal(evidence()[0], "Lookups: +$1.00 per cluster · No priced comparison");
+  assert.ok(evidence().slice(1).every((s) => !s.includes("$")));
   assert.equal(renderedText($("panel-estimate")).split("+$2.50").length - 1, 1);
   $("tab-activity").events.click();
   assert.equal(renderedText($("panel-activity")).split("+$2.50").length - 1, 0);
@@ -405,6 +410,17 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample}});
   assert.match($("rule-rows").firstChild.children[4].textContent, /\$0.75/);
   assert.equal($("horizon").textContent, "");
+  for (const [uncapped, text] of [
+    [{low:2.5,high:2.5,gaps:0}, "Uncapped experimental score per cluster: +$2.50 before sampling uncertainty. Not a verified saving."],
+    [{low:-3,high:-3,se:7,gaps:0}, "Uncapped experimental score per cluster: -$3.00 before sampling uncertainty. Not a verified saving."],
+    [{low:1,high:null,gaps:2}, "Uncapped experimental score per cluster: at least +$1.00 before sampling uncertainty · 2 incomplete bills."],
+    [{low:null,high:null,gaps:4}, "Uncapped experimental score per cluster: unbounded in both directions before sampling uncertainty · 4 incomplete bills."],
+  ]) {
+    sample.continuous.net.uncapped = uncapped;
+    poll();
+    await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample}});
+    assert.equal($("trial-uncapped").textContent, text);
+  }
   for (const [label, evidence] of [
     ["numeric zero", { workspaces: 5, "largest workspace share": 0.2, "scoped to this deployment": 0 }],
     ["absent key", { workspaces: 5, "largest workspace share": 0.2 }],

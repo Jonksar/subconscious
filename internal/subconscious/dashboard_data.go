@@ -271,6 +271,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time, estimate cache
 	var book priceBook
 	if priceError == nil {
 		book, priceError = readPrices()
+		book = book.withProofs(a.state)
 	}
 	if priceError != nil {
 		data.PriceError = priceError.Error()

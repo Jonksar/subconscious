@@ -279,6 +279,8 @@ printf '%s' '{"repeats":false,"useful":false,"sources":[]}' > "$2"`))
 		fallback            bool
 	}{
 		{"unreported", completed, "", false, true, true},
+		{"large tool result", `{"type":"item.completed","item":{"text":"` + strings.Repeat("a", 300*1024) + `"}}` + "\n" + same, "luna", true, true, false},
+		{"large nested conflict", `{"type":"item.completed","item":{"text":"` + strings.Repeat("a", 300*1024) + `","model":"other"}}` + "\n" + same, "luna", true, false, false},
 		{"reported requested", same, "luna", true, true, false},
 		{"reported other with rate", other, "other", true, false, false},
 		{"failed requested", strings.Replace(same, "turn.completed", "turn.failed", 1), "luna", true, true, false},

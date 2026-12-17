@@ -211,6 +211,9 @@ func priceTokens(model string, at time.Time, u tokenCounts, book priceBook) (api
 
 func repriceHistoricalCall(c pricedCall, book priceBook, at time.Time, log string) pricedCall {
 	if c.USD == nil {
+		if bill, ok := book.verifiedCall(log, c); ok {
+			return bill
+		}
 		if c.Identity == "rejected" || c.Identity == "different" || c.Model != "" && c.Model != c.Requested {
 			return c
 		}

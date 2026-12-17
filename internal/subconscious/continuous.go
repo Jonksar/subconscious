@@ -16,16 +16,25 @@ const trialLimit = 100.0
 type costTrial struct {
 	off, on, gaps, clipped int
 	low, high, rangeSq     float64
+	mean                   float64
+	missingOff, missingOn  int
+}
+
+type uncappedResult struct {
+	Low  *float64 `json:"low"`
+	High *float64 `json:"high"`
+	Gaps int      `json:"gaps"`
 }
 
 type trialResult struct {
-	Off     int     `json:"off"`
-	On      int     `json:"on"`
-	Gaps    int     `json:"gaps"`
-	Clipped int     `json:"clipped"`
-	Low     float64 `json:"low"`
-	High    float64 `json:"high"`
-	Radius  float64 `json:"radius"`
+	Uncapped uncappedResult `json:"uncapped"`
+	Off      int            `json:"off"`
+	On       int            `json:"on"`
+	Gaps     int            `json:"gaps"`
+	Clipped  int            `json:"clipped"`
+	Low      float64        `json:"low"`
+	High     float64        `json:"high"`
+	Radius   float64        `json:"radius"`
 }
 
 // Inverse probability score for the realized policy relative to always off:
@@ -54,6 +63,18 @@ func (b *costTrial) add(off bool, p, usd float64, complete bool) {
 		b.high -= lo
 	}
 	b.rangeSq += math.Pow(trialLimit/p, 2)
+	// Missing enabled charges can only lower the score; missing off charges
+	// can only raise it. This remains true above the restricted bill cap.
+	score := -usd
+	if off {
+		score = (1 - p) / p * usd
+		if !complete {
+			b.missingOff++
+		}
+	} else if !complete {
+		b.missingOn++
+	}
+	b.mean += (score - b.mean) / float64(b.off+b.on)
 }
 
 func (b costTrial) result() *trialResult {
@@ -61,9 +82,16 @@ func (b costTrial) result() *trialResult {
 		return nil
 	}
 	n := float64(b.off + b.on)
+	u := uncappedResult{Gaps: b.missingOff + b.missingOn}
+	if b.missingOn == 0 {
+		u.Low = &b.mean
+	}
+	if b.missingOff == 0 {
+		u.High = &b.mean
+	}
 	// Fixed-look Hoeffding radius conditional on a fixed design and no spillover.
 	// This is a precision diagnostic, never a repeated-look decision boundary.
-	return &trialResult{b.off, b.on, b.gaps, b.clipped, b.low / n, b.high / n, math.Sqrt(b.rangeSq*math.Log(40)/2) / n}
+	return &trialResult{Uncapped: u, Off: b.off, On: b.on, Gaps: b.gaps, Clipped: b.clipped, Low: b.low / n, High: b.high / n, Radius: math.Sqrt(b.rangeSq*math.Log(40)/2) / n}
 }
 
 type workKind uint8

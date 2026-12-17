@@ -369,15 +369,12 @@ func (a app) dashboardEstimateSources() string {
 	var key strings.Builder
 	stat := func(path string) {
 		info, err := os.Stat(path)
-		if err != nil {
-			fmt.Fprintf(&key, "%q %v\n", path, err)
-			return
-		}
-		fmt.Fprintf(&key, "%q %d %d %v\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
+		appendDashboardFileInfo(&key, path, info, err)
 	}
 	for _, path := range []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(), filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)} {
 		stat(path)
 	}
+	stat(filepath.Join(a.state, priceProofFile))
 	card, _, err := priceCardPath()
 	fmt.Fprintf(&key, "price %q %v\n", card, err)
 	if filepath.IsAbs(card) {
@@ -396,22 +393,51 @@ func (a app) dashboardEstimateSources() string {
 		}
 	}
 	fmt.Fprintf(&key, "transcripts unreadable %q\n", coverage.Unreadable)
+	a.appendDashboardRunSources(&key, true)
+	return key.String()
+}
+
+func appendDashboardFileInfo(key *strings.Builder, path string, info os.FileInfo, err error) {
+	if err != nil {
+		fmt.Fprintf(key, "%q %v\n", path, err)
+		return
+	}
+	fmt.Fprintf(key, "%q %d %d %v\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
+}
+
+func (a app) appendDashboardRunSources(key *strings.Builder, includeJobs bool) {
 	runs := filepath.Join(a.state, "runs")
 	entries, err := os.ReadDir(runs)
-	fmt.Fprintf(&key, "runs %q %v\n", runs, err)
+	if includeJobs || err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(key, "runs %q %v\n", runs, err)
+	}
 	for _, entry := range entries {
 		if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 			continue
 		}
-		for _, name := range []string{"job.json", "codex.log", filepath.Join("binding", "codex.log")} {
-			stat(filepath.Join(runs, entry.Name(), name))
+		dir := filepath.Join(runs, entry.Name())
+		if includeJobs {
+			path := filepath.Join(dir, "job.json")
+			info, err := os.Stat(path)
+			appendDashboardFileInfo(key, path, info, err)
+		}
+		for _, name := range []string{"codex.log", filepath.Join("binding", "codex.log")} {
+			path := filepath.Join(dir, name)
+			info, err := os.Lstat(path)
+			if !includeJobs && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			appendDashboardFileInfo(key, path, info, err)
+			if err == nil && info.Mode()&os.ModeSymlink != 0 {
+				info, err := os.Stat(path)
+				appendDashboardFileInfo(key, path, info, err)
+			}
 		}
 	}
-	return key.String()
 }
 
 func (a app) dashboardSnapshot(now time.Time, estimate cachedEstimate) (string, error) {
-	paths := []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(), filepath.Join(a.state, historicalEffectsFile), filepath.Join(a.state, effectPricesFile),
+	paths := []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(), filepath.Join(a.state, historicalEffectsFile), filepath.Join(a.state, effectPricesFile), filepath.Join(a.state, priceProofFile),
 		filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)}
 	agents, err := agentsPath()
 	if err != nil {
@@ -438,6 +464,7 @@ func (a app) dashboardSnapshot(now time.Time, estimate cachedEstimate) (string, 
 		}
 		fmt.Fprintf(&key, "%q %d %d %v\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
 	}
+	a.appendDashboardRunSources(&key, false)
 	entries, err := os.ReadDir(agents)
 	fmt.Fprintf(&key, "agents %q read %v\n", agents, err)
 	for _, entry := range entries {

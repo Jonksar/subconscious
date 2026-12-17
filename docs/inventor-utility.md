@@ -57,8 +57,34 @@ as unreported and is covered by the opt-in; an unreadable log leaves the cost un
 
 Rate selection uses the stored `priced_at` call start, or the research job or attempt start for older
 calls. An older attempt without its own start uses its job's start. Already priced calls keep their
-recorded cost and rate, and measurement does not rewrite the ledger. Missing usage, start times or
-eligible rates, and unfinished calls, remain unknown in dollars, never zero.
+recorded cost and rate, and measurement does not rewrite the ledger. Unfinished calls and calls
+without a start time or eligible rate have unknown cost. Missing usage also leaves cost unknown
+unless a [binding proof](#recovering-historical-price-evidence) shows the call never started.
+
+#### Recovering historical price evidence
+
+`subconscious utility recover-prices` is a local dry run. Add `--apply` to save a private
+`billing-proofs.json` beside the ledger, then run `subconscious estimate --refresh`. This does
+not send a prompt, retry research, edit the ledger or reopen settled outcomes. It affects
+reconciliation, newly settled bills and dashboard spending. A previously settled missing bill
+remains missing for the original experiment. Raw ledger exports do not include these proofs.
+
+The former 256 KiB line limit rejected complete Codex tool results. The reader now inspects
+structured `item.completed` lines up to an 8 MiB scanner limit, including nested model names.
+An incomplete scan still blocks requested-model fallback. A separate bounded reader can retain
+the final usage even when a tool result is too large to price.
+
+Creating either proof requires the original job, matching log timestamps and an API rate that
+opts into requested-model pricing at the call's start. Historical research also requires complete
+JSON events, an oversized event, matching usage and no model evidence.
+
+For binding without usage, the entire log must match the `cua_repl` plugin transport error
+that proves no call started. The call counts as zero spend only while the dated API rate opts
+into requested-model pricing, and it does not count
+as a run with reported tokens. Other failures and timeouts without usage stay unpriced. The file
+holds fingerprints and log metadata, never log text.
+Changed logs invalidate their proof; rerun with `--apply` before pruning to persist revocations.
+Proofs can outlive routine run-directory cleanup. Move the file aside and refresh to disable them.
 
 Unfinished attempt IDs appear under `unresolved_attempts` in `subconscious utility show` and
 `subconscious inventor status`. Their cost remains unknown. An unfinished inventor call retains
@@ -190,6 +216,14 @@ arm split. An inconsistent draw or a missing arm prevents publication. For incom
 the known floor and the cap, reversing endpoints for deductions. Never infer the sign of the true
 effect from this missing-data range alone.
 
+The uncapped experimental score applies the same assignment weights without clipping. A genuine
+zero contributes zero and counts in the denominator. A missing enabled charge opens the lower
+endpoint; a missing off charge opens the upper endpoint. With complete bills, both endpoints give
+the same score. Both the capped and uncapped scores use main and background spend recorded in the
+settled rows. Later price recovery does not change those amounts or fill in missing charges. The
+endpoints describe the realized score before sampling uncertainty, not bounds on the population
+effect. Neither comparison overrides quality checks or the predictive model's trust requirements.
+
 At one prespecified look, with independent clusters and fixed probabilities, each complete score
 has range width 100/h. The displayed conservative radius is sqrt(log(40) × sum((100/h)²) / 2) / n
 by Hoeffding's inequality. It is not valid for repeated testing, dependent work or adaptive stopping.
@@ -275,10 +309,12 @@ If validation is still running or its input signature has changed, the response 
 completed for the current input signature.
 
 The [continuous randomized comparison](#continuous-randomized-comparison) appears under
-**What makes up net utility**. A current cache shows its missing-cost range and the wider range with
-sampling uncertainty, plus proxy work comparisons and watch shares. While `checking`, these are
-labelled as a saved snapshot with validation pending. A stale cache suppresses them. The separate
-first-insertion amount appears only with a current cache and uses the saved display window.
+**What makes up net utility**. A current cache shows the capped missing-cost range and the wider
+range with sampling uncertainty, plus proxy work comparisons and watch shares. It also shows the
+uncapped realized score per cluster before sampling uncertainty. Incomplete bills can leave it
+unbounded on one or both sides. While `checking`, the dashboard hides the uncapped score and labels
+the remaining comparison as a saved snapshot pending validation. A stale cache hides the comparison.
+The separate first-insertion amount appears only with a current cache and uses the saved display window.
 
 Net savings per cluster shows N and its 90% interval only when the cache is current and the system
 and N are trusted. Otherwise the dashboard explains what prevents a savings claim. When complete
@@ -313,9 +349,11 @@ Outcome records are not cluster counts: one cluster can produce several system a
 acceptance records. Replay evidence is separate.
 
 **What makes up net utility** shows the [seven components](design/goal.md#net-utility-visibility).
-The first four rows show dollar evidence across all recorded deliveries, independently of Activity
-filters. **Review coverage and pricing** gives the signal counts and coverage. Prices are descriptive,
-not component estimates to add to net. In particular, a review that identifies a course correction
+The first four rows show review evidence in dollars across all recorded deliveries. With a current
+cache, they also show available [activity comparisons](#continuous-randomized-comparison) per mature
+cluster. Activity filters affect neither. **Review coverage and pricing** gives the signal counts
+and coverage. Review prices are descriptive, not component estimates to add to net.
+In particular, a review that identifies a course correction
 cannot tell whether the agent would otherwise have repeated the work.
 
 For verification or harm the dollar amount is the subtotal of unique main-agent responses containing
@@ -362,8 +400,9 @@ count alongside the automatic count. Removing the file hides these assessments w
 the experiment, review queue or automatic review results. An unreadable or malformed file shows
 **Historical assessments could not be read.** Automatic classifications remain available.
 The coverage count includes explicit findings of no effect and reports how many had no clear effect.
-The first four rows show **Not assessed** when there are no assessments. Otherwise, a row without
-dollar evidence shows **No priced comparison** for avoided work or **No priced calls** for verification
+Without assessments, the first four rows show **Not assessed** for review evidence even when an
+activity comparison is available. Otherwise, a row without priced review evidence shows
+**No priced comparison** for avoided work or **No priced calls** for verification
 and harm, even when its signal count is zero. Signal counts remain in **Review coverage and pricing**.
 Filter **Notes** by one of the four signals to read the evidence. Review coverage shows the character
 count of available original note texts, not billed tokens or proof of reading. Missing text is counted separately.
