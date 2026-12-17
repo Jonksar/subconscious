@@ -8,6 +8,42 @@ import (
 	"time"
 )
 
+func TestWatchFirstPeriodReleasesSyntheticOwners(t *testing.T) {
+	rows := []ledgerRow{
+		{Event: "segment_started", Session: "s1", Segment: 1, At: 1},
+		{Event: "task_started", Task: "a", At: 2},
+		{Event: "task_seen", Session: "s1", Segment: 1, Task: "a", At: 2},
+		{Event: "period_started", Period: 1, Seed: assignSeed, At: 3},
+		{Event: "segment_started", Session: "s1", Segment: 2, At: 4},
+		{Event: "task_seen", Session: "s1", Segment: 2, Task: "a", At: 5},
+		{Event: "period_started", Period: 2, Seed: assignSeed, At: 6},
+		{Event: "segment_started", Session: "s2", Segment: 1, At: 7},
+		{Event: "task_seen", Session: "s2", Segment: 1, Task: "a", At: 8},
+	}
+	m := replayClusters(rows, defaultClusterSettings).store
+	early, real := clusterID("s1", 1, 2), clusterID("s1", 2, 5)
+	if m.owners[segKey{"s1", 1}] != early || m.owners[segKey{"s1", 2}] != real || m.owners[segKey{"s2", 1}] != real || !m.clusters[real].Measured {
+		t.Fatalf("incorrect ownership at experimental boundary: %v", m.owners)
+	}
+}
+
+func TestWatchSameSegmentTransition(t *testing.T) {
+	var rows []settleRow
+	for i, r := range []ledgerRow{
+		{Event: "segment_started", Session: "s", Segment: 1, At: 1},
+		{Event: "task_seen", Session: "s", Segment: 1, Task: "a", At: 2},
+		{Event: "period_started", Period: 1, Seed: assignSeed, At: 3},
+		{Event: "cluster_started", Session: "s", Segment: 1, Cluster: clusterID("s", 1, 5), At: 5},
+		{Event: "task_seen", Session: "s", Segment: 1, Task: "b", At: 5},
+	} {
+		rows = append(rows, settleRow{ledgerRow: r, line: i})
+	}
+	x := newSettleIndex(settleInput{rows: rows, set: defaultClusterSettings, now: 6})
+	if x.clusterAt("s", 4) != clusterID("s", 1, 2) || x.clusterAt("s", 5) != clusterID("s", 1, 5) {
+		t.Fatal("same-segment ownership not split at first assigned sighting")
+	}
+}
+
 func TestWatchImbalancedTie(t *testing.T) {
 	var w watchEvidence
 	for i := 0; i < 20; i++ {

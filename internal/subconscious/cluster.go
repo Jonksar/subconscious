@@ -480,6 +480,20 @@ func replayClusters(rows []ledgerRow, set clusterSettings) replayed {
 		last = max(last, row.At)
 		switch row.Event {
 		case "period_started":
+			// Before the first assignment period, replay invents clusters
+			// only for coverage. Preserve their segment history, but never
+			// let them claim a task or context in the real experiment.
+			if len(seeds) == 0 && row.Period == 1 {
+				for id, t := range m.tasks {
+					t.Cluster = ""
+					m.tasks[id] = t
+				}
+				for id, ctx := range m.contexts {
+					ctx.Cluster = ""
+					ctx.Unmeasured = ""
+					m.contexts[id] = ctx
+				}
+			}
 			set.Watch = row.Watch
 			seed, _ := hex.DecodeString(row.Seed)
 			set.Period, set.Seed, seeds[row.Period] = row.Period, seed, seed

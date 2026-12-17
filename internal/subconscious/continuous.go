@@ -237,10 +237,21 @@ func matchingWindow(start, bill settleRow, horizon float64) bool {
 }
 
 func trialBill(start, bill settleRow, horizon float64) (float64, bool, bool) {
-	if !matchingWindow(start, bill, horizon) || (bill.extra.Status != statusComplete && bill.extra.Status != statusMissing) {
+	w := bill.extra.Window
+	truncated := bill.extra.Status == statusCensored || bill.extra.Status == statusMissing
+	partial := truncated && start.Holdout != nil && bill.Holdout != nil && *bill.Holdout == *start.Holdout && len(w) == 2 && math.Abs(w[0]-start.At) <= .01 && w[1] >= w[0] && w[1] <= start.At+horizon+.01
+	if !partial && (bill.extra.Status != statusComplete || !matchingWindow(start, bill, horizon)) {
 		return 0, false, false
 	}
 	total := 0.0
+	if partial && bill.extra.Status == statusCensored {
+		var floor struct {
+			USD *float64 `json:"usd"`
+		}
+		if json.Unmarshal(bill.raw, &floor) == nil && floor.USD != nil && money(*floor.USD) {
+			total = *floor.USD
+		}
+	}
 	main := bill.extra.Status == statusComplete && bill.OutcomeUSD != nil && money(*bill.OutcomeUSD)
 	if main {
 		total = *bill.OutcomeUSD

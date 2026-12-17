@@ -68,6 +68,10 @@ func TestContinuousEvidenceEndToEnd(t *testing.T) {
 	if got := run(); got.Net.High != -16 || got.Net.Low != -46 {
 		t.Fatal("discarded known background cost")
 	}
+	rows[4], _ = parseSettleRow(4, []byte(`{"event":"outcome_settled","cluster":"b","kind":"system_cost","holdout":false,"window":[10,14],"status":"censored","usd":70,"spend_usd":10}`))
+	if got := run(); got.Net.High != -36 || got.Net.Low != -46 || got.Net.Gaps != 1 {
+		t.Fatalf("lost censored floor: %+v", got.Net)
+	}
 	rows[0].Draw = .9
 	rows[0].raw = []byte(`{"draw":0.9}`)
 	if got := run(); got.Net != nil || got.Invalid != 1 {

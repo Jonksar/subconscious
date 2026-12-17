@@ -130,6 +130,7 @@ type settleIndex struct {
 	clusters       []*settleCluster
 	byID           map[string]*settleCluster
 	owner          map[segKey]string
+	transitions    map[segKey]segmentTransition
 	segStarts      map[string][]settleRow // segment_started per session, in ledger order
 	started        map[string]settleRow   // first task_started per task
 	seen           map[string][]settleRow // task_seen rows per session
@@ -249,6 +250,24 @@ func newSettleIndex(in settleInput) *settleIndex {
 			}
 		}
 	}
+	// The first real assignment can occur in an already recorded segment.
+	// Steps before that sighting still belong to its pre-experiment owner.
+	for _, r := range in.rows {
+		if r.Event != "cluster_started" && r.Event != "cluster_joined" {
+			continue
+		}
+		key := segKey{r.Session, r.Segment}
+		prev, current := x.byID[x.owner[key]], x.byID[r.Cluster]
+		if prev == nil || prev.assigned || current == nil || !current.assigned || prev.Started >= r.At {
+			continue
+		}
+		if x.transitions == nil {
+			x.transitions = map[segKey]segmentTransition{}
+		}
+		if _, ok := x.transitions[key]; !ok {
+			x.transitions[key] = segmentTransition{r.At, r.Cluster}
+		}
+	}
 	x.readJobs()
 	x.attributeSteps()
 	return x
@@ -265,8 +284,17 @@ func (x *settleIndex) segmentAt(session string, at float64) int {
 	return segment
 }
 
+type segmentTransition struct {
+	at      float64
+	cluster string
+}
+
 func (x *settleIndex) clusterAt(session string, at float64) string {
-	return x.owner[segKey{session, x.segmentAt(session, at)}]
+	key := segKey{session, x.segmentAt(session, at)}
+	if split, ok := x.transitions[key]; ok && at >= split.at {
+		return split.cluster
+	}
+	return x.owner[key]
 }
 
 // attempt is one metered sub-mind call; the first finished row settles it.
