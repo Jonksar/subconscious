@@ -465,6 +465,8 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   progress.off.count = 0;
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"checking",report:sample},progress});
+  assert.match($("trial-net").textContent, /^Saved snapshot · validation pending\..*-\$4\.00 to \$0\.00/);
+  assert.equal(texts($("utility-components").children.find((row) => texts(row)[0] === "− Main-agent attention"))[2], "Not separately billed");
   assert.equal($("cost-rows").children[0].children[2].textContent, "No complete costs");
   assert.doesNotMatch(renderedText($("observed")), /\$0.00/);
   $("tab-activity").events.click();
