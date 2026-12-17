@@ -349,10 +349,14 @@
     const row = (label, group) => record(label, count(group.count), group.count === 0 ? "No complete costs" :
       Number.isFinite(group.total) ? money(group.total / group.count) : "Cost not recorded");
     $("cost-rows").replaceChildren(row("Off", off), row("Enabled", on));
-    const priced = on.count && Number.isFinite(on.background) && Number.isFinite(on.total);
-    write("observed-spend", priced ? `Including recorded background spend, enabled clusters averaged ${on.unpriced ? "at least " : ""}${money((on.total + on.background) / on.count)} each.` : "");
-    const missing = Number.isFinite(on.main_with_unpriced_background) ? ` Those clusters account for ${money(on.main_with_unpriced_background)} in main-agent work.` : "";
-    write("cost-gap", on.unpriced ? `Background costs are missing for ${number(on.unpriced)} of ${number(on.count)} clusters with research enabled.${missing}` : "");
+    const priced = on.count > 0 && Number.isFinite(on.background) && Number.isFinite(on.total);
+    const covered = on.count - on.unpriced;
+    const sum = on.total + on.background;
+    const clusters = `${number(on.count)} complete enabled ${on.count === 1 ? "cluster" : "clusters"}`;
+    const bg = covered ? `${money(on.background)} from ${number(covered)} of ${number(on.count)} clusters` : `0 of ${number(on.count)} clusters priced`;
+    write("observed-spend", priced ? (on.unpriced ? `Enabled clusters averaged at least ${money(sum / on.count)} each, a conservative cost floor: all complete enabled main-agent costs (${money(on.total)}) plus only fully priced background totals (${bg}), divided by all ${clusters}.` : `Enabled clusters averaged ${money(sum / on.count)} each: complete enabled main-agent costs (${money(on.total)}) plus fully priced background totals (${bg}), divided by ${clusters}.`) : "");
+    const missing = Number.isFinite(on.main_with_unpriced_background) ? ` Their ${money(on.main_with_unpriced_background)} main-agent cost remains included.` : "";
+    write("cost-gap", on.unpriced ? `Background bills are missing for ${number(on.unpriced)} of ${number(on.count)} enabled clusters and excluded entirely, including any priced portions.${missing}` : "");
   }
   function renderEstimate() {
     const cached = data.estimate || {}, rep = cached.report, system = rep?.system, checks = rep?.checks || [];

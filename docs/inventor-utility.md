@@ -268,9 +268,14 @@ Each is an object with `call_hash` (a stable digest identifying the priced call 
 `usd` (nonnegative API dollars). Native quote prices take precedence. Removing this file removes
 only these supplemental prices. Do not commit this file or include it in evidence shared publicly.
 
-For complete enabled clusters the observed average includes known background costs alongside all
-known main-agent costs. Missing background amounts make the average a lower bound. Keep those
-clusters in the denominator and show their main-agent subtotal to expose selection bias.
+The observed enabled cost per cluster adds all complete enabled clusters' main-agent costs and
+only the fully priced background totals recorded at settlement, then divides by the number of
+complete enabled clusters. A cluster with only partially priced background work contributes its
+main-agent cost and stays in the denominator; its entire background bill is excluded, including
+its priced portions. The dashboard shows coverage (how many complete enabled clusters have a fully
+priced background total), the number missing a total, and the main-agent subtotal for those missing a total.
+With any background totals missing, the combined average is a lower bound. A recorded $0
+background total counts as priced.
 
 Each note uses its latest recorded review. A review of a used note can identify one primary effect
 supported by a quote from the following messages, or explicitly find none.

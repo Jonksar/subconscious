@@ -498,7 +498,11 @@ used note does not prove a search or correction was avoided. Missing prices and 
 be isolated are not zeros. Show unassigned costs outside the calculation, including any learning
 work that has not been attributed. Never subtract whole-window totals from a per-cluster estimate.
 
-### Pricing mistakes
+### Pricing mistakes (proposal)
+
+The repair annotation and estimator below are not implemented. Today the dashboard shows billed
+responses containing a supporting quote and independently priced comparable work where available.
+These prices are diagnostics; they do not estimate the causal cost of a mistake or the dollars saved.
 
 A correction is evidence of a change in direction, not proof the agent would have repeated the task.
 To measure the cost of mistakes, identify repairs in **both** arms without showing the annotator
