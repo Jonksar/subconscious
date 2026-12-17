@@ -14,23 +14,24 @@ import (
 
 type dashboardPayload struct {
 	dashboardAnalytics
-	Progress         dashboardProgress `json:"progress"`
-	Mind             string            `json:"mind"`
-	Project          string            `json:"project"`
-	MindOptions      []string          `json:"mind_options"`
-	ProjectOptions   []string          `json:"project_options"`
-	Basis            string            `json:"basis"`
-	Days             int               `json:"days"`
-	Spend            dashboardSpend    `json:"spend"`
-	Used             int               `json:"used"`
-	MissingRateModel string            `json:"missing_rate_model"`
-	PriceCard        string            `json:"price_card"`
-	PriceError       string            `json:"price_error"`
-	Trend            []dashboardDay    `json:"trend"`
-	Minds            []dashboardMind   `json:"minds"`
-	Causes           []dashboardCause  `json:"causes"`
-	Utility          dashboardUtility  `json:"utility"`
-	Estimate         cachedEstimate    `json:"estimate"` // read from estimate.json, never computed here
+	Progress         dashboardProgress  `json:"progress"`
+	Effects          noteEffectsSummary `json:"effects"`
+	Mind             string             `json:"mind"`
+	Project          string             `json:"project"`
+	MindOptions      []string           `json:"mind_options"`
+	ProjectOptions   []string           `json:"project_options"`
+	Basis            string             `json:"basis"`
+	Days             int                `json:"days"`
+	Spend            dashboardSpend     `json:"spend"`
+	Used             int                `json:"used"`
+	MissingRateModel string             `json:"missing_rate_model"`
+	PriceCard        string             `json:"price_card"`
+	PriceError       string             `json:"price_error"`
+	Trend            []dashboardDay     `json:"trend"`
+	Minds            []dashboardMind    `json:"minds"`
+	Causes           []dashboardCause   `json:"causes"`
+	Utility          dashboardUtility   `json:"utility"`
+	Estimate         cachedEstimate     `json:"estimate"` // read from estimate.json, never computed here
 
 	LedgerRows      int        `json:"ledger_rows"`
 	UnreadableLines int        `json:"unreadable_lines"`
@@ -468,6 +469,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time, estimate cache
 	data.Utility = dashboardEvidence(rows, filter, dayIndex, jobIndex)
 	analytics.finish(&data)
 
+	data.Effects = summarizeNoteEffects(jobs)
 	data.Progress = liveProgress(rows)
 	data.Estimate = estimate
 	return data, nil

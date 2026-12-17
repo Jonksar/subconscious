@@ -295,6 +295,8 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
 - `subconscious review` manually judges up to 20 delivered notes from the past seven days against what
   the main agent did next. Both judges record a verdict and reason. A used verdict needs a quote from
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
+  The same judge call also classifies [review signals](inventor-utility.md#dashboard), without an
+  additional model call.
 - `subconscious stats` shows run and note rates, time, tokens, wakes by stimulus, declines and verdicts
   by judge. Historical runs and verdicts still count in these totals. Its sub-mind line separately
   counts sub-minds with a recorded call, those not yet valued, and retired sub-minds. Stage 1 writes

@@ -22,6 +22,7 @@
       <div id="panel-estimate" role="tabpanel" aria-labelledby="tab-estimate">
         <section class="assessment" aria-labelledby="system-heading">
           <h2 id="system-heading"><span id="system-label"></span><span id="system-n">Loading savings data…</span></h2>
+          <p id="utility-math"></p>
           <div id="observed" hidden>
             <table aria-label="Observed main-agent costs across all recorded experiments">
               <thead><tr><th>Background research</th><th>Complete clusters</th><th>Average main-agent cost</th></tr></thead>
@@ -36,6 +37,25 @@
           <p id="pending-checks"></p>
           <p class="snapshot" id="estimate-cache" role="status">Checking the saved estimate</p>
         </section>
+        <section id="utility" aria-labelledby="utility-heading">
+          <div class="section-heading">
+            <h2 id="utility-heading">What makes up net utility</h2>
+            <span class="detail" id="utility-window"></span>
+          </div>
+          <p>Net utility is what the main agent saves after paying for background research and learning.</p>
+          <table aria-label="Seven components of net utility">
+            <thead><tr><th>Component</th><th>What changes</th><th>Evidence</th></tr></thead>
+            <tbody id="utility-components"></tbody>
+          </table>
+          <p id="effect-coverage"></p>
+          <p class="snapshot">The experiment measures the first five effects together. Review signals are not dollar savings. The last two rows show priced totals for the saved window, not per-cluster costs.</p>
+          <details>
+            <summary>How costs affect savings</summary>
+            <p>Compare estimated main-agent costs with research off versus enabled. Multiply that difference by the share assigned to research, then subtract average attributed background spend across both groups. Holdouts count at zero spend.</p>
+            <p>Attributed spend includes later reviews linked to those jobs. Unassigned work, including variant writing and discovery, is outside the estimate. Rule utility subtracts operating costs only and reports learning separately.</p>
+            <p>Word and step checks use no model tokens. Calls that decline or find nothing still cost money. A later correction outside the observation window is not measured.</p>
+          </details>
+        </section>
         <section id="cost-breakdown" aria-labelledby="pricing-heading">
           <div class="section-heading">
             <h2 id="pricing-heading">Cost breakdown</h2>
@@ -46,25 +66,7 @@
             <tbody id="pricing"></tbody>
           </table>
           <p id="pricing-note" class="snapshot"></p>
-          <details>
-            <summary>How costs affect savings</summary>
-            <table aria-label="How savings and costs are counted">
-              <thead><tr><th>Component</th><th>How it counts</th></tr></thead>
-              <tbody>
-                <tr><td>Avoided research</td><td>A useful note can save the main agent a search or investigation.</td></tr>
-                <tr><td>Avoided rework</td><td>A warning can prevent a wrong turn or a fix after review.</td></tr>
-                <tr><td>Extra verification</td><td>Checking a note’s claims can add work.</td></tr>
-                <tr><td>Harm</td><td>Following bad advice can cost time and require corrections.</td></tr>
-                <tr><td>Attention</td><td>Reading a note uses tokens. All five effects are part of main-agent cost, not separate charges or credits.</td></tr>
-                <tr><td>Watching</td><td>Watching counts as $0 in operating cost because word and step checks use no model tokens. If a research call declines, its usage stays with that call.</td></tr>
-                <tr><td>Research and binding</td><td>Investigating a trigger and combining related notes are operating costs. Research withheld for comparison and binding after the window count as learning instead.</td></tr>
-                <tr><td>Judging and variants</td><td>Reviewing a note and writing alternative rules are learning costs. The current report does not allocate variant writing to clusters.</td></tr>
-                <tr><td>Rule utility</td><td>Compare main-agent costs when a rule’s notes are withheld versus delivered. Subtract operating cost per eligible cluster. Report learning separately.</td></tr>
-                <tr><td>System net savings</td><td>Subtract estimated main-agent cost with research enabled from estimated cost in the holdout group (research off). Multiply by the share assigned to research. Then subtract average background cost across both groups, counting holdouts at zero. This includes reviews tied to those jobs, even later ones, but not unallocated reviews or variant writing.</td></tr>
-              </tbody>
-            </table>
 
-          </details>
         </section>
         <div class="estimate-grid">
           <section aria-labelledby="progress-heading">
@@ -163,6 +165,7 @@
             <option value="">All reviews</option><option value="used">Used</option><option value="ignored">Ignored</option>
             <option value="unclear">Unclear</option><option value="unreviewed">Not reviewed</option>
           </select>
+          <select id="note-effect" aria-label="Filter by review signal"><option value="">All effects</option></select>
           <label><input id="note-delivered" type="checkbox" /> Delivered only</label>
           <button type="button" id="note-refresh">Refresh notes</button>
         </div>

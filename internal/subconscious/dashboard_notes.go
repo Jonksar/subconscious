@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Keep private excerpts out of the polling payload. Only the Notes tab asks
@@ -24,9 +25,54 @@ type dashboardNote struct {
 	Delivery string   `json:"delivery"`
 	Via      string   `json:"via,omitempty"`
 	Verdict  string   `json:"verdict,omitempty"`
+	Effect   string   `json:"effect,omitempty"`
 	Reason   string   `json:"reason,omitempty"`
 	Cause    string   `json:"cause,omitempty"`
 	Evidence string   `json:"evidence,omitempty"`
+}
+
+type noteEffectsSummary struct {
+	Delivered   int            `json:"delivered"`
+	Characters  int            `json:"characters"`
+	MissingText int            `json:"missing_text"`
+	Used        int            `json:"used"`
+	Assessed    int            `json:"assessed"`
+	Signals     map[string]int `json:"signals"`
+}
+
+func (j dashboardJob) deliveredNote() bool {
+	return j.Delivered != nil && j.Finished != nil && j.Finished.Useful && strings.TrimSpace(j.Finished.Note) != ""
+}
+
+func (j dashboardJob) reviewedEffect() string {
+	if j.deliveredNote() && j.judged() && j.Review.Verdict == "used" && strings.TrimSpace(j.Review.Evidence) != "" && slices.Contains(noteEffects[:], j.Review.Effect) {
+		return j.Review.Effect
+	}
+	return ""
+}
+
+func summarizeNoteEffects(jobs []dashboardJob) noteEffectsSummary {
+	s := noteEffectsSummary{Signals: map[string]int{}}
+	for _, j := range jobs {
+		if j.Delivered == nil {
+			continue
+		}
+		s.Delivered++
+		if j.deliveredNote() {
+			s.Characters += utf8.RuneCountInString(j.Finished.Note)
+		} else {
+			s.MissingText++
+		}
+		if j.judged() && j.Review.Verdict == "used" {
+			s.Used++
+		}
+		// An explicit none is an assessment. Older reviews without this field are not.
+		if effect := j.reviewedEffect(); effect != "" {
+			s.Assessed++
+			s.Signals[effect]++
+		}
+	}
+	return s
 }
 
 func dashboardNotes(rows []ledgerRow) []dashboardNote {
@@ -63,6 +109,9 @@ func dashboardNotes(rows []ledgerRow) []dashboardNote {
 		if j.judged() {
 			r := j.Review
 			n.Verdict, n.Reason, n.Cause, n.Evidence = r.Verdict, r.Reason, r.Cause, r.Evidence
+			if effect := j.reviewedEffect(); effect != "none" {
+				n.Effect = effect
+			}
 		}
 		notes = append(notes, n)
 	}

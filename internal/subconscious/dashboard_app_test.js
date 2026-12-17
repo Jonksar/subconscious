@@ -323,14 +323,18 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     { name: "calibration", scope: "system", status: "pass" },
   ] });
   sample.system.n = known(2.5, "trusted");
+  sample.system.gross = known(4, "trusted");
+  sample.system.mean_spend = known(1.5, "trusted");
   sample.system.status = "trusted";
   sample.rules = [{rule:"test", status:"trusted", u:known(1,"trusted"), g:known(3,"trusted"), c:known(2,"trusted"), learning_cost:known(49)}];
   sample.acceptance.coverage.spend_total = {count:5, unknown_count:5, priced_usd:0};
+  sample.acceptance.coverage.spend_buckets = [{name:"operating",count:5,unknown_count:5,priced_usd:0}];
   poll();
   await succeed(requests.at(-1), true, 0, { estimate: {cache:"stale",reason:"inputs changed",report:sample},
     progress:{started:12,closed:2,collisions:2,total:9,complete:0,no_start:4,no_acceptance:3,censored:2,other:0,first_end:"2026-12-16T10:00:00Z"} });
   assert.match($("estimate-cache").textContent, /inputs changed/);
   assert.equal($("system-n").textContent, "Estimate out of date");
+  assert.doesNotMatch(renderedText($("utility-math")), /\$/);
   assert.equal($("rules").hidden, true);
   assert.match(renderedText($("failures")), /need 5/);
   assert.doesNotMatch(renderedText($("failures")), /balance|calibration/);
@@ -351,6 +355,16 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   poll();
   await succeed(requests.at(-1), true, 0, { estimate: {cache:"current",report:sample} });
   assert.equal($("system-n").textContent, "+$2.50 (+$1.50 to +$3.50)");
+  assert.match(renderedText($("utility-math")), /\+\$4.00.*−\$1.50/);
+  assert.match(renderedText($("utility-components")), /Not assessed/);
+  assert.match(renderedText($("utility-components")), /5 unpriced/);
+  assert.deepEqual($("utility-components").children.map((r) => texts(r)[0]), ["+ Avoided research", "+ Avoided rework", "− Additional verification", "− Harm from bad advice", "− Main-agent attention", "− Operating costs", "− Learning costs"]);
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
+    effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:3,signals:{rework:2,none:1}}});
+  assert.match(renderedText($("utility-components")), /0 signals.*2 signals.*8 delivered · 42 characters · 1 missing text/);
+  assert.match($("effect-coverage").textContent, /3 of 6/);
+  assert.match($("utility-math").textContent, /−\$2.50 to −\$0.50/);
   assert.equal(renderedText($("panel-estimate")).split("+$2.50").length - 1, 1);
   $("tab-activity").events.click();
   assert.equal(renderedText($("panel-activity")).split("+$2.50").length - 1, 0);
@@ -410,13 +424,18 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const request = requests.at(-1);
   assert.equal(request.url, "/notes.json");
   assert.equal(request.options.headers["X-Dashboard-Notes"], "1");
-  const notes = [{mind:"finder",project:"alpha",prompt:"original context",stimulus:"word",word:"cache",note:"<b>first</b>",delivery:"delivered",verdict:"used",reason:"changed action",evidence:"step 2",sources:["guide"]},
+  const notes = [{mind:"finder",project:"alpha",prompt:"original context",stimulus:"word",word:"cache",note:"<b>first</b>",delivery:"delivered",verdict:"used",effect:"rework",reason:"changed action",evidence:"step 2",sources:["guide"]},
     {mind:"other",project:"beta",stimulus:"turns",steps:25,note:"second",delivery:"withheld"}];
   request.resolve({ok:true,json:async()=>({notes,unreadable:1})});
   await flush();
   const feed = () => renderedText($("note-list"));
   for (const text of ["original context","cache","<b>first</b>","changed action","guide","step 2","25 steps","Withheld","Not reviewed"]) assert.ok(feed().includes(text),text);
   assert.match($("note-count").textContent,/1 unreadable/);
+  $("note-effect").value = "rework";
+  $("note-effect").events.change();
+  assert.match(feed(), /Review signal: Avoided rework/);
+  assert.doesNotMatch(feed(), /second/);
+  $("note-effect").value = "";
   $("note-delivered").checked = true;
   $("note-delivered").events.change();
   assert.match(feed(), /first/);

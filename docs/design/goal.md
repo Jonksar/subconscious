@@ -471,6 +471,33 @@ outside its contexts (shared files, memory, summaries) change its cost negligibl
 doesn't test that, as [[#Open Questions]] notes. Until it can, claims about $N$ are claims about the
 assignment effect only. Rule effects are read the same way.
 
+### Net utility visibility
+
+A reader should be able to trace net utility to seven components, even before the experiment
+supports a dollar estimate. Show these together on Estimate, in this order:
+
+| Effect on net utility | What to look for |
+| --- | --- |
+| + Avoided research | A search, investigation or repeated lookup the main agent no longer needs. |
+| + Avoided rework | A wrong assumption caught in time, avoiding later context reconstruction, repeated work, checks and review. Work beyond the observation window is not captured. |
+| − Additional verification | Extra work to check a note's claims or resolve a contradiction. |
+| − Harm from bad advice | A new wrong turn caused by a note, including the cost of correcting it. |
+| − Main-agent attention | Reading the delivered information, including its length and repetition. |
+| − Operating costs | Watching triggers, investigating them and combining notes, including calls that decline or find nothing useful. |
+| − Learning costs | Judging, withheld research, late binding and creating or testing alternatives, including invention. |
+
+**Net utility = the combined main-agent saving from the first five effects − attributed operating
+costs − attributed learning costs.** [[#System]] defines the target in dollars per cluster, including
+variant writing spread over the competition. Show the combined effect, background spend and net with
+their uncertainty, sample sizes, horizon and trust limits.
+Do not subtract reading or verification twice. [[#Utility]] for a rule excludes learning costs.
+
+For each component, show the available evidence, its scope and what remains unmeasured. Distinguish
+observed spend, usage and review signals, separate replay estimates and experimental effects. A
+used note does not prove a search or correction was avoided. Missing prices and effects that cannot
+be isolated are not zeros. Show unassigned costs outside the calculation, including any learning
+work that has not been attributed. Never subtract whole-window totals from a per-cluster estimate.
+
 ## Trusting the Estimate
 
 The estimate is trusted only when these checks pass. Balance, placebo, assignment audit and cluster

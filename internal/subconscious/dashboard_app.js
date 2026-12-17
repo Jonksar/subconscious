@@ -214,14 +214,62 @@
       record("Task start unknown", count(p.no_start)), record("Acceptance unreported", count(p.no_acceptance)),
       record("Observation cut short", count(p.censored)), ...(p.other ? [record("Other or unknown", count(p.other))] : [])]));
   }
+  const effects = {
+    research: ["+ Avoided research", "A lookup or investigation the agent could skip."],
+    rework: ["+ Avoided rework", "Catching a wrong assumption before repeating work, checks or review."],
+    verification: ["− Additional verification", "Extra work to check a note’s claims."],
+    harm: ["− Harm from bad advice", "Correcting a wrong turn caused by a note."],
+  };
+  for (const [key, [title]] of Object.entries(effects)) {
+    const option = node("option", title.slice(2));
+    option.value = key;
+    $("note-effect").append(option);
+  }
+  function pricedSubtotal(item) {
+    if (!item || !item.count) return "No records";
+    return item.count > item.unknown_count && Number.isFinite(item.priced_usd) ? money(item.priced_usd) : "Unknown";
+  }
+  function renderUtility(rep, current) {
+    const system = rep?.system, cov = rep?.acceptance?.coverage, notes = data.effects;
+    const days = rep?.experiment?.settings?.horizon_days, arms = system?.clusters_per_arm;
+    write("utility-window", arms && days ? `Saved comparison · ${days}-day horizon · ${count(arms.holdout)} off / ${count(arms["non-holdout"])} enabled` : "");
+    const gross = system?.gross, spend = system?.mean_spend;
+    const saving = current && trusted(gross) ? interval(gross) : "not established";
+    let charge = "not established";
+    if (current && trusted(spend)) {
+      charge = interval({mean: -spend.mean, lo: spend.hi == null ? null : -spend.hi, hi: spend.lo == null ? null : -spend.lo}).replaceAll("-", "−");
+    }
+    write("utility-math", system ? `Per cluster: main-agent saving ${saving} · background deduction ${charge}` : "");
+    const rows = Object.entries(effects).map(([key, [title, detail]]) => {
+      const n = notes?.signals?.[key] ?? 0;
+      return record(title, detail, notes?.assessed ? `${number(n)} ${n === 1 ? "signal" : "signals"}` : "Not assessed");
+    });
+    function costEvidence(name) {
+      if (!cov || cov.error) return "No reliable breakdown";
+      const item = cov.spend_buckets?.find((b) => b.name === name);
+      if (item?.count && item.count === item.unknown_count) return `${count(item.count)} unpriced`;
+      return pricedSubtotal(item) + (item?.unknown_count ? ` · ${count(item.unknown_count)} unpriced` : "");
+    }
+    let attention = "No delivery data";
+    if (notes) {
+      attention = `${count(notes.delivered)} delivered`;
+      if (notes.delivered > notes.missing_text) attention += ` · ${count(notes.characters)} characters`;
+      if (notes.missing_text) attention += ` · ${count(notes.missing_text)} missing text`;
+    }
+    rows.push(record("− Main-agent attention", "Reading a note consumes tokens. Length is a proxy, not a price.", attention),
+      record("− Operating costs", "Watching triggers, researching and combining notes for delivery.", costEvidence("operating")),
+      record("− Learning costs", "Linked reviews, withheld research and late binding.", costEvidence("learning")));
+    $("utility-components").replaceChildren(...rows);
+    write("effect-coverage", notes ? `All recorded deliveries: ${count(notes.assessed)} of ${count(notes.used)} notes judged used were assessed for an effect. ` +
+      (notes.assessed ? "Each review reports at most one signal. Filter by effect in Notes to inspect the quotes." : "New reviews classify effects when there is supporting evidence.") +
+      (data.unreadable_lines ? ` ${count(data.unreadable_lines)} ledger lines unreadable.` : "") : "");
+  }
   function renderPricing(rep) {
     const cov = rep?.acceptance?.coverage, accuracy = rep?.acceptance?.accuracy;
     write("pricing-window", rep ? `Saved estimate · ${date(rep.window[0])} to ${date(rep.window[1])}` : "Unknown without a saved estimate");
     const lines = [];
     function add(label, description, item, isTotal = false) {
-      const subtotal = item.count === 0 ? "No records" : item.count > item.unknown_count && Number.isFinite(item.priced_usd)
-        ? money(item.priced_usd) : "Unknown";
-      const row = record(label, description, count(item.count), count(item.unknown_count), subtotal);
+      const row = record(label, description, count(item.count), count(item.unknown_count), pricedSubtotal(item));
       if (isTotal) row.className = "cost-total";
       lines.push(row);
     }
@@ -279,6 +327,7 @@
     const ready = current && system?.status === "trusted" && trusted(system.n);
     renderAge();
     renderSavings(cached, ready);
+    renderUtility(rep, current);
     const reason = system?.n?.reason;
     write("system-reason", ready ? "Trusted estimate in USD, with a 90% interval." : !rep ? "" :
       reason === "an arm has fewer than 2 uncensored values" ? "The saved estimate needs at least two complete costs in each group before it can compare them. Other checks still apply." :
@@ -341,6 +390,7 @@
     const delivery = deliveryNames[n.delivery] || "Delivery unknown";
     review.append(node("strong", reviewNames[n.verdict] || "Not reviewed"),
       node("p", n.via ? `${delivery} via ${n.via}` : delivery, "delivery"));
+    if (Object.hasOwn(effects, n.effect)) review.append(node("p", "Review signal: " + effects[n.effect][0].slice(2)));
     if (n.cause || n.reason) review.append(node("p", [n.cause, n.reason].filter(Boolean).join(" · ")));
     if (n.evidence) {
       const evidence = node("details");
@@ -353,9 +403,9 @@
   function showNotes(append = false) {
     if (!feed) return;
     const query = $("note-search").value.trim().toLowerCase(), mind = $("note-mind").value, review = $("note-review").value;
-    const deliveredOnly = $("note-delivered").checked;
+    const deliveredOnly = $("note-delivered").checked, effect = $("note-effect").value;
     const matches = feed.notes.filter((n) => (!deliveredOnly || n.delivery === "delivered") &&
-      (!mind || n.mind === mind) && (!review || (n.verdict || "unreviewed") === review) &&
+      (!mind || n.mind === mind) && (!review || (n.verdict || "unreviewed") === review) && (!effect || n.effect === effect) &&
       (!query || [n.prompt, n.project, n.mind, n.note, trigger(n), n.when, n.reason, n.cause, n.evidence, n.model, ...(n.sources || [])]
         .join("\n").toLowerCase().includes(query)));
     const list = $("note-list");
@@ -391,7 +441,7 @@
   $("note-refresh").addEventListener("click", loadNotes);
   $("note-more").addEventListener("click", () => showNotes(true));
   $("note-search").addEventListener("input", () => showNotes());
-  for (const id of ["note-review", "note-mind", "note-delivered"]) $(id).addEventListener("change", () => showNotes());
+  for (const id of ["note-review", "note-mind", "note-delivered", "note-effect"]) $(id).addEventListener("change", () => showNotes());
   const tabs = ["estimate", "activity", "notes"];
   function selectTab(name, focus = false) {
     for (const tab of tabs) {

@@ -308,8 +308,21 @@ func TestWithheldNoteIsNotJudgedAndLeavesHookResearchAvailable(t *testing.T) {
 	}
 }
 
+func TestReviewEffectRequiresSupportedUse(t *testing.T) {
+	for _, v := range []verdict{
+		{Verdict: "used", Evidence: "invented", Effect: "harm"},
+		{Verdict: "used", Evidence: "quoted", Effect: "invented"},
+		{Verdict: "ignored", Evidence: "quoted", Effect: "research"},
+		{Verdict: "unclear", Effect: "rework"},
+	} {
+		if got := guardVerdict(v, "quoted"); got.Effect != "" {
+			t.Fatalf("unsupported effect: %+v", got)
+		}
+	}
+}
+
 func TestReviewJudgesDeliveredEvidenceInAnIsolatedChild(t *testing.T) {
-	dir := checkinJudge(t, `{"verdict":"used","cause":"","evidence":"following assistant response","reason":"applied the finding"}`)
+	dir := checkinJudge(t, `{"verdict":"used","effect":"verification","cause":"","evidence":"following assistant response","reason":"applied the finding"}`)
 	t.Setenv("SUBCONSCIOUS", "off")
 	a := app{state: t.TempDir()}
 	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
@@ -330,7 +343,7 @@ func TestReviewJudgesDeliveredEvidenceInAnIsolatedChild(t *testing.T) {
 	events := hookEvents(t, a.state, "reviewed")
 	if len(events) != 1 || events[0]["job"] != "job" || events[0]["agent"] != "research" ||
 		events[0]["verdict"] != "used" || events[0]["reason"] != "applied the finding" ||
-		events[0]["by"] != "review" || events[0]["evidence"] != "following assistant response" {
+		events[0]["by"] != "review" || events[0]["evidence"] != "following assistant response" || events[0]["effect"] != "verification" {
 		t.Fatalf("reviewed events = %v", events)
 	}
 	task := workerRead(t, filepath.Join(dir, "task"))
