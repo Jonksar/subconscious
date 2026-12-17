@@ -106,7 +106,7 @@ Notes that changed the work in real use:
 
 ## Sub-minds
 
-A researcher is called a *sub-mind*. Four come built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Each rule (a sub-mind under one stimulus or trigger word) is estimated in dollars from logged cluster outcomes. Stage 1 reports these estimates and their checks; every eligible stimulus runs at full wake share, subject to experiment assignments and available slots. Learned wake shares and policy-driven retirement are planned for stage 2, and automatic variants for later stages. Existing ledger retirements remain in force until `subconscious revive NAME`. See [Persistence](docs/how-it-works.md#persistence) for the current behavior and retained manual commands.
+A researcher is called a *sub-mind*. Four come built in: `existing-work`, `premise`, `known-failure` and `external-fact`. Each rule (a sub-mind under one stimulus or trigger word) is estimated in dollars from logged cluster outcomes. See [Rule value](docs/inventor-utility.md#rule-value) for the estimates, checks and adaptive watch allocation, and [Persistence](docs/how-it-works.md#persistence) for retirement state and retained manual commands.
 
 Woken sub-minds get [shared context](docs/how-it-works.md#notes-awareness-and-binding) to avoid repeating notes
 and research, and notes woken together can arrive as one message.
