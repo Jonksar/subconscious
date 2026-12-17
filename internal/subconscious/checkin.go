@@ -351,6 +351,9 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 
 	if answer.Effect != "" && start.Via != "withheld" {
 		row["effect"] = answer.Effect
+		if answer.quote != nil {
+			row["quote_cost"] = answer.quote
+		}
 	}
 	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
 		return err
@@ -364,16 +367,17 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 	return errors.Join(err, retirementErr)
 }
 
-func reviewExcerpt(path string, after float64) (string, int, error) {
+func reviewExcerpt(path string, after float64) (reviewWindow, int, error) {
+	var window reviewWindow
 	file, err := os.Open(path)
 	if err != nil {
-		return "", 0, err
+		return window, 0, err
 	}
 	defer file.Close()
 	lines := bufio.NewReader(file)
 	var excerpt strings.Builder
 	remaining := 8000
-	add := func(text string) {
+	add := func(text string, id string) {
 		if text == "" || remaining == 0 {
 			return
 		}
@@ -383,33 +387,45 @@ func reviewExcerpt(path string, after float64) (string, int, error) {
 		}
 		text = cut(text, remaining)
 		excerpt.WriteString(text)
+		window.parts = append(window.parts, reviewPart{id, text})
 		remaining -= utf8.RuneCountInString(text)
 	}
 	messages := 0
-	seen := map[string]bool{}
+	window.calls = map[string]transcriptLine{}
+	startedBefore := map[string]bool{}
 	for {
 		line, err := lines.ReadBytes('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
-			return "", 0, err
+			return reviewWindow{}, 0, err
 		}
 		if len(line) == 0 {
 			break
 		}
 		var row transcriptAssistant
-		if json.Unmarshal(line, &row) != nil || !row.mainAssistant() ||
-			row.Timestamp.IsZero() || float64(row.Timestamp.UnixNano())/1e9 <= after {
+		if json.Unmarshal(line, &row) != nil || !row.mainAssistant() {
 			continue
 		}
-		if row.Message.ID == "" || !seen[row.Message.ID] {
+		id := row.Message.ID
+		if row.Timestamp.IsZero() || seconds(row.Timestamp) <= after {
+			startedBefore[id] = true
+			continue
+		}
+		if _, ok := window.calls[id]; id == "" || !ok {
 			if messages == 15 {
 				break
 			}
 			messages++
-			seen[row.Message.ID] = true
+			var call transcriptLine
+			if startedBefore[id] || json.Unmarshal(line, &call) != nil {
+				call = transcriptLine{}
+			}
+			call.Message.Content = nil
+			window.calls[id] = call
 		}
-		add(row.text())
+		add(row.text(), id)
 	}
-	return excerpt.String(), messages, nil
+	window.text = excerpt.String()
+	return window, messages, nil
 }
 
 var noteVerdicts = [...]string{"used", "ignored", "unclear"}
@@ -442,12 +458,14 @@ const judgeTemplate = "You are the background researcher that wrote the note bel
 type verdict struct {
 	Verdict  string `json:"verdict"`
 	Effect   string `json:"effect"`
+	quote    *quotePrice
 	Cause    string `json:"cause"`
 	Evidence string `json:"evidence"`
 	Reason   string `json:"reason"`
 }
 
-func (a app) judgeNote(start ledgerRow, note, message, excerpt string) (verdict, error) {
+func (a app) judgeNote(start ledgerRow, note, message string, window reviewWindow) (verdict, error) {
+	excerpt := window.text
 	if !a.learningEnabled() {
 		return verdict{}, errors.New("learning is disabled")
 	}
@@ -495,7 +513,11 @@ func (a app) judgeNote(start ledgerRow, note, message, excerpt string) (verdict,
 	if slices.Contains(noteVerdicts[:], answer.Verdict) {
 		answer.Reason = cut(strings.Join(strings.Fields(answer.Reason), " "), 300)
 		if answer.Reason != "" {
-			return guardVerdict(answer, excerpt), nil
+			answer = guardVerdict(answer, excerpt)
+			if answer.Effect != "" && answer.Effect != "none" {
+				answer.quote = window.quoteCost(answer.Evidence, book)
+			}
+			return answer, nil
 		}
 	}
 	return verdict{}, errors.New("invalid judge answer")

@@ -144,9 +144,11 @@ type dashboardProgress struct {
 // These are observed main-agent costs, not model estimates. Count missing
 // background prices separately; they do not erase a known main-agent cost.
 type observedCosts struct {
-	Count    int     `json:"count"`
-	Total    float64 `json:"total"`
-	Unpriced int     `json:"unpriced"`
+	Count          int     `json:"count"`
+	Total          float64 `json:"total"`
+	Unpriced       int     `json:"unpriced"`
+	Background     float64 `json:"background"`
+	MissingMainUSD float64 `json:"main_with_unpriced_background"`
 }
 
 func liveProgress(rows []ledgerRow) dashboardProgress {
@@ -194,8 +196,11 @@ func liveProgress(rows []ledgerRow) dashboardProgress {
 					group := &p.On
 					if *r.Holdout {
 						group = &p.Off
-					} else if r.SpendUSD == nil {
+					} else if r.SpendUSD == nil || *r.SpendUSD < 0 {
 						group.Unpriced++
+						group.MissingMainUSD += *r.OutcomeUSD
+					} else {
+						group.Background += *r.SpendUSD
 					}
 					group.Count++
 					group.Total += *r.OutcomeUSD

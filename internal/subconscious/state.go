@@ -340,6 +340,7 @@ type ledgerRow struct {
 	Transcript   string          `json:"transcript"`
 	Verdict      string          `json:"verdict"`
 	Effect       string          `json:"effect"`
+	QuoteCost    *quotePrice     `json:"quote_cost,omitempty"`
 	RetireCheck  bool            `json:"retirement_check"`
 	SelectedBy   string          `json:"selected_by"`
 	Scored       int             `json:"scored"`

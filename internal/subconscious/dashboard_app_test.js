@@ -361,15 +361,22 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.deepEqual($("utility-components").children.map((r) => texts(r)[0]), ["+ Avoided research", "+ Avoided rework", "− Additional verification", "− Harm from bad advice", "− Main-agent attention", "− Operating costs", "− Learning costs"]);
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
-    effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:3,historical:2,signals:{rework:2,none:1}}});
-  assert.match(renderedText($("utility-components")), /0 signals.*2 signals.*8 delivered · 42 characters · 1 missing text/);
-  assert.match($("effect-coverage").textContent, /3 of 6.*2 retrospective, 1 automatic.*1 had no clear effect/);
+    effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:3,historical:2,signals:{rework:2,verification:1},
+      costs:{rework:{calls:2,usd:8.1,benchmarks:1,benchmark_usd:52.59},verification:{calls:1,usd:0}}}});
+  const evidence = () => $("utility-components").children.slice(0,4).map((row) => texts(row)[2]);
+  assert.deepEqual(evidence(), ["No priced comparison", "$52.59 repeat benchmark", "$0.00 in quoted calls", "No priced calls"]);
+  assert.match($("effect-counts").textContent, /\$8.10.*8 delivered · 42 characters · 1 missing text/);
+  assert.match($("effect-prices").textContent, /10 percentage points.*\$5.259.*actual probability change is unknown.*1 distinct repeat benchmark.*2 cases/);
+  assert.match($("effect-coverage").textContent, /3 of 6.*2 retrospective, 1 automatic.*0 had no clear effect/);
+  assert.match($("effect-counts").textContent, /Avoided rework: 2 signals, 2 distinct priced calls/);
   assert.match($("utility-math").textContent, /−\$2.50 to −\$0.50/);
   assert.doesNotMatch($("effect-coverage").textContent, /could not be read/);
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
     effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:1,historical:0,signals:{none:1},history_error:true}});
   assert.match($("effect-coverage").textContent, /1 of 6.*Historical assessments could not be read\./);
+  assert.doesNotMatch($("effect-prices").textContent, /52.59|8.10/);
+  assert.ok(evidence().every((s) => !s.includes("$")));
   assert.equal(renderedText($("panel-estimate")).split("+$2.50").length - 1, 1);
   $("tab-activity").events.click();
   assert.equal(renderedText($("panel-activity")).split("+$2.50").length - 1, 0);
@@ -408,12 +415,13 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("observed").hidden, true);
   sample.system.n = unknown("an arm has fewer than 2 uncensored values");
   sample.checks = [{name:"censored and missing shares",scope:"system",status:"fail",reason:"censored share 66.7% above 20%; acceptance missing share failed below cap"}];
-  const progress = {off:{count:1,total:0},on:{count:2,total:10,unpriced:1}};
+  const progress = {off:{count:1,total:0},on:{count:2,total:10,unpriced:1,background:0.5,main_with_unpriced_background:8}};
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},progress});
   assert.equal($("system-n").textContent, "Observed costs across 3 clusters");
   assert.deepEqual($("cost-rows").children.map(texts), [["Off", "1", "$0.00"], ["Enabled", "2", "$5.00"]]);
-  assert.match($("cost-gap").textContent, /1 of 2/);
+  assert.match($("cost-gap").textContent, /1 of 2.*\$8.00/);
+  assert.match($("observed-spend").textContent, /at least \$5.25/);
   assert.match(renderedText($("failures")), /observations cut short: 66.7% above 20%; too many tasks lack acceptance results/);
   assert.match($("system-reason").textContent, /at least two/);
   progress.off.count = 0;

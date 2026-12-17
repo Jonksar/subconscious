@@ -23,12 +23,14 @@
         <section class="assessment" aria-labelledby="system-heading">
           <h2 id="system-heading"><span id="system-label"></span><span id="system-n">Loading savings data…</span></h2>
           <p id="utility-math"></p>
+          <p class="detail" id="utility-window"></p>
           <div id="observed" hidden>
             <table aria-label="Observed main-agent costs across all recorded experiments">
               <thead><tr><th>Background research</th><th>Complete clusters</th><th>Average main-agent cost</th></tr></thead>
               <tbody id="cost-rows"></tbody>
             </table>
             <p>These averages exclude background costs. The difference does not establish savings.</p>
+            <p id="observed-spend"></p>
             <p id="cost-gap"></p>
           </div>
           <p id="system-reason"></p>
@@ -40,15 +42,21 @@
         <section id="utility" aria-labelledby="utility-heading">
           <div class="section-heading">
             <h2 id="utility-heading">What makes up net utility</h2>
-            <span class="detail" id="utility-window"></span>
+            <span class="detail">First four rows · all recorded reviews</span>
           </div>
           <p>Net utility is what the main agent saves after paying for background research and learning.</p>
           <table aria-label="Seven components of net utility">
-            <thead><tr><th>Component</th><th>What changes</th><th>Evidence</th></tr></thead>
+            <thead><tr><th>Component</th><th>What changes</th><th>Dollar evidence (USD)</th></tr></thead>
             <tbody id="utility-components"></tbody>
           </table>
-          <p id="effect-coverage"></p>
-          <p class="snapshot">The experiment measures the first five effects together. Review signals are not dollar savings. The last two rows show priced totals for the saved window, not per-cluster costs.</p>
+          <p id="effect-prices"></p>
+          <p class="snapshot">A repeat benchmark prices comparable work, not the chance it would recur. Quoted calls include the whole model response, not just the extra work. Neither is a saving or an extra charge to add to net utility. Operating and learning subtotals cover the saved window only.</p>
+          <details>
+            <summary>Review coverage and pricing</summary>
+            <p id="effect-coverage"></p>
+            <p id="effect-counts"></p>
+            <p>Each quoted response is priced once from its recorded token usage at the model’s rates on that date. Ambiguous matches, shared calls across categories and missing prices are excluded. Notes can be filtered by effect.</p>
+          </details>
           <details>
             <summary>How costs affect savings</summary>
             <p>Compare estimated main-agent costs with research off versus enabled. Multiply that difference by the share assigned to research, then subtract average attributed background spend across both groups. Holdouts count at zero spend.</p>

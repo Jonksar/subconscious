@@ -244,7 +244,34 @@ Outcome records are not cluster counts: one cluster can produce several system a
 acceptance records. Replay evidence is separate.
 
 **What makes up net utility** shows the [seven components](design/goal.md#net-utility-visibility).
-The first four count review signals across all recorded deliveries, independently of Activity filters.
+The first four rows show dollar evidence across all recorded deliveries, independently of Activity
+filters. **Review coverage and pricing** gives the signal counts and coverage. Prices are descriptive,
+not component estimates to add to net. In particular, a review that identifies a course correction
+cannot tell whether the agent would otherwise have repeated the work.
+
+For verification or harm the dollar amount is the subtotal of unique main-agent responses containing
+the supporting quotes. The existing judge pass matches normalized whitespace within one message in
+its excerpt. Matching multiple messages or crossing a message boundary gives no price. The worker
+uses that message's recorded usage and dated API rates, not a model-generated amount, and records
+the USD value and hashed message ID in `quote_cost`. The whole call may include unrelated work and
+exclude later checks. A shared response counts once for the same effect and is excluded if attributed
+to competing effects. These bills are already in main-agent spend.
+
+For avoided work, only independently priced comparable work is shown as a repeat benchmark. This
+is a full-repeat scenario, not an estimate of the probability of repetition or the saving. With a
+single rework benchmark, the sensitivity example multiplies its price by a hypothetical 10 percentage
+point decrease in repeat probability. This is not a fitted probability and never enters the net. Missing
+comparisons and missing bills do not display as $0. The optional private `dashboard-effect-prices.json`
+uses the historical fingerprint below with the effect string appended as the fifth array element.
+Its values may contain `quote` for an older matched response or `benchmark` for comparable work.
+Each is an object with `call_hash` (a stable digest identifying the priced call or comparison) and
+`usd` (nonnegative API dollars). Native quote prices take precedence. Removing this file removes
+only these supplemental prices. Do not commit this file or include it in evidence shared publicly.
+
+For complete enabled clusters the observed average includes known background costs alongside all
+known main-agent costs. Missing background amounts make the average a lower bound. Keep those
+clusters in the denominator and show their main-agent subtotal to expose selection bias.
+
 Each note uses its latest recorded review. A review of a used note can identify one primary effect
 supported by a quote from the following messages, or explicitly find none.
 Automatic follow-ups classify new used notes during the existing review call. Reviews without a
@@ -267,8 +294,8 @@ the experiment, review queue or automatic review results. An unreadable or malfo
 The coverage count includes explicit findings of no effect and reports how many had no clear effect.
 The first four rows show **Not assessed** when there are no assessments; otherwise zero signals means
 none of the assessed notes had that effect.
-Filter **Notes** by one of the four signals to read the evidence. Attention shows the character count
-of available original note texts, not billed tokens or proof of reading. Missing text is counted separately.
+Filter **Notes** by one of the four signals to read the evidence. Review coverage shows the character
+count of available original note texts, not billed tokens or proof of reading. Missing text is counted separately.
 The operating and learning rows use saved-window priced totals, not per-cluster costs.
 Neither these signals nor replay valuations enter the randomized estimate. The main-agent saving
 and the background deduction use independent trust checks and 90% intervals per cluster, and require
