@@ -2,6 +2,7 @@ package subconscious
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -43,24 +44,44 @@ func TestQuoteCostUsesUniqueBilledMessage(t *testing.T) {
 }
 
 func TestReviewPricesObservedQuoteWithoutTrustingJudgeAmounts(t *testing.T) {
-	a := app{state: t.TempDir()}
-	checkinJudge(t, `{"verdict":"used","effect":"verification","evidence":"working","reason":"checked"}`)
 	card := filepath.Join(t.TempDir(), "prices.json")
 	if err := writeJSON(card, valueBook); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
-	path := filepath.Join(t.TempDir(), "messages.jsonl")
-	at := time.Now().UTC().Add(-4 * time.Hour)
-	tr := transcript{start: at.Add(time.Second)}
-	contractFile(t, path, tr.step("m").text())
-	checkinDelivered(t, a, "priced", at, path)
-	if got := hookRun(t, a, []string{"review"}, nil); got != "priced used checked\n" {
-		t.Fatal(got)
-	}
-	s := dashboardJSON(t, a, "").Effects
-	if got := s.Costs["verification"]; got.Calls != 1 || got.USD != 1 {
-		t.Fatal(s)
+	type row struct{ id, text string }
+	for _, tc := range []struct {
+		name, quote string
+		rows        []row
+		calls       int
+	}{
+		{"single quote", "working", []row{{"a", "working"}}, 1},
+		{"repeat within one row", "checked fact", []row{{"a", "checked fact and checked fact"}}, 1},
+		{"repeat across chunks of one message", "checked fact", []row{{"a", "checked"}, {"a", "fact checked"}, {"a", "fact"}}, 1},
+		{"repeat in different messages", "checked fact", []row{{"a", "checked fact"}, {"b", "checked fact"}}, 0},
+		{"repeat in message without ID", "checked fact", []row{{"", "checked fact"}, {"a", "checked fact"}}, 0},
+		{"repeat across a message boundary", "checked fact", []row{{"a", "checked"}, {"b", "fact"}, {"c", "checked fact"}}, 0},
+		{"overlapping repeat across a message boundary", "checked fact checked", []row{{"a", "checked fact checked fact"}, {"b", "checked"}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := app{state: t.TempDir()}
+			checkinJudge(t, fmt.Sprintf(`{"verdict":"used","effect":"verification","evidence":%q,"reason":"checked"}`, tc.quote))
+			path := filepath.Join(t.TempDir(), "messages.jsonl")
+			at := time.Now().UTC().Add(-4 * time.Hour)
+			var lines []string
+			for _, row := range tc.rows {
+				lines = append(lines, strings.Replace(stepLine(row.id, "m", at.Add(time.Second), nil), `"working"`, fmt.Sprintf("%q", row.text), 1))
+			}
+			contractFile(t, path, strings.Join(lines, "\n")+"\n")
+			checkinDelivered(t, a, "priced", at, path)
+			if got := hookRun(t, a, []string{"review"}, nil); got != "priced used checked\n" {
+				t.Fatal(got)
+			}
+			want := effectDollars{Calls: tc.calls, USD: float64(tc.calls)}
+			if got := dashboardJSON(t, a, "").Effects.Costs["verification"]; got != want {
+				t.Fatalf("verification cost = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 

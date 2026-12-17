@@ -22,11 +22,22 @@ type reviewWindow struct {
 func (w reviewWindow) quoteCost(quote string, book priceBook) *quotePrice {
 	normalize := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	quote = normalize(quote)
-	// Reject even overlapping repeats: one occurrence can straddle two calls
-	// while another falls entirely inside an unrelated response.
-	all := normalize(w.text)
-	start := strings.Index(all, quote)
-	if quote == "" || start < 0 || strings.Contains(all[start+1:], quote) {
+	if quote == "" {
+		return nil
+	}
+	occurrences := func(text string) int {
+		count := 0
+		for {
+			start := strings.Index(text, quote)
+			if start < 0 {
+				return count
+			}
+			count++
+			text = text[start+1:]
+		}
+	}
+	remaining := occurrences(normalize(w.text))
+	if remaining == 0 {
 		return nil
 	}
 	var match string
@@ -38,14 +49,18 @@ func (w reviewWindow) quoteCost(quote string, book priceBook) *quotePrice {
 			span.WriteByte(' ')
 			i++
 		}
-		if !strings.Contains(normalize(span.String()), quote) {
+		count := occurrences(normalize(span.String()))
+		if count == 0 {
 			continue
 		}
+		if id == "" || (match != "" && match != id) {
+			return nil
+		}
 		match = id
-		break
+		remaining -= count
 	}
 	call := w.calls[match]
-	if match == "" || !call.call() {
+	if remaining != 0 || !call.call() {
 		return nil
 	}
 	c, _, _, _ := priceStep(call.Message.Model, call.Timestamp, call.Message.Usage, book)
