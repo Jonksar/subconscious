@@ -469,7 +469,7 @@ func (a app) dashboardData(filter dashboardFilter, now time.Time, estimate cache
 	data.Utility = dashboardEvidence(rows, filter, dayIndex, jobIndex)
 	analytics.finish(&data)
 
-	data.Effects = summarizeNoteEffects(jobs)
+	data.Effects = a.summarizeNoteEffects(jobs)
 	data.Progress = liveProgress(rows)
 	data.Estimate = estimate
 	return data, nil

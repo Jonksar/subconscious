@@ -203,7 +203,8 @@ trigger rule, sources or review evidence for detail. Search and filter locally a
 Use **Refresh notes** to reload the snapshot; automatic updates leave the list alone. A review records
 a judgment about use, not proof of savings. Notes and context may contain sensitive text. Keep this
 tab out of screen shares. Private excerpts stay out of the default dashboard response. The Notes
-request reads the ledger, without reading original transcripts or calling a model.
+request reads the ledger and the optional historical assessments described below, without reading
+original transcripts or calling a model.
 
 The **Estimate** tab, shown first, reads `estimate.json` and shows its age separately from the live
 record updates. It validates the cached report against current inputs in the background.
@@ -246,9 +247,26 @@ acceptance records. Replay evidence is separate.
 The first four count review signals across all recorded deliveries, independently of Activity filters.
 Each note uses its latest recorded review. A review of a used note can identify one primary effect
 supported by a quote from the following messages, or explicitly find none.
-Reviews without a classification, including older ones, are not zero-effect observations.
-The coverage count includes explicit findings of no effect. The first four rows show **Not assessed**
-when there are no assessments; otherwise zero signals means none of the assessed notes had that effect.
+Automatic follow-ups classify new used notes during the existing review call. Reviews without a
+classification, including older ones, are not zero-effect observations. To display previously
+assessed evidence without rewriting the ledger, the dashboard also reads the optional local file
+`dashboard-effects.json` in the state directory. It maps `contentID([]string{job, note, evidence, reason})`
+(SHA-256 of the bytes returned by Go's `json.Marshal`, lowercase hex) to `research`, `rework`,
+`verification`, `harm` or `none`. Hash the compact four-string JSON array in that order, with no
+trailing newline. Use `json.Marshal`'s default HTML escaping: `<`, `>` and `&` become `\u003c`,
+`\u003e` and `\u0026`. U+2028 and U+2029 become `\u2028` and `\u2029`; other non-ASCII characters
+remain UTF-8. Only use `none` for a reviewed passage without a clear signal. Omit unassessed entries.
+Use the job ID, original finished note text, and the latest review's exact evidence and reason.
+Changing any of these invalidates the historical match. Only delivered, used notes with a quote
+qualify, and the map only fills an empty native classification. Keep this file and its fingerprints
+private. Estimate picks up file changes on its next refresh; Notes requires **Refresh notes**.
+The dashboard labels retrospective assessments separately and, when any are present, shows their
+count alongside the automatic count. Removing the file hides these assessments without affecting
+the experiment, review queue or automatic review results. An unreadable or malformed file shows
+**Historical assessments could not be read.** Automatic classifications remain available.
+The coverage count includes explicit findings of no effect and reports how many had no clear effect.
+The first four rows show **Not assessed** when there are no assessments; otherwise zero signals means
+none of the assessed notes had that effect.
 Filter **Notes** by one of the four signals to read the evidence. Attention shows the character count
 of available original note texts, not billed tokens or proof of reading. Missing text is counted separately.
 The operating and learning rows use saved-window priced totals, not per-cluster costs.

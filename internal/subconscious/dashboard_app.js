@@ -260,9 +260,15 @@
       record("− Operating costs", "Watching triggers, researching and combining notes for delivery.", costEvidence("operating")),
       record("− Learning costs", "Linked reviews, withheld research and late binding.", costEvidence("learning")));
     $("utility-components").replaceChildren(...rows);
-    write("effect-coverage", notes ? `All recorded deliveries: ${count(notes.assessed)} of ${count(notes.used)} notes judged used were assessed for an effect. ` +
-      (notes.assessed ? "Each review reports at most one signal. Filter by effect in Notes to inspect the quotes." : "New reviews classify effects when there is supporting evidence.") +
-      (data.unreadable_lines ? ` ${count(data.unreadable_lines)} ledger lines unreadable.` : "") : "");
+    if (!notes) return write("effect-coverage", "");
+    const { assessed, used, historical, signals } = notes;
+    write("effect-coverage", [
+      `All recorded deliveries: ${count(assessed)} of ${count(used)} notes judged used were assessed for an effect.`,
+      historical ? `${count(historical)} retrospective, ${count(assessed - historical)} automatic.` : "",
+      assessed ? `${count(signals?.none ?? 0)} had no clear effect. Filter by effect in Notes to inspect the quotes.` : "New reviews classify effects when there is supporting evidence.",
+      notes.history_error ? "Historical assessments could not be read." : "",
+      data.unreadable_lines ? `${count(data.unreadable_lines)} ledger lines unreadable.` : "",
+    ].filter(Boolean).join(" "));
   }
   function renderPricing(rep) {
     const cov = rep?.acceptance?.coverage, accuracy = rep?.acceptance?.accuracy;
@@ -390,6 +396,7 @@
     const delivery = deliveryNames[n.delivery] || "Delivery unknown";
     review.append(node("strong", reviewNames[n.verdict] || "Not reviewed"),
       node("p", n.via ? `${delivery} via ${n.via}` : delivery, "delivery"));
+    if (n.historical) review.append(node("p", "Retrospective assessment"));
     if (Object.hasOwn(effects, n.effect)) review.append(node("p", "Review signal: " + effects[n.effect][0].slice(2)));
     if (n.cause || n.reason) review.append(node("p", [n.cause, n.reason].filter(Boolean).join(" · ")));
     if (n.evidence) {
@@ -418,7 +425,8 @@
     $("note-more").hidden = list.children.length >= matches.length;
     const countText = matches.length ? `Showing ${number(list.children.length)} of ${number(matches.length)} notes` :
       feed.notes.length ? "No matches" : "No notes recorded";
-    write("note-count", countText + (feed.unreadable ? ` · ${number(feed.unreadable)} unreadable ledger lines` : ""));
+    write("note-count", countText + (feed.unreadable ? ` · ${number(feed.unreadable)} unreadable ledger lines` : "") +
+      (feed.history_error ? " · Historical assessments could not be read." : ""));
   }
   async function loadNotes() {
     const button = $("note-refresh");

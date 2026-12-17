@@ -361,10 +361,15 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.deepEqual($("utility-components").children.map((r) => texts(r)[0]), ["+ Avoided research", "+ Avoided rework", "− Additional verification", "− Harm from bad advice", "− Main-agent attention", "− Operating costs", "− Learning costs"]);
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
-    effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:3,signals:{rework:2,none:1}}});
+    effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:3,historical:2,signals:{rework:2,none:1}}});
   assert.match(renderedText($("utility-components")), /0 signals.*2 signals.*8 delivered · 42 characters · 1 missing text/);
-  assert.match($("effect-coverage").textContent, /3 of 6/);
+  assert.match($("effect-coverage").textContent, /3 of 6.*2 retrospective, 1 automatic.*1 had no clear effect/);
   assert.match($("utility-math").textContent, /−\$2.50 to −\$0.50/);
+  assert.doesNotMatch($("effect-coverage").textContent, /could not be read/);
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
+    effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:1,historical:0,signals:{none:1},history_error:true}});
+  assert.match($("effect-coverage").textContent, /1 of 6.*Historical assessments could not be read\./);
   assert.equal(renderedText($("panel-estimate")).split("+$2.50").length - 1, 1);
   $("tab-activity").events.click();
   assert.equal(renderedText($("panel-activity")).split("+$2.50").length - 1, 0);
@@ -426,13 +431,20 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal(request.options.headers["X-Dashboard-Notes"], "1");
   const notes = [{mind:"finder",project:"alpha",prompt:"original context",stimulus:"word",word:"cache",note:"<b>first</b>",delivery:"delivered",verdict:"used",effect:"rework",reason:"changed action",evidence:"step 2",sources:["guide"]},
     {mind:"other",project:"beta",stimulus:"turns",steps:25,note:"second",delivery:"withheld"}];
-  request.resolve({ok:true,json:async()=>({notes,unreadable:1})});
+  request.resolve({ok:true,json:async()=>({notes:[{...notes[0], historical:true}, notes[1]],unreadable:1})});
   await flush();
   const feed = () => renderedText($("note-list"));
   for (const text of ["original context","cache","<b>first</b>","changed action","guide","step 2","25 steps","Withheld","Not reviewed"]) assert.ok(feed().includes(text),text);
   assert.match($("note-count").textContent,/1 unreadable/);
   $("note-effect").value = "rework";
   $("note-effect").events.change();
+  assert.match(feed(), /Retrospective assessment.*Review signal: Avoided rework/);
+  assert.doesNotMatch($("note-count").textContent, /could not be read/);
+  $("note-refresh").events.click();
+  requests.at(-1).resolve({ok:true,json:async()=>({notes,history_error:true})});
+  await flush();
+  assert.match($("note-count").textContent, /Historical assessments could not be read\./);
+  assert.doesNotMatch(feed(), /Retrospective assessment/);
   assert.match(feed(), /Review signal: Avoided rework/);
   assert.doesNotMatch(feed(), /second/);
   $("note-effect").value = "";
