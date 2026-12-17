@@ -2,6 +2,7 @@ package subconscious
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -47,9 +48,9 @@ func TestDashboardHistoricalEffects(t *testing.T) {
 		t.Fatal(p)
 	}
 	file := filepath.Join(a.state, "dashboard-effects.json")
-	key := contentID([]string{"a", "original", "quoted", "checked"})
-	other := contentID([]string{"b", "other", "quoted", ""})
-	contractFile(t, file, fmt.Sprintf(`{"%s":"rework","%s":"none"}`, key, other))
+	key := sha256.Sum256([]byte(`["a","original","quoted","checked"]`))
+	other := sha256.Sum256([]byte(`["b","other","quoted",""]`))
+	contractFile(t, file, fmt.Sprintf(`{"%x":"rework","%x":"none"}`, key, other))
 	if p := read(); p.Assessed != 2 || p.Historical != 2 || p.Signals["rework"] != 1 || p.Signals["none"] != 1 {
 		t.Fatal(p)
 	}
