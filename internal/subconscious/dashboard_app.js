@@ -251,9 +251,6 @@
       if (benefit && prices?.benchmarks > 0) {
         amount = prices.benchmarks === 1 ? `${money(prices.benchmark_usd)} repeat benchmark` :
           `${money(prices.benchmark_usd)} total across ${count(prices.benchmarks)} benchmarks`;
-        if (key === "rework" && prices.benchmarks === 1) {
-          context.push(`If a warning cut the chance of repeating that work by 10 percentage points, the expected saving would be ${money(prices.benchmark_usd * 0.1)} before any reuse costs. The actual probability change is unknown.`);
-        }
         context.push(`${label}: ${count(prices.benchmarks)} distinct repeat ${prices.benchmarks === 1 ? "benchmark" : "benchmarks"}; ${count(signals)} ${signals === 1 ? "case" : "cases"} recorded in total.`);
       }
       if (calls > 0) {

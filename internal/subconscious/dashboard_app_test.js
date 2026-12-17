@@ -366,7 +366,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const evidence = () => $("utility-components").children.slice(0,4).map((row) => texts(row)[2]);
   assert.deepEqual(evidence(), ["No priced comparison", "$52.59 repeat benchmark", "$0.00 in quoted calls", "No priced calls"]);
   assert.match($("effect-counts").textContent, /\$8.10.*8 delivered · 42 characters · 1 missing text/);
-  assert.match($("effect-prices").textContent, /10 percentage points.*\$5.259.*actual probability change is unknown.*1 distinct repeat benchmark.*2 cases/);
+  assert.equal($("effect-prices").textContent, "Avoided rework: 1 distinct repeat benchmark; 2 cases recorded in total.");
   assert.match($("effect-coverage").textContent, /3 of 6.*2 retrospective, 1 automatic.*0 had no clear effect/);
   assert.match($("effect-counts").textContent, /Avoided rework: 2 signals, 2 distinct priced calls/);
   assert.match($("utility-math").textContent, /−\$2.50 to −\$0.50/);
@@ -377,7 +377,6 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       costs:{rework:{calls:2,usd:8.1,benchmarks:2,benchmark_usd:50}}}});
   assert.equal(evidence()[1], "$50.00 total across 2 benchmarks");
   assert.match($("effect-prices").textContent, /2 distinct repeat benchmarks; 3 cases recorded in total/);
-  assert.doesNotMatch($("effect-prices").textContent, /10 percentage points/);
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
     effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:1,historical:0,signals:{none:1},history_error:true}});

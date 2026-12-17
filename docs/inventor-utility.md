@@ -270,9 +270,7 @@ effects or prices exclude it. These bills are already in main-agent spend. Dolla
 contains only aggregate counts and dollars, without quotes or call hashes.
 
 For avoided work, only independently priced comparable work is shown as a repeat benchmark. This
-is a full-repeat scenario, not an estimate of the probability of repetition or the saving. With a
-single rework benchmark, the sensitivity example multiplies its price by a hypothetical 10 percentage
-point decrease in repeat probability. This is not a fitted probability and never enters the net. Missing
+is a full-repeat scenario, not an estimate of the probability of repetition or the saving. Missing
 comparisons and missing bills do not display as $0. A recorded zero price remains $0. Repeat
 benchmarks use the same rule for duplicate and conflicting attributions. The optional private
 `dashboard-effect-prices.json` in the state directory maps the historical fingerprint below, with
