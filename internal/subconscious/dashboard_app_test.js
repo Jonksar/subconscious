@@ -334,6 +334,8 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     { name: "calibration", scope: "system", status: "pass" },
   ] });
   sample.continuous = {limit:100, pending:7, net:{off:9,on:81,gaps:2,clipped:3,low:-4,high:0,radius:12}, work:{lookup:{low:1,high:1,gaps:0}}, attention:{messages:3,priced:2,usd:0.15}, watch:{"test/prompt":0.5}};
+  sample.continuous.acceptance = {anytime_95:{low:-0.125,high:0.03},gaps:6};
+  sample.continuous.policy = {off:{zero:4,positive:5,missing:0},on:{zero:20,positive:60,missing:1},unknown_spend:2};
   sample.system.n = known(2.5, "trusted");
   sample.system.gross = known(4, "trusted");
   sample.system.mean_spend = known(1.5, "trusted");
@@ -347,6 +349,8 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.match($("estimate-cache").textContent, /inputs changed/);
   assert.equal($("system-n").textContent, "Estimate out of date");
   assert.doesNotMatch($("trial-net").textContent, /\$/);
+  assert.equal($("trial-quality").textContent, "");
+  assert.equal($("trial-bills").textContent, "");
   assert.doesNotMatch(renderedText($("utility-math")), /\$/);
   assert.equal($("rules").hidden, true);
   assert.match(renderedText($("failures")), /need 5/);
@@ -374,12 +378,16 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.match($("trial-watch").textContent, /test\/prompt: 50%/);
   poll();
   const busy = requests.at(-1);
+  assert.match($("trial-quality").textContent, /-12.5 to \+3.*percentage points.*6 incomplete/);
+  assert.match($("trial-bills").textContent, /4 zero.*5 positive.*20 zero.*60 positive.*2 incomplete background/);
+  sample.continuous.net.anytime_95 = {low:-10,high:9};
   await advance(300);
   busy.resolve({status:202,ok:true,headers:{get: () => "5"}});
   await flush();
   assert.match($("connection").textContent, /Records changing/);
   assert.doesNotMatch($("system-n").textContent, /2\.50/);
   assert.equal($("trial-uncapped").textContent, "");
+  assert.equal($("trial-quality").textContent, "");
   poll();
   assert.equal(requests.at(-1), busy);
   await advance(4700);
@@ -563,6 +571,8 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"checking",report:sample},progress});
   assert.match($("trial-net").textContent, /^Saved snapshot · validation pending\..*-\$4\.00 to \$0\.00/);
   assert.match($("trial-uncapped").textContent, /^Saved snapshot · validation pending\..*unbounded/);
+  assert.match($("trial-net").textContent, /repeated looks.*-\$10.00 to \+\$9.00/);
+  assert.match($("trial-quality").textContent, /^Saved snapshot · validation pending/);
   assert.equal(texts($("utility-components").children.find((row) => texts(row)[0] === "− Main-agent attention"))[2], "Not separately billed");
   assert.equal($("cost-rows").children[0].children[2].textContent, "No complete costs");
   assert.doesNotMatch(renderedText($("observed")), /\$0.00/);

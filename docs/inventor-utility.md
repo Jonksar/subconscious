@@ -227,7 +227,7 @@ effect. Neither comparison overrides quality checks or the predictive model's tr
 At one prespecified look, with independent clusters and fixed probabilities, each complete score
 has range width 100/h. The displayed conservative radius is sqrt(log(40) × sum((100/h)²) / 2) / n
 by Hoeffding's inequality. It is not valid for repeated testing, dependent work or adaptive stopping.
-The dashboard shows it only as a precision diagnostic. Keep checking the original acceptance,
+The CLI keeps this fixed-look radius as a precision diagnostic. New reports show [repeated-look intervals](policy-inference.md) for capped cost and cohort acceptance on the dashboard instead. Older reports retain their single-look label. Keep checking the original acceptance,
 coverage, drift and concentration diagnostics separately.
 
 The same comparison runs separately on lookup, verification, correction, disputed-advice and

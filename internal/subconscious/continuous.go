@@ -14,6 +14,7 @@ import (
 const trialLimit = 100.0
 
 type costTrial struct {
+	sequence               scoreSequence
 	off, on, gaps, clipped int
 	low, high, rangeSq     float64
 	mean                   float64
@@ -27,6 +28,7 @@ type uncappedResult struct {
 }
 
 type trialResult struct {
+	Sequence *scoreRange    `json:"anytime_95,omitempty"`
 	Uncapped uncappedResult `json:"uncapped"`
 	Off      int            `json:"off"`
 	On       int            `json:"on"`
@@ -55,13 +57,14 @@ func (b *costTrial) add(off bool, p, usd float64, complete bool) {
 	}
 	if off {
 		b.off++
-		b.low += (1 - p) / p * lo
-		b.high += (1 - p) / p * hi
+		lo, hi = (1-p)/p*lo, (1-p)/p*hi
 	} else {
 		b.on++
-		b.low -= hi
-		b.high -= lo
+		lo, hi = -hi, -lo
 	}
+	b.low += lo
+	b.high += hi
+	b.sequence.add(p, lo/trialLimit, hi/trialLimit)
 	b.rangeSq += math.Pow(trialLimit/p, 2)
 	// Missing enabled charges can only lower the score; missing off charges
 	// can only raise it. This remains true above the restricted bill cap.
@@ -91,7 +94,10 @@ func (b costTrial) result() *trialResult {
 	}
 	// Fixed-look Hoeffding radius conditional on a fixed design and no spillover.
 	// This is a precision diagnostic, never a repeated-look decision boundary.
-	return &trialResult{Uncapped: u, Off: b.off, On: b.on, Gaps: b.gaps, Clipped: b.clipped, Low: b.low / n, High: b.high / n, Radius: math.Sqrt(b.rangeSq*math.Log(40)/2) / n}
+	ci := b.sequence.bounds(n)
+	ci.Low *= trialLimit
+	ci.High *= trialLimit
+	return &trialResult{Sequence: &ci, Uncapped: u, Off: b.off, On: b.on, Gaps: b.gaps, Clipped: b.clipped, Low: b.low / n, High: b.high / n, Radius: math.Sqrt(b.rangeSq*math.Log(40)/2) / n}
 }
 
 type workKind uint8
@@ -250,13 +256,15 @@ func firstInsertion(x *settleIndex, from float64) attentionEstimate {
 }
 
 type continuousReport struct {
-	Watch     map[string]float64      `json:"watch,omitempty"`
-	Attention attentionEstimate       `json:"attention"`
-	Limit     float64                 `json:"limit"`
-	Net       *trialResult            `json:"net"`
-	Work      map[string]*trialResult `json:"work"`
-	Invalid   int                     `json:"invalid"`
-	Pending   int                     `json:"pending"`
+	Acceptance *acceptanceContrast     `json:"acceptance"`
+	Policy     *policyResult           `json:"policy"`
+	Watch      map[string]float64      `json:"watch,omitempty"`
+	Attention  attentionEstimate       `json:"attention"`
+	Limit      float64                 `json:"limit"`
+	Net        *trialResult            `json:"net"`
+	Work       map[string]*trialResult `json:"work"`
+	Invalid    int                     `json:"invalid"`
+	Pending    int                     `json:"pending"`
 }
 
 func matchingWindow(start, bill settleRow, horizon float64) bool {
@@ -264,28 +272,39 @@ func matchingWindow(start, bill settleRow, horizon float64) bool {
 	return start.Holdout != nil && bill.Holdout != nil && *bill.Holdout == *start.Holdout && len(w) == 2 && math.Abs(w[0]-start.At) <= .01 && math.Abs(w[1]-start.At-horizon) <= .01
 }
 
+type trialParts struct {
+	main, spend    float64
+	priced, billed bool
+}
+
 func trialBill(start, bill settleRow, horizon float64) (float64, bool, bool) {
+	v := readTrialParts(start, bill, horizon)
+	return v.main + v.spend, v.priced && v.billed, v.priced
+}
+
+func readTrialParts(start, bill settleRow, horizon float64) trialParts {
 	w := bill.extra.Window
 	truncated := bill.extra.Status == statusCensored || bill.extra.Status == statusMissing
 	partial := truncated && start.Holdout != nil && bill.Holdout != nil && *bill.Holdout == *start.Holdout && len(w) == 2 && math.Abs(w[0]-start.At) <= .01 && w[1] >= w[0] && w[1] <= start.At+horizon+.01
 	if !partial && (bill.extra.Status != statusComplete || !matchingWindow(start, bill, horizon)) {
-		return 0, false, false
+		return trialParts{}
 	}
-	total := 0.0
+	var v trialParts
 	if partial && bill.extra.Status == statusCensored {
 		var floor struct {
 			USD *float64 `json:"usd"`
 		}
 		if json.Unmarshal(bill.raw, &floor) == nil && floor.USD != nil && money(*floor.USD) {
-			total = *floor.USD
+			v.main = *floor.USD
 		}
 	}
-	main := bill.extra.Status == statusComplete && bill.OutcomeUSD != nil && money(*bill.OutcomeUSD)
-	if main {
-		total = *bill.OutcomeUSD
+	v.priced = bill.extra.Status == statusComplete && bill.OutcomeUSD != nil && money(*bill.OutcomeUSD)
+	if v.priced {
+		v.main = *bill.OutcomeUSD
 	}
 	if *start.Holdout {
-		return total, main, main
+		v.billed = true
+		return v
 	}
 	var spend struct {
 		Full  *float64 `json:"spend_usd"`
@@ -293,13 +312,13 @@ func trialBill(start, bill settleRow, horizon float64) (float64, bool, bool) {
 	}
 	if json.Unmarshal(bill.raw, &spend) == nil {
 		if spend.Full != nil && money(*spend.Full) {
-			return total + *spend.Full, main, main
-		}
-		if money(spend.Known) {
-			total += spend.Known
+			v.spend = *spend.Full
+			v.billed = bill.extra.Status != statusCensored && matchingWindow(start, bill, horizon)
+		} else if money(spend.Known) {
+			v.spend = spend.Known
 		}
 	}
-	return total, false, main
+	return v
 }
 
 func validTrialDraw(r settleRow) bool {
@@ -313,19 +332,30 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 	rep := continuousReport{Limit: trialLimit, Work: map[string]*trialResult{}}
 	rep.Watch = x.in.set.Watch
 	rep.Attention = firstInsertion(x, from)
+	quality := map[string]settleRow{}
+	var acceptance acceptanceEvidence
 	costs := map[string]settleRow{}
 	for _, r := range rows {
+		if r.Event == "outcome_settled" && r.Kind == "system_acceptance" {
+			quality[r.Cluster] = r
+		}
 		if r.Event == "outcome_settled" && r.Kind == "system_cost" {
 			costs[r.Cluster] = r
 		}
 	}
 	var net costTrial
+	var policy policyEvidence
 	var work [5]costTrial
 	seen := map[string]bool{}
-	for _, r := range rows {
-		if r.Event != "cluster_started" || r.Learning != nil && !*r.Learning {
-			continue
+	var starts []int
+	for i, r := range rows {
+		if r.Event == "cluster_started" && (r.Learning == nil || *r.Learning) {
+			starts = append(starts, i)
 		}
+	}
+	slices.SortStableFunc(starts, func(i, j int) int { return cmp.Compare(rows[i].At, rows[j].At) })
+	for _, i := range starts {
+		r := rows[i]
 		if r.Cluster == "" || seen[r.Cluster] || !validTrialDraw(r) || !(r.HoldoutP >= .001 && r.HoldoutP <= .999) || r.At <= 0 {
 			rep.Invalid++
 			continue
@@ -337,11 +367,17 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 		}
 		bill := costs[r.Cluster]
 		off := *r.Holdout
-		total, complete, valid := trialBill(r, bill, x.in.set.Horizon)
-		net.add(off, r.HoldoutP, total, complete)
+		v := readTrialParts(r, bill, x.in.set.Horizon)
+		if !money(v.main + v.spend) {
+			rep.Invalid++
+			continue
+		}
+		net.add(off, r.HoldoutP, v.main+v.spend, v.priced && v.billed)
+		policy.add(off, r.HoldoutP, v.main, v.priced, v.spend, v.billed)
+		acceptance.add(r, quality[r.Cluster], x.in.set.Horizon)
 		var w workBill
 		labelled := false
-		if valid {
+		if v.priced {
 			var extra struct {
 				Work *workBill `json:"work_v1"`
 			}
@@ -365,6 +401,10 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 	}
 	if rep.Invalid == 0 {
 		rep.Net = net.result()
+		rep.Policy = policy.result()
+		if rep.Net != nil {
+			rep.Acceptance = acceptance.result(float64(net.on + net.off))
+		}
 		for i, k := range []string{"lookup", "check", "repair", "other", "advice"} {
 			rep.Work[k] = work[i].result()
 		}

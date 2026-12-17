@@ -244,13 +244,23 @@
   function renderTrial(trial, checking) {
     const net = trial?.net;
     const uncapped = uncappedScore(net?.uncapped);
-    const available = valid(net) && Number.isFinite(net.radius) && net.radius >= 0;
-    const estimate = available ? range({low:net.low-net.radius,high:net.high+net.radius}) : "";
+    const sequence = net?.anytime_95;
+    const repeated = valid(sequence);
+    const available = valid(net) && (repeated || (Number.isFinite(net.radius) && net.radius >= 0));
+    const estimate = repeated ? range(sequence) : available ? range({low:net.low-net.radius,high:net.high+net.radius}) : "";
+    const method = repeated ? "95% interval for repeated looks" : "95% single-look interval";
     const prefix = checking ? "Saved snapshot · validation pending. " : "";
     write("trial-uncapped", uncapped ? prefix + uncapped : "");
-    write("trial-net", available ? `${prefix}Exploratory net per cluster, bills capped at ${money(trial.limit)}: ${range(net)} allowing for missing costs. With sampling uncertainty: ${estimate}. Not a verified saving.` :
+    write("trial-net", available ? `${prefix}Exploratory net per cluster, bills capped at ${money(trial.limit)}: ${range(net)} allowing for missing costs. With sampling uncertainty (${method}): ${estimate}. Not a verified saving.` :
       !trial ? "Waiting for a validated comparison." : trial.invalid ? "Invalid assignments prevent comparison." : "Waiting for mature clusters in both groups.");
-    write("trial-coverage", available ? `${count(net.off)} off and ${count(net.on)} enabled across completed observation windows; ${count(trial.pending)} still open. ${count(net.gaps)} incomplete bills, ${count(net.clipped)} at the cap. The estimate weights each group by its assignment probability. The wider range is a conservative 95% single-look calculation assuming independent clusters and fixed probabilities. It does not check task quality.` : "");
+    const quality = trial?.acceptance, ci = quality?.anytime_95;
+    const points = x => (x > 0 ? "+" : "") + round1.format(100*x);
+    write("trial-quality", valid(ci) ? `${prefix}Task acceptance, enabled minus off: ${points(ci.low)} to ${points(ci.high)} percentage points (separate 95% interval for repeated looks; ${count(quality.gaps)} incomplete cohorts).` : "");
+    const assumptions = repeated ? "Repeated looks assume a fixed start and horizon, randomized assignments with known probabilities, and no effects across clusters. Each interval covers one outcome, not all outcomes together." : "The single-look calculation assumes independent clusters and fixed probabilities.";
+    write("trial-coverage", available ? `${count(net.off)} off and ${count(net.on)} enabled across completed observation windows; ${count(trial.pending)} still open. ${count(net.gaps)} incomplete bills, ${count(net.clipped)} at the cap. The estimate weights each group by its assignment probability. ${assumptions} Lower spending alone does not establish equal quality.` : "");
+    const policy = trial?.policy;
+    const bills = a => `${count(a.zero)} zero, ${count(a.positive)} positive, ${count(a.missing)} incomplete`;
+    write("trial-bills", policy?.off && policy.on ? `Main-agent bills without the cap. Off: ${bills(policy.off)}. Enabled: ${bills(policy.on)}. ${count(policy.unknown_spend)} incomplete background totals. Background charges count even when the main bill is zero.` : "");
     const labels = {lookup:"Lookups",repair:"Self-corrections",check:"Checks",advice:"Disputed advice",other:"Other calls"};
     write("trial-work", Object.entries(labels).flatMap(([key,label]) => {
       const q = trial?.work?.[key];
