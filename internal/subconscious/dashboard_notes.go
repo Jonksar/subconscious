@@ -92,7 +92,7 @@ func (a app) summarizeNoteEffects(jobs []dashboardJob) noteEffectsSummary {
 		if j.judged() && j.Review.Verdict == "used" {
 			s.Used++
 		}
-		// An explicit none is an assessment. Older reviews without this field are not.
+		// An explicit none is an assessment.
 		if effect, historical := j.reviewedEffect(history); effect != "" {
 			if historical {
 				s.Historical++
