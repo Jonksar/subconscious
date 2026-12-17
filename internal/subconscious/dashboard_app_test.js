@@ -81,12 +81,13 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     }
   }
   const $ = (id) => elements.find((el) => el.id === id);
+  const body = elements.find((el) => el.tag === "body");
   for (const [id, value] of Object.entries({ days: "14", basis: "api", mind: "", project: "" })) $(id).value = value;
   const requests = [], windowEvents = {}, location = { hash: "", search: "", pathname: "/" };
   let poll, retry, elapsed = 0, clockSkew = 0;
   vm.runInNewContext(readFileSync(__dirname + "/dashboard_app.js", "utf8"), {
     document: {
-      body: elements.find((el) => el.tag === "body"), hidden: false, getElementById: $, createElement: element,
+      body, hidden: false, getElementById: $, createElement: element,
       createElementNS: (_, tag) => element(tag), querySelectorAll: () => [], querySelector: () => null,
       addEventListener() {},
     },
@@ -412,10 +413,12 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     $(id).events.change();
     assert.equal(requests.length, selectionRequestCount);
     assert.match($("connection").textContent, /Showing previous selection/);
+    assert.equal(body.classList.contains("refreshing"), true);
   }
   location.hash = "#days=30&mind=latest&project=recent&basis=quota_estimate";
   windowEvents.hashchange();
   assert.equal(requests.length, selectionRequestCount);
+  assert.equal(body.classList.contains("refreshing"), true);
   await advance(4999);
   poll();
   assert.equal(requests.length, selectionRequestCount);
@@ -424,9 +427,17 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const query = new URL(requests.at(-1).url, "http://localhost").searchParams;
   assert.deepEqual(Object.fromEntries(query), {days:"30",mind:"latest",project:"recent",basis:"quota_estimate"});
   assert.equal(requests.at(-1).options.headers["If-None-Match"], undefined);
-  await succeed(requests.at(-1), true, 0, { estimate: {cache:"current",report:sample} });
+  assert.equal(body.classList.contains("refreshing"), true);
+  requests.at(-1).resolve({status:202,ok:true,headers:{get: () => "5"}});
+  await flush();
+  assert.equal(body.classList.contains("refreshing"), true);
   await advance(5000);
-  assert.equal(requests.length, selectionRequestCount + 1);
+  assert.equal(requests.length, selectionRequestCount + 2);
+  assert.equal(body.classList.contains("refreshing"), true);
+  await succeed(requests.at(-1), true, 0, { estimate: {cache:"current",report:sample} });
+  assert.equal(body.classList.contains("refreshing"), false);
+  await advance(5000);
+  assert.equal(requests.length, selectionRequestCount + 2);
   assert.match($("system-n").textContent, /2\.50/);
   assert.match(renderedText($("utility-components")), /\$0.15.*2 of 3/);
   assert.match(renderedText($("utility-components")), /Not assessed/);

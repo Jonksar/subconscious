@@ -1717,13 +1717,13 @@
     return new URLSearchParams(filterIDs.map((id) => [id, $(id).value]).filter(([, value]) => value !== ""));
   }
   async function refresh(changed = false) {
+    if (renderedGeneration !== generation) document.body.classList.add("refreshing");
     if (document.hidden) return;
     if (retryTimer || (pending && !changed)) return;
     if (pending) pending.abort();
     const controller = new AbortController();
     pending = controller;
     const version = generation;
-    if (changed) document.body.classList.add("refreshing");
     try {
       const response = await fetch("/data.json?" + filterQuery(), {
         headers: etag ? { "If-None-Match": etag } : {},
@@ -1767,7 +1767,7 @@
     } finally {
       if (pending === controller) {
         pending = null;
-        document.body.classList.remove("refreshing");
+        document.body.classList.toggle("refreshing", renderedGeneration !== generation && !!retryTimer);
       }
     }
   }
