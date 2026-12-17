@@ -71,6 +71,7 @@
     renderedGeneration = 0,
     pending = null,
     retryAt = 0,
+    retryTimer = 0,
     lastUpdate = "";
   const filterIDs = ["days", "mind", "project", "basis"];
   const initial = new URLSearchParams(location.hash.slice(1) || location.search);
@@ -1719,6 +1720,7 @@
   async function refresh(changed = false) {
     if (document.hidden) return;
     if (!changed && (pending || performance.now() < retryAt)) return;
+    clearTimeout(retryTimer);
     retryAt = 0;
     if (pending) pending.abort();
     const controller = new AbortController();
@@ -1733,7 +1735,9 @@
       });
       if (version !== generation || document.hidden) return;
       if (response.status === 202) {
-        retryAt = performance.now() + 1000 * (Number(response.headers.get("Retry-After")) || 5);
+        const delay = 1000 * (Number(response.headers.get("Retry-After")) || 5);
+        retryAt = performance.now() + delay;
+        retryTimer = setTimeout(refresh, delay);
         etag = "";
         if (data) {
           data.estimate = { cache: "stale", reason: "Waiting for a consistent snapshot." };
