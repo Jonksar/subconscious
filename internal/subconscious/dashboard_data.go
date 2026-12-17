@@ -199,6 +199,7 @@ func liveProgress(rows []ledgerRow) dashboardProgress {
 					} else if r.SpendUSD == nil || *r.SpendUSD < 0 {
 						group.Unpriced++
 						group.MissingMainUSD += *r.OutcomeUSD
+						group.Background += max(0, r.KnownSpendUSD)
 					} else {
 						group.Background += *r.SpendUSD
 					}

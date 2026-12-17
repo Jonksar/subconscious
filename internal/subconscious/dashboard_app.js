@@ -353,10 +353,13 @@
     const covered = on.count - on.unpriced;
     const sum = on.total + on.background;
     const clusters = `${number(on.count)} complete enabled ${on.count === 1 ? "cluster" : "clusters"}`;
-    const bg = covered ? `${money(on.background)} from ${number(covered)} of ${number(on.count)} clusters` : `0 of ${number(on.count)} clusters priced`;
-    write("observed-spend", priced ? (on.unpriced ? `Enabled clusters averaged at least ${money(sum / on.count)} each, a conservative cost floor: all complete enabled main-agent costs (${money(on.total)}) plus only fully priced background totals (${bg}), divided by all ${clusters}.` : `Enabled clusters averaged ${money(sum / on.count)} each: complete enabled main-agent costs (${money(on.total)}) plus fully priced background totals (${bg}), divided by ${clusters}.`) : "");
+    const bg = `${money(on.background)} from ${number(covered)} of ${number(on.count)} clusters`;
+    // A $0.00 subtotal with no complete totals is unknown, not zero, so it stays hidden.
+    const known = (covered || on.background ? `${money(on.background)} included; ` : "") +
+      `${number(covered)} of ${number(on.count)} background ${on.count === 1 ? "total" : "totals"} complete`;
+    write("observed-spend", priced ? (on.unpriced ? `Enabled clusters averaged at least ${money(sum / on.count)} each, a conservative cost floor: all complete enabled main-agent costs (${money(on.total)}) plus known background costs (${known}), divided by all ${clusters}.` : `Enabled clusters averaged ${money(sum / on.count)} each: complete enabled main-agent costs (${money(on.total)}) plus fully priced background totals (${bg}), divided by ${clusters}.`) : "");
     const missing = Number.isFinite(on.main_with_unpriced_background) ? ` Their ${money(on.main_with_unpriced_background)} main-agent cost remains included.` : "";
-    write("cost-gap", on.unpriced ? `Background bills are missing for ${number(on.unpriced)} of ${number(on.count)} enabled clusters and excluded entirely, including any priced portions.${missing}` : "");
+    write("cost-gap", on.unpriced ? `Background bills are incomplete for ${number(on.unpriced)} of ${number(on.count)} enabled clusters: known costs are included and unpriced portions excluded.${missing}` : "");
   }
   function renderEstimate() {
     const cached = data.estimate || {}, rep = cached.report, system = rep?.system, checks = rep?.checks || [];

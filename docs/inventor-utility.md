@@ -269,10 +269,10 @@ Each is an object with `call_hash` (a stable digest identifying the priced call 
 only these supplemental prices. Do not commit this file or include it in evidence shared publicly.
 
 The observed enabled cost per cluster adds all complete enabled clusters' main-agent costs and
-only the fully priced background totals recorded at settlement, then divides by the number of
+known background costs recorded at settlement, then divides by the number of
 complete enabled clusters. A cluster with only partially priced background work contributes its
-main-agent cost and stays in the denominator; its entire background bill is excluded, including
-its priced portions. The dashboard shows coverage (how many complete enabled clusters have a fully
+main-agent cost and known background subtotal and stays in the denominator; only
+unpriced portions are excluded. The dashboard shows coverage (how many complete enabled clusters have a fully
 priced background total), the number missing a total, and the main-agent subtotal for those missing a total.
 With any background totals missing, the combined average is a lower bound. A recorded $0
 background total counts as priced.

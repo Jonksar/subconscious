@@ -380,6 +380,7 @@ type ledgerRow struct {
 	OutcomeStatus string              `json:"-"`
 	OutcomeUSD    *float64            `json:"-"`
 	SpendUSD      *float64            `json:"-"`
+	KnownSpendUSD float64             `json:"-"`
 }
 
 // hideStaleOutcomes renames the outcome rows no reader may count: an older
@@ -438,11 +439,13 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 		_ = json.Unmarshal(row.Status, &r.OutcomeStatus)
 		if r.Kind == "system_cost" && r.OutcomeStatus == statusComplete {
 			var cost struct {
-				USD   *float64 `json:"usd"`
-				Spend *float64 `json:"spend_usd"`
+				USD        *float64 `json:"usd"`
+				Spend      *float64 `json:"spend_usd"`
+				KnownSpend float64  `json:"known_spend_usd"`
 			}
 			if json.Unmarshal(data, &cost) == nil {
 				r.OutcomeUSD, r.SpendUSD = cost.USD, cost.Spend
+				r.KnownSpendUSD = cost.KnownSpend
 			}
 		}
 	}

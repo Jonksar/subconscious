@@ -778,10 +778,10 @@ func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spe
 		in[id] = true
 		if rule == "" || j.rule == rule {
 			s.lines = append(s.lines, j.lines...)
-			s.research = sumCosts(append([]apiCost{s.research}, j.research...)...)
-			s.learning = sumCosts(append([]apiCost{s.learning}, j.judging...)...)
+			s.research = sumSpend(append([]apiCost{s.research}, j.research...)...)
+			s.learning = sumSpend(append([]apiCost{s.learning}, j.judging...)...)
 			if j.pausedJudge {
-				s.learning = apiCost{}
+				s.learning.known = false
 			}
 		}
 	}
@@ -802,11 +802,12 @@ func (x *settleIndex) spend(c *settleCluster, rule string, from, to float64) spe
 			parts = []timedCost{{b.cost, b.at}}
 		}
 		for _, part := range parts {
-			cost := part.cost.scale(share)
+			cost := part.cost
+			cost.usd *= share
 			if part.at >= to {
-				s.learning = sumCosts(s.learning, cost)
+				s.learning = sumSpend(s.learning, cost)
 			} else {
-				s.binding = sumCosts(s.binding, cost)
+				s.binding = sumSpend(s.binding, cost)
 			}
 		}
 	}
@@ -954,7 +955,11 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 			row["spend_usd"] = 0.0
 		} else {
 			s := x.spend(c, "", from, to)
-			row["spend_usd"] = sumCosts(s.research, s.binding, s.learning).pointer()
+			spend := sumSpend(s.research, s.binding, s.learning)
+			row["spend_usd"] = spend.pointer()
+			if !spend.known {
+				row["known_spend_usd"] = spend.usd
+			}
 			lines = append(lines, s.lines...)
 		}
 		return x.finish(row, lines, w.steps)
@@ -1020,7 +1025,7 @@ func (x *settleIndex) closed(c *settleCluster) bool {
 // settleLogic numbers the rules outcomes are settled by. It rises when a
 // change would settle an already written outcome differently. The ledger is
 // append-only, so the outcome is written again and the later row stands.
-const settleLogic = 4
+const settleLogic = 5
 
 // supersededEvent replaces the event of an outcome row a later row replaced.
 const supersededEvent = "outcome_superseded"

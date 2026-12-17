@@ -27,11 +27,23 @@ type apiCost struct {
 }
 
 func sumCosts(costs ...apiCost) apiCost {
+	total := sumSpend(costs...)
+	if !total.known {
+		return apiCost{}
+	}
+	return total
+}
+
+// sumSpend keeps the priced subtotal for observation. Only a complete
+// total may be used as a cost by the estimator.
+func sumSpend(costs ...apiCost) apiCost {
 	total := apiCost{known: true}
 	for _, cost := range costs {
-		if !cost.known || !(cost.usd >= 0) || math.IsInf(cost.usd, 0) {
-			return apiCost{}
+		if !(cost.usd >= 0) || math.IsInf(cost.usd, 0) {
+			total.known = false
+			continue
 		}
+		total.known = total.known && cost.known
 		total.usd += cost.usd
 	}
 	if math.IsInf(total.usd, 0) {
@@ -228,9 +240,10 @@ func known(calls []pricedCall, book priceBook, at time.Time, log string) apiCost
 	for _, c := range calls {
 		c = repriceHistoricalCall(c, book, at, log)
 		if c.USD == nil || c.Rate == nil || c.Rate.Basis != "api" {
-			return apiCost{}
+			total.known = false
+			continue
 		}
-		total = sumCosts(total, apiCost{usd: *c.USD, known: true})
+		total = sumSpend(total, apiCost{usd: *c.USD, known: true})
 	}
 	return total
 }
