@@ -70,6 +70,7 @@
     generation = 0,
     renderedGeneration = 0,
     pending = null,
+    retryAt = 0,
     lastUpdate = "";
   const filterIDs = ["days", "mind", "project", "basis"];
   const initial = new URLSearchParams(location.hash.slice(1) || location.search);
@@ -242,10 +243,11 @@
   }
   function renderTrial(trial, checking) {
     const net = trial?.net;
-    write("trial-uncapped", checking ? "" : uncappedScore(net?.uncapped));
+    const uncapped = uncappedScore(net?.uncapped);
     const available = valid(net) && Number.isFinite(net.radius) && net.radius >= 0;
     const estimate = available ? range({low:net.low-net.radius,high:net.high+net.radius}) : "";
     const prefix = checking ? "Saved snapshot · validation pending. " : "";
+    write("trial-uncapped", uncapped ? prefix + uncapped : "");
     write("trial-net", available ? `${prefix}Exploratory net per cluster, bills capped at ${money(trial.limit)}: ${range(net)} allowing for missing costs. With sampling uncertainty: ${estimate}. Not a verified saving.` :
       !trial ? "Waiting for a validated comparison." : trial.invalid ? "Invalid assignments prevent comparison." : "Waiting for mature clusters in both groups.");
     write("trial-coverage", available ? `${count(net.off)} off and ${count(net.on)} enabled across completed observation windows; ${count(trial.pending)} still open. ${count(net.gaps)} incomplete bills, ${count(net.clipped)} at the cap. The estimate weights each group by its assignment probability. The wider range is a conservative 95% single-look calculation assuming independent clusters and fixed probabilities. It does not check task quality.` : "");
@@ -1716,7 +1718,8 @@
   }
   async function refresh(changed = false) {
     if (document.hidden) return;
-    if (pending && !changed) return;
+    if (!changed && (pending || performance.now() < retryAt)) return;
+    retryAt = 0;
     if (pending) pending.abort();
     const controller = new AbortController();
     pending = controller;
@@ -1729,6 +1732,17 @@
         cache: "no-store",
       });
       if (version !== generation || document.hidden) return;
+      if (response.status === 202) {
+        retryAt = performance.now() + 1000 * (Number(response.headers.get("Retry-After")) || 5);
+        etag = "";
+        if (data) {
+          data.estimate = { cache: "stale", reason: "Waiting for a consistent snapshot." };
+          renderEstimate();
+        }
+        const previous = !data ? "" : renderedGeneration !== generation ? "Showing previous selection · " : "Showing previous records · ";
+        write("connection", previous + "Records changing, retrying");
+        return;
+      }
       if (response.status === 304) {
         if ($("connection").textContent === "Disconnected, retrying") write("connection", lastUpdate);
         return;

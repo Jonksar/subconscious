@@ -83,7 +83,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const $ = (id) => elements.find((el) => el.id === id);
   for (const [id, value] of Object.entries({ days: "14", basis: "api", mind: "", project: "" })) $(id).value = value;
   const requests = [], windowEvents = {}, location = { hash: "", search: "", pathname: "/" };
-  let poll;
+  let poll, elapsed = 0;
   vm.runInNewContext(readFileSync(__dirname + "/dashboard_app.js", "utf8"), {
     document: {
       body: elements.find((el) => el.tag === "body"), hidden: false, getElementById: $, createElement: element,
@@ -92,7 +92,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     },
     window: { addEventListener: (key, listener) => { windowEvents[key] = listener; }, scrollTo() {} },
     location, history: { replaceState: (_, __, url) => { location.hash = url.slice(url.indexOf("#")); } },
-    URLSearchParams, AbortController, Intl, Date,
+    URLSearchParams, AbortController, Intl, Date, performance: { now: () => elapsed },
     ResizeObserver: class { observe() {} },
     setInterval: (callback) => { poll = callback; },
     fetch: (url, options) => new Promise((resolve, reject) => requests.push({ url, options, resolve, reject })),
@@ -361,6 +361,21 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.match($("trial-net").textContent, /-\$4.00 to \$0.00.*-\$16.00 to \+\$12.00/);
   assert.match($("trial-work").textContent, /Lookups: \+\$1.00/);
   assert.match($("trial-watch").textContent, /test\/prompt: 50%/);
+  poll();
+  const busy = requests.at(-1);
+  busy.resolve({status:202,ok:true,headers:{get: () => "5"}});
+  await flush();
+  assert.match($("connection").textContent, /Records changing/);
+  assert.doesNotMatch($("system-n").textContent, /2\.50/);
+  assert.equal($("trial-uncapped").textContent, "");
+  poll();
+  assert.equal(requests.at(-1), busy);
+  elapsed += 5000;
+  poll();
+  assert.notEqual(requests.at(-1), busy);
+  assert.equal(requests.at(-1).options.headers["If-None-Match"], undefined);
+  await succeed(requests.at(-1), true, 0, { estimate: {cache:"current",report:sample} });
+  assert.match($("system-n").textContent, /2\.50/);
   assert.match(renderedText($("utility-components")), /\$0.15.*2 of 3/);
   assert.match(renderedText($("utility-components")), /Not assessed/);
   assert.match(renderedText($("utility-components")), /5 unpriced/);
@@ -372,6 +387,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const evidence = () => $("utility-components").children.slice(0,4).map((row) => texts(row)[2]);
   assert.deepEqual(evidence(), ["Lookups: +$1.00 per cluster · No priced comparison", "$52.59 repeat benchmark", "$0.00 in quoted calls", "No priced calls"]);
   sample.continuous.net.uncapped = {low:null,high:-6,gaps:3};
+  sample.continuous.net.radius = null;
   assert.match($("effect-counts").textContent, /\$8.10.*8 delivered · 42 characters · 1 missing text/);
   assert.equal($("effect-prices").textContent, "Avoided rework: 1 distinct repeat benchmark; 2 cases recorded in total.");
   assert.match($("effect-coverage").textContent, /3 of 6.*2 retrospective, 1 automatic.*0 had no clear effect/);
@@ -384,6 +400,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       costs:{rework:{calls:2,usd:8.1,benchmarks:2,benchmark_usd:50}}}});
   assert.equal(evidence()[1], "$50.00 total across 2 benchmarks");
   assert.match($("trial-uncapped").textContent, /at most -\$6.00.*3 incomplete/);
+  sample.continuous.net.radius = 12;
   sample.continuous.net.uncapped = {low:0,high:0,gaps:0};
   assert.match($("effect-prices").textContent, /2 distinct repeat benchmarks; 3 cases recorded in total/);
   poll();
@@ -482,6 +499,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"checking",report:sample},progress});
   assert.match($("trial-net").textContent, /^Saved snapshot · validation pending\..*-\$4\.00 to \$0\.00/);
+  assert.match($("trial-uncapped").textContent, /^Saved snapshot · validation pending\..*unbounded/);
   assert.equal(texts($("utility-components").children.find((row) => texts(row)[0] === "− Main-agent attention"))[2], "Not separately billed");
   assert.equal($("cost-rows").children[0].children[2].textContent, "No complete costs");
   assert.doesNotMatch(renderedText($("observed")), /\$0.00/);

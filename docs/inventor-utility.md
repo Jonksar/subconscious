@@ -306,14 +306,18 @@ even outside the rolling display window.
 A data request waits up to two seconds for validation, with one shared wait budget per request.
 If validation is still running or its input signature has changed, the response marks the estimate
 `checking` with nothing trusted; a later poll shows the result. Trust is served only for a validation
-completed for the current input signature.
+completed for the current input signature. After a scan longer than ten seconds, validation rests
+for the scan duration (at most one minute). Changed inputs remain untrusted during that pause.
+If records keep changing while a response is assembled, `/data.json` returns 202 without a body
+or ETag and asks the browser to retry in five seconds. The dashboard labels any previous records
+and removes the earlier estimate until a consistent response arrives. Read failures still return 503.
 
 The [continuous randomized comparison](#continuous-randomized-comparison) appears under
 **What makes up net utility**. A current cache shows the capped missing-cost range and the wider
 range with sampling uncertainty, plus proxy work comparisons and watch shares. It also shows the
 uncapped realized score per cluster before sampling uncertainty. Incomplete bills can leave it
-unbounded on one or both sides. While `checking`, the dashboard hides the uncapped score and labels
-the remaining comparison as a saved snapshot pending validation. A stale cache hides the comparison.
+unbounded on one or both sides. While `checking`, the dashboard labels both exploratory scores
+as saved snapshots pending validation. A stale cache hides the comparison.
 The separate first-insertion amount appears only with a current cache and uses the saved display window.
 
 Net savings per cluster shows N and its 90% interval only when the cache is current and the system

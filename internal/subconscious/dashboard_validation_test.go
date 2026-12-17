@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -55,6 +56,62 @@ func dashboardAwaitValidation(t *testing.T, handler http.Handler, want string) c
 			t.Fatalf("estimate never became %s: %+v", want, got)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestDashboardSlowScanRestsWithoutExtendingTrust(t *testing.T) {
+	a, root := dashboardValidationFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		var scans atomic.Int32
+		handler, stop := a.dashboardHandlerWithValidator("127.0.0.1", "7843", func(context.Context) cachedEstimate {
+			if scans.Add(1) == 1 {
+				time.Sleep(15 * time.Second)
+			}
+			return a.storedEstimate()
+		})
+		defer stop()
+		if got := dashboardValidationBody(t, handler); got.Cache != "checking" {
+			t.Fatalf("initial: %s", got.Cache)
+		}
+		time.Sleep(14 * time.Second)
+		if got := dashboardValidationBody(t, handler); got.Cache != "current" {
+			t.Fatalf("unchanged: %s", got.Cache)
+		}
+		contractFile(t, filepath.Join(root, "p", "s1.jsonl"), "{}\n")
+		if got := dashboardValidationBody(t, handler); got.Cache != "checking" || scans.Load() != 1 || got.Report.System.N.Status == statusTrusted {
+			t.Fatal("served trust or started a second scan during rest")
+		}
+		time.Sleep(15 * time.Second)
+		if got := dashboardValidationBody(t, handler); got.Cache != "current" || scans.Load() != 2 {
+			t.Fatal("validation did not resume")
+		}
+	})
+}
+
+func TestDashboardChangingSnapshotRetriesWithoutTrust(t *testing.T) {
+	a, _ := dashboardValidationFixture(t)
+	busy := true
+	log := filepath.Join(a.state, "runs", "busy", "codex.log")
+	if err := os.MkdirAll(filepath.Dir(log), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var content string
+	handler, stop := a.dashboardHandlerWithSources("127.0.0.1", "7843", func(context.Context) cachedEstimate { return a.cachedEstimate() }, func(f dashboardFilter, now time.Time, e cachedEstimate) (dashboardPayload, error) {
+		data, err := a.dashboardData(f, now, e)
+		if busy {
+			content += "x"
+			contractFile(t, log, content)
+		}
+		return data, err
+	})
+	defer stop()
+	res := dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "*")
+	if res.Code != http.StatusAccepted || res.Header().Get("ETag") != "" || res.Body.Len() != 0 || res.Header().Get("Retry-After") != "5" {
+		t.Fatalf("busy: %d %v %d", res.Code, res.Header(), res.Body.Len())
+	}
+	busy = false
+	if got := dashboardAwaitValidation(t, handler, "current"); got.Report.System.N.Status != statusTrusted {
+		t.Fatal("stable snapshot did not recover")
 	}
 }
 
