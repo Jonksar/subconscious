@@ -1025,7 +1025,9 @@ func (x *settleIndex) closed(c *settleCluster) bool {
 // settleLogic numbers the rules outcomes are settled by. It rises when a
 // change would settle an already written outcome differently. The ledger is
 // append-only, so the outcome is written again and the later row stands.
-const settleLogic = 5
+// Optional dashboard subtotals must not reopen v4 outcomes: their original
+// transcripts may no longer be available.
+const settleLogic = 4
 
 // supersededEvent replaces the event of an outcome row a later row replaced.
 const supersededEvent = "outcome_superseded"

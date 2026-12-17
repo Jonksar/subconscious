@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 )
@@ -97,8 +98,12 @@ type pricedEffect struct {
 }
 type effectIndex map[string]pricedEffect
 
+func (p *quotePrice) valid() bool {
+	return p != nil && strings.TrimSpace(p.ID) != "" && p.USD != nil && money(*p.USD)
+}
+
 func (index effectIndex) add(effect string, p *quotePrice) {
-	if p == nil || p.ID == "" || p.USD == nil || !money(*p.USD) {
+	if !p.valid() {
 		return
 	}
 	entry := pricedEffect{effect, *p.USD}
@@ -110,9 +115,18 @@ func (index effectIndex) add(effect string, p *quotePrice) {
 }
 
 func (a app) loadEffectPrices() (map[string]effectReference, error) {
-	var refs map[string]effectReference
+	refs := make(map[string]effectReference)
 	if err := readJSONOptional(filepath.Join(a.state, effectPricesFile), &refs); err != nil {
 		return nil, err
+	}
+	if refs == nil {
+		return nil, errors.New("expected a map of effect prices")
+	}
+	for key, ref := range refs {
+		if key == "" || (ref.Quote == nil && ref.Benchmark == nil) ||
+			(ref.Quote != nil && !ref.Quote.valid()) || (ref.Benchmark != nil && !ref.Benchmark.valid()) {
+			return nil, errors.New("invalid effect price reference")
+		}
 	}
 	return refs, nil
 }

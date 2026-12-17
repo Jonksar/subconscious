@@ -41,6 +41,22 @@ func settlementCLI(t *testing.T, f *settleFixture, dry bool) []map[string]any {
 	return rows
 }
 
+func TestDashboardPricingPreservesSettledCostsWhenTranscriptExpires(t *testing.T) {
+	f, c := ruleFixture(t)
+	f.rows(map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete,
+		"holdout": false, "usd": 17, "spend_usd": nil, "logic": 4, "at": settleT + week})
+	f.flush()
+	f.files = nil
+	if err := os.Remove(filepath.Join(f.root, "p", "s1.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range settlementCLI(t, f, true) {
+		if row["kind"] == "system_cost" && row["cluster"] == c {
+			t.Fatalf("display-only pricing would replace prior cost: %v", row["status"])
+		}
+	}
+}
+
 func TestSettleDashboardPartialSpend(t *testing.T) {
 	testAgentsDir(t)
 	for _, tc := range []struct {
@@ -65,8 +81,6 @@ func TestSettleDashboardPartialSpend(t *testing.T) {
 			utility := attempt(tc.phase, "job", "j", settleT+120, 0)
 			utility[1]["priced_calls"] = tc.calls
 			f.rows(utility...)
-			f.rows(map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete,
-				"holdout": false, "usd": 2, "spend_usd": nil, "logic": 4, "at": settleT + week})
 			f.step("s1", "", "main", settleT+101, "feat/a", 2, "m")
 			row := outcomesBy(settlementCLI(t, f, false))["system_cost "]
 			if row["status"] != statusComplete || row["spend_usd"] != nil {

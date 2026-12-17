@@ -38,6 +38,7 @@ For every measured cluster that has closed or was cut by a collision or `learnin
   whenever it happened. Holdout clusters have spend 0. If any portion is unpriced, `spend_usd`
   stays null and `known_spend_usd` records the priced subtotal for observation. That subtotal
   does not fill the estimator's missing spend; it still requires a fully priced `spend_usd`.
+  This diagnostic is optional for existing v4 outcomes. Its absence never triggers re-settlement.
 - `system_acceptance`: tasks open at cluster start (admission group `open`); acceptance follows
   [Task](../../design/goal.md#task) and [Outcome](../../design/goal.md#outcome); `tasks` = cohort
   size; missing acceptance counts in `missing_tasks`.

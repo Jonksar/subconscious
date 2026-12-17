@@ -85,6 +85,16 @@ func TestReviewPricesObservedQuoteWithoutTrustingJudgeAmounts(t *testing.T) {
 	}
 }
 
+func TestDashboardMalformedOptionalPricePreservesLedgerEvidence(t *testing.T) {
+	var cost, review ledgerRow
+	if err := json.Unmarshal([]byte(`{"event":"outcome_settled","kind":"system_cost","status":"complete","usd":17,"spend_usd":3,"known_spend_usd":"unknown"}`), &cost); err != nil || cost.OutcomeUSD == nil || *cost.OutcomeUSD != 17 || cost.SpendUSD == nil || *cost.SpendUSD != 3 {
+		t.Errorf("lost complete cost: %v", err)
+	}
+	if err := json.Unmarshal([]byte(`{"event":"reviewed","verdict":"used","quote_cost":{"call_hash":"x","usd":"unknown"}}`), &review); err != nil || review.Verdict != "used" || review.QuoteCost != nil {
+		t.Errorf("lost review or retained invalid price: %v", err)
+	}
+}
+
 func TestDashboardEffectDollars(t *testing.T) {
 	a := app{state: t.TempDir()}
 	makeJob := func(id, effect string) dashboardJob {
@@ -111,6 +121,18 @@ func TestDashboardEffectDollars(t *testing.T) {
 	s = a.summarizeNoteEffects(jobs)
 	if got := s.Costs["research"]; got.USD != 0 || got.Benchmarks != 1 || got.BenchmarkUSD != 5 {
 		t.Fatal(got)
+	}
+	for _, invalid := range []string{`null`, `{"k":{}}`, `{"k":{"quote":{"usd":2}}}`, `{"k":{"quote":{"call_hash":"x"}}}`, `{"k":{"benchmark":{"call_hash":"x","usd":-1}}}`} {
+		contractFile(t, filepath.Join(a.state, effectPricesFile), invalid)
+		got := a.summarizeNoteEffects(jobs)
+		if !got.PriceError || got.Costs["verification"].USD != 2 || got.Costs["research"].Benchmarks != 0 {
+			t.Fatalf("bad reference should warn without losing native bills: %+v", got)
+		}
+	}
+	if err := writeJSON(filepath.Join(a.state, effectPricesFile), map[string]effectReference{
+		three.priceKey("research"): {Benchmark: &quotePrice{ID: "comparison", USD: usdPtr(5)}},
+	}); err != nil {
+		t.Fatal(err)
 	}
 	three.Review.Reason = "changed"
 	two.Review.Effect = "harm"

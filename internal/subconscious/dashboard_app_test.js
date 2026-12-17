@@ -373,6 +373,13 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.doesNotMatch($("effect-coverage").textContent, /could not be read/);
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
+    effects:{delivered:3,characters:42,missing_text:0,used:3,assessed:3,signals:{rework:3},
+      costs:{rework:{calls:2,usd:8.1,benchmarks:2,benchmark_usd:50}}}});
+  assert.equal(evidence()[1], "$50.00 total across 2 benchmarks");
+  assert.match($("effect-prices").textContent, /2 distinct repeat benchmarks; 3 cases recorded in total/);
+  assert.doesNotMatch($("effect-prices").textContent, /10 percentage points/);
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
     effects:{delivered:8,characters:42,missing_text:1,used:6,assessed:1,historical:0,signals:{none:1},history_error:true}});
   assert.match($("effect-coverage").textContent, /1 of 6.*Historical assessments could not be read\./);
   assert.doesNotMatch($("effect-prices").textContent, /52.59|8.10/);
@@ -420,7 +427,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},progress});
   assert.equal($("system-n").textContent, "Observed costs across 3 clusters");
   assert.deepEqual($("cost-rows").children.map(texts), [["Off", "1", "$0.00"], ["Enabled", "2", "$5.00"]]);
-  assert.equal($("cost-gap").textContent, "Background bills are incomplete for 1 of 2 enabled clusters: known costs are included and unpriced portions excluded. Their $8.00 main-agent cost remains included.");
+  assert.equal($("cost-gap").textContent, "Background bills are incomplete for 1 of 2 enabled clusters. Only recorded subtotals count; older bills may lack them. Their $8.00 main-agent cost remains included.");
   assert.equal($("observed-spend").textContent, "Enabled clusters averaged at least $5.25 each, a conservative cost floor: all complete enabled main-agent costs ($10.00) plus known background costs ($0.50 included; 1 of 2 background totals complete), divided by all 2 complete enabled clusters.");
   assert.match(renderedText($("failures")), /observations cut short: 66.7% above 20%; too many tasks lack acceptance results/);
   assert.match($("system-reason").textContent, /at least two/);
@@ -435,13 +442,13 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},progress});
   assert.equal($("observed-spend").textContent, "Enabled clusters averaged at least $5.00 each, a conservative cost floor: all complete enabled main-agent costs ($10.00) plus known background costs (0 of 2 background totals complete), divided by all 2 complete enabled clusters.");
   assert.doesNotMatch($("observed-spend").textContent, /\$0\.00/);
-  assert.equal($("cost-gap").textContent, "Background bills are incomplete for 2 of 2 enabled clusters: known costs are included and unpriced portions excluded. Their $10.00 main-agent cost remains included.");
+  assert.equal($("cost-gap").textContent, "Background bills are incomplete for 2 of 2 enabled clusters. Only recorded subtotals count; older bills may lack them. Their $10.00 main-agent cost remains included.");
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},
     progress:{off:{count:1,total:0},on:{count:1,total:2,background:3,unpriced:1,main_with_unpriced_background:2}}});
   assert.match($("observed-spend").textContent, /at least \$5\.00 each/);
   assert.match($("observed-spend").textContent, /known background costs \(\$3\.00 included; 0 of 1 background total complete\)/);
-  assert.match($("cost-gap").textContent, /incomplete for 1 of 1 enabled clusters: known costs are included and unpriced portions excluded\. Their \$2\.00 main-agent cost remains included\./);
+  assert.match($("cost-gap").textContent, /incomplete for 1 of 1 enabled clusters\. Only recorded subtotals count; older bills may lack them\. Their \$2\.00 main-agent cost remains included\./);
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},progress:{off:{count:1,total:2},on:{count:0,total:0,unpriced:0,background:0}}});
   assert.equal($("system-n").textContent, "Observed costs across 1 cluster");

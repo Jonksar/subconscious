@@ -233,7 +233,9 @@ and do not exclude their known main-agent costs. A group with no complete costs 
 The observed enabled cost per cluster adds all complete enabled clusters' main-agent costs and
 known background costs recorded at settlement, then divides by the number of complete enabled
 clusters. A cluster with only partially priced background work contributes its main-agent cost and
-known background subtotal and stays in the denominator; only unpriced portions are excluded.
+recorded background subtotal and stays in the denominator. Earlier incomplete bills may have no
+subtotal. They contribute only their main-agent cost: the dashboard never reopens settled outcomes
+to fill a display field when the original transcript may have expired.
 The dashboard shows how many complete enabled clusters have a fully priced background total,
 the number missing a total, and the main-agent subtotal for those missing a total. With any background
 totals missing, the combined average is a lower bound. A recorded $0 background total counts as priced.
