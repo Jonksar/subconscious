@@ -114,6 +114,10 @@ func (a app) dashboardHandler(host, port string) (http.Handler, func()) {
 }
 
 func (a app) dashboardHandlerWithValidator(host, port string, validate func(context.Context) cachedEstimate) (http.Handler, func()) {
+	return a.dashboardHandlerWithSources(host, port, validate, a.dashboardData)
+}
+
+func (a app) dashboardHandlerWithSources(host, port string, validate func(context.Context) cachedEstimate, load func(dashboardFilter, time.Time, cachedEstimate) (dashboardPayload, error)) (http.Handler, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
 	var workers sync.WaitGroup
@@ -121,6 +125,7 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func(cont
 	var snapshot, estimateSources string
 	var estimate cachedEstimate
 	var validating chan struct{}
+	var retryValidation time.Time
 	stop := func() {
 		mu.Lock()
 		cancel()
@@ -184,7 +189,7 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func(cont
 				if sources == estimateSources && estimate.Cache != "" && !(estimate.Cache == "current" && estimate.Report != nil && estimate.Report.expired(dashboardTime(a.clock()))) {
 					return estimate, nil
 				}
-				if !waited {
+				if !waited && !time.Now().Before(retryValidation) {
 					waited = true
 					if validating == nil {
 						validating = make(chan struct{})
@@ -192,9 +197,16 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func(cont
 						workers.Add(1)
 						go func() {
 							defer workers.Done()
+							started := time.Now()
 							result := validate(ctx)
+							elapsed := time.Since(started)
 							mu.Lock()
 							defer mu.Unlock()
+							// Appending to a live transcript can invalidate every slow scan.
+							// Rest between scans, never extending trust to a new signature.
+							if elapsed > 10*time.Second {
+								retryValidation = time.Now().Add(min(elapsed, time.Minute))
+							}
 							if ctx.Err() == nil {
 								estimate, estimateSources = result, sources
 							}
@@ -247,7 +259,7 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func(cont
 					entry, ok := cache[filter]
 					after := current
 					if !ok {
-						data, err := a.dashboardData(filter, now, currentEstimate)
+						data, err := load(filter, now, currentEstimate)
 						if err != nil {
 							return dashboardCacheEntry{}, err
 						}
@@ -262,6 +274,9 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func(cont
 						entry = dashboardCacheEntry{body: body, etag: `"` + contentID([]any{current, filter}) + `"`}
 					}
 					if after != current {
+						if budget.Err() != nil {
+							break
+						}
 						continue
 					}
 					if latest := a.dashboardEstimateSources(); latest != sources {
@@ -289,10 +304,16 @@ func (a app) dashboardHandlerWithValidator(host, port string, validate func(cont
 					}
 					return entry, nil
 				}
-				return dashboardCacheEntry{}, fmt.Errorf("dashboard state changed during read")
+				// No consistent snapshot yet. Never cache or publish a mixed read.
+				return dashboardCacheEntry{}, nil
 			}()
 			if err != nil {
 				http.Error(w, "Cannot read dashboard state", http.StatusServiceUnavailable)
+				return
+			}
+			if entry.body == nil {
+				w.Header().Set("Retry-After", "5")
+				w.WriteHeader(http.StatusAccepted)
 				return
 			}
 			w.Header().Set("ETag", entry.etag)
