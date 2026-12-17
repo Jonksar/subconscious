@@ -134,10 +134,16 @@ func TestBindingRecoveryRequiresRequestedModelConsent(t *testing.T) {
 	a := app{state: t.TempDir()}
 	card := filepath.Join(a.state, "prices.json")
 	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
-	book := priceBook{Schema: 1, Rates: []priceRate{{Model: "m", Version: "v1", Basis: "api", Effective: "2025-01-01", Input: 1, CacheRead: .1, Output: 2}}}
-	setConsent := func(allow bool) {
+	at := time.Now().UTC().AddDate(0, 0, -2)
+	book := priceBook{Schema: 1, Rates: []priceRate{
+		{Model: "m", Version: "v1", Effective: at.Format(time.DateOnly), Input: 1, CacheRead: .1, Output: 2},
+		{Model: "m", Version: "v2", Basis: "api", Effective: at.AddDate(0, 0, 1).Format(time.DateOnly), Input: 1, CacheRead: .1, Output: 2},
+	}}
+	setRate := func(basis string, allow bool) {
 		t.Helper()
+		book.Rates[0].Basis = basis
 		book.Rates[0].AcceptRequested = allow
+		book.Rates[1].AcceptRequested = !allow
 		if err := writeJSON(card, book); err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +154,6 @@ func TestBindingRecoveryRequiresRequestedModelConsent(t *testing.T) {
 	if err := writeJSON(filepath.Join(dir, "job.json"), job{ID: "one", Agent: "a"}); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Now()
 	if err := os.Chtimes(log, at, at); err != nil {
 		t.Fatal(err)
 	}
@@ -170,9 +175,9 @@ func TestBindingRecoveryRequiresRequestedModelConsent(t *testing.T) {
 		}
 	}
 	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
-	checkSpend := func(wantZero bool) {
+	checkSpend := func(basis string, wantZero bool) {
 		t.Helper()
-		response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+		response := dashboardHTTPRequest(handler, "GET", "/data.json?basis="+basis, "localhost:7843", "")
 		var data dashboardPayload
 		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &data) != nil {
 			t.Fatalf("dashboard response = %d: %s", response.Code, response.Body)
@@ -181,21 +186,28 @@ func TestBindingRecoveryRequiresRequestedModelConsent(t *testing.T) {
 			t.Fatalf("binding spend wanted known zero = %v, got %s", wantZero, response.Body)
 		}
 	}
-	setConsent(false)
+	setRate("quota_estimate", true)
 	apply(0, 0)
-	checkSpend(false)
-	setConsent(true)
+	checkSpend("quota_estimate", false)
+	setRate("api", false)
+	apply(0, 0)
+	checkSpend("api", false)
+	setRate("api", true)
 	apply(1, 1)
 	apply(1, 0)
-	checkSpend(true)
-	setConsent(false)
-	checkSpend(false)
+	checkSpend("api", true)
+	setRate("quota_estimate", true)
+	checkSpend("quota_estimate", false)
+	setRate("api", false)
+	checkSpend("api", false)
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	checkSpend(false)
-	setConsent(true)
-	checkSpend(true)
+	checkSpend("api", false)
+	setRate("quota_estimate", true)
+	checkSpend("quota_estimate", false)
+	setRate("api", true)
+	checkSpend("api", true)
 	if workerRead(t, ledger) != original {
 		t.Fatal("binding recovery or dashboard changed the ledger")
 	}

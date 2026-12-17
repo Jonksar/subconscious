@@ -76,7 +76,7 @@ the final usage even when a tool result is too large to price.
 Recovery requires the original job, matching time and usage, complete JSON events, an oversized
 result and no model evidence. The dated rate must still opt into requested-model pricing.
 An exact pre-inference plugin transport failure in a binding log proves no call started. It counts
-as zero spend only while the dated rate opts into requested-model pricing, and it does not count
+as zero spend only while the dated API rate opts into requested-model pricing, and it does not count
 as a run with reported tokens. Other failures and timeouts without usage stay unpriced. The file
 holds fingerprints and log metadata, never log text.
 Changed logs invalidate their proof; rerun with `--apply` before pruning to persist revocations.

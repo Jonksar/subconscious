@@ -77,7 +77,7 @@ func (book priceBook) verifiedCall(log string, c pricedCall) (pricedCall, bool) 
 	}
 	if phase == "binding" && c.Usage == nil && c.Identity == "requested" && c.Model == c.Requested && proof.Digest == failureDigest() {
 		rate := book.rate(c.Model, c.PricedAt)
-		if rate == nil || !rate.AcceptRequested {
+		if rate == nil || rate.Basis != "api" || !rate.AcceptRequested {
 			return c, false
 		}
 		c.Identity = "not_started"
