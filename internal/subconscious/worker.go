@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -316,7 +317,9 @@ type codexOptions struct {
 var safeMCPName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func withoutCodexTools(ctx context.Context, command []string, cwd string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, command[0], "mcp", "list", "--json")
+	// Plugin-provided servers do not exist in the plugin-free worker.
+	// Overriding one by name creates a partial table with no transport.
+	cmd := exec.CommandContext(ctx, command[0], "mcp", "list", "--json", "-c", "features.plugins=false")
 	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), childEnv+"=1")
 	cmd.WaitDelay = 100 * time.Millisecond
@@ -466,17 +469,34 @@ func research(j job, runDir string) (result outcome) {
 }
 
 func lastUsage(path string) map[string]json.RawMessage {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return nil
 	}
+	defer file.Close()
+	// A large tool result can invalidate model identity, but the terminal
+	// token report still belongs in token coverage. Drain it without buffering.
+	reader := bufio.NewReaderSize(file, legacyLogLimit)
 	var last map[string]json.RawMessage
-	for line := range bytes.SplitSeq(data, []byte("\n")) {
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			for err == bufio.ErrBufferFull {
+				_, err = reader.ReadSlice('\n')
+			}
+			if err != nil {
+				break
+			}
+			continue
+		}
 		var event struct {
 			Usage map[string]json.RawMessage `json:"usage"`
 		}
 		if json.Unmarshal(line, &event) == nil && event.Usage != nil {
 			last = event.Usage
+		}
+		if err != nil {
+			break
 		}
 	}
 	return last

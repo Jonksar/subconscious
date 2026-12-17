@@ -714,7 +714,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/continuous/v7")
+	_ = enc.Encode("estimate/continuous/v8")
 	_ = enc.Encode(trial)
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)

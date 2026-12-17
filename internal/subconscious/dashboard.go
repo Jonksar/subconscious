@@ -378,6 +378,7 @@ func (a app) dashboardEstimateSources() string {
 	for _, path := range []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(), filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)} {
 		stat(path)
 	}
+	stat(filepath.Join(a.state, priceProofFile))
 	card, _, err := priceCardPath()
 	fmt.Fprintf(&key, "price %q %v\n", card, err)
 	if filepath.IsAbs(card) {
@@ -411,7 +412,7 @@ func (a app) dashboardEstimateSources() string {
 }
 
 func (a app) dashboardSnapshot(now time.Time, estimate cachedEstimate) (string, error) {
-	paths := []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(), filepath.Join(a.state, historicalEffectsFile), filepath.Join(a.state, effectPricesFile),
+	paths := []string{filepath.Join(a.state, "ledger.jsonl"), a.estimatePath(), filepath.Join(a.state, historicalEffectsFile), filepath.Join(a.state, effectPricesFile), filepath.Join(a.state, priceProofFile),
 		filepath.Join(a.state, experimentFile), filepath.Join(a.state, experimentOverride)}
 	agents, err := agentsPath()
 	if err != nil {

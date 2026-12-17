@@ -156,6 +156,7 @@ type settleBinding struct {
 }
 
 func newSettleIndex(in settleInput) *settleIndex {
+	in.book = in.book.withProofs(in.state)
 	x := &settleIndex{in: in, byID: map[string]*settleCluster{}, segStarts: map[string][]settleRow{},
 		started: map[string]settleRow{}, jobs: map[string]*settleJob{}, written: map[string]bool{},
 		accepts: map[string][]settleRow{}, seen: map[string][]settleRow{}}

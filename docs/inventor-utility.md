@@ -60,6 +60,27 @@ calls. An older attempt without its own start uses its job's start. Already pric
 recorded cost and rate, and measurement does not rewrite the ledger. Missing usage, start times or
 eligible rates, and unfinished calls, remain unknown in dollars, never zero.
 
+#### Recovering historical price evidence
+
+`subconscious utility recover-prices` is a local dry run. Add `--apply` to save a private
+`billing-proofs.json` beside the ledger, then run `subconscious estimate --refresh`. This does
+not send a prompt, retry research, edit the ledger or reopen settled outcomes. It affects
+reconciliation, newly settled bills and dashboard spending. A previously settled missing bill
+remains missing for the original experiment. Raw ledger exports do not include these proofs.
+
+The former 256 KiB line limit rejected complete Codex tool results. The reader now inspects
+structured `item.completed` lines up to an 8 MiB scanner limit, including nested model names.
+An incomplete scan still blocks requested-model fallback. A separate bounded reader can retain
+the final usage even when a tool result is too large to price.
+
+Recovery requires the original job, matching time and usage, complete JSON events, an oversized
+result and no model evidence. The dated rate must still opt into requested-model pricing.
+An exact pre-inference plugin transport failure in a binding log proves no call started: its
+spend is zero but it does not count as a run with reported tokens. Other failures and timeouts
+without usage stay unpriced. The file holds fingerprints and log metadata, never log text.
+Changed logs invalidate their proof; rerun with `--apply` before pruning to persist revocations.
+Proofs can outlive routine run-directory cleanup. Move the file aside and refresh to disable them.
+
 Unfinished attempt IDs appear under `unresolved_attempts` in `subconscious utility show` and
 `subconscious inventor status`. Their cost remains unknown. An unfinished inventor call retains
 its reservation and pauses further invention.
@@ -189,6 +210,17 @@ assignments. Positive favors research. Weighting follows the recorded probabilit
 arm split. An inconsistent draw or a missing arm prevents publication. For incomplete bills use both
 the known floor and the cap, reversing endpoints for deductions. Never infer the sign of the true
 effect from this missing-data range alone.
+
+The uncapped experimental score applies the same assignment weights without clipping. A genuine
+zero contributes zero and counts in the denominator. A missing enabled charge opens the lower
+endpoint; a missing off charge opens the upper endpoint. These endpoints describe the realized
+score before sampling uncertainty, not bounds on the population effect. For complete main bills
+with incomplete background spend, replay can raise the linked spend floor for the same assignment
+and window. Take the larger of the original and replayed subtotals, never their sum. This does not
+certify completeness or replace settled outcomes. Only with all bills complete do we report the
+sample standard deviation of the weighted scores divided by sqrt(n), a descriptive precision
+diagnostic under independence, not a confidence guarantee. Neither comparison overrides quality
+checks or the predictive model's trust requirements.
 
 At one prespecified look, with independent clusters and fixed probabilities, each complete score
 has range width 100/h. The displayed conservative radius is sqrt(log(40) × sum((100/h)²) / 2) / n

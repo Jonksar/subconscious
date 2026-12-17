@@ -468,6 +468,17 @@ func TestToolFreeCodexFailsClosedOnEnumerationFailure(t *testing.T) {
 	}
 }
 
+func TestToolFreeCodexEnumeratesWithPluginsDisabled(t *testing.T) {
+	codex := workerScript(t, `case " $* " in
+ *" -c features.plugins=false "*) printf '%s' '[{"name":"local","enabled":true}]';;
+ *) printf '%s' '[{"name":"plugin_only","enabled":true}]';;
+ esac`)
+	cmd, err := withoutCodexTools(context.Background(), []string{codex, "exec", "-c", "features.plugins=false", "-"}, t.TempDir())
+	if err != nil || slices.Contains(cmd, "mcp_servers.plugin_only.enabled=false") || !slices.Contains(cmd, "mcp_servers.local.enabled=false") {
+		t.Fatal("plugin-only override breaks isolated launches", err, cmd)
+	}
+}
+
 func TestWithoutCodexToolsLeavesDisabledServersAlone(t *testing.T) {
 	codex := workerScript(t, `printf '%s' '[{"name":"codex_app","enabled":false},{"name":"search","enabled":true},{"name":"legacy"}]'`)
 	command, err := withoutCodexTools(context.Background(), []string{codex, "exec", "-"}, t.TempDir())

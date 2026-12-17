@@ -16,16 +16,26 @@ const trialLimit = 100.0
 type costTrial struct {
 	off, on, gaps, clipped int
 	low, high, rangeSq     float64
+	mean, m2               float64
+	missingOff, missingOn  int
+}
+
+type uncappedResult struct {
+	Low  *float64 `json:"low"`
+	High *float64 `json:"high"`
+	SE   *float64 `json:"se"`
+	Gaps int      `json:"gaps"`
 }
 
 type trialResult struct {
-	Off     int     `json:"off"`
-	On      int     `json:"on"`
-	Gaps    int     `json:"gaps"`
-	Clipped int     `json:"clipped"`
-	Low     float64 `json:"low"`
-	High    float64 `json:"high"`
-	Radius  float64 `json:"radius"`
+	Uncapped uncappedResult `json:"uncapped"`
+	Off      int            `json:"off"`
+	On       int            `json:"on"`
+	Gaps     int            `json:"gaps"`
+	Clipped  int            `json:"clipped"`
+	Low      float64        `json:"low"`
+	High     float64        `json:"high"`
+	Radius   float64        `json:"radius"`
 }
 
 // Inverse probability score for the realized policy relative to always off:
@@ -54,6 +64,20 @@ func (b *costTrial) add(off bool, p, usd float64, complete bool) {
 		b.high -= lo
 	}
 	b.rangeSq += math.Pow(trialLimit/p, 2)
+	// Missing enabled charges can only lower the score; missing off charges
+	// can only raise it. This remains true above the restricted bill cap.
+	score := -usd
+	if off {
+		score = (1 - p) / p * usd
+		if !complete {
+			b.missingOff++
+		}
+	} else if !complete {
+		b.missingOn++
+	}
+	delta := score - b.mean
+	b.mean += delta / float64(b.off+b.on)
+	b.m2 += delta * (score - b.mean)
 }
 
 func (b costTrial) result() *trialResult {
@@ -61,9 +85,20 @@ func (b costTrial) result() *trialResult {
 		return nil
 	}
 	n := float64(b.off + b.on)
+	u := uncappedResult{Gaps: b.missingOff + b.missingOn}
+	if b.missingOn == 0 {
+		u.Low = &b.mean
+	}
+	if b.missingOff == 0 {
+		u.High = &b.mean
+	}
+	if u.Gaps == 0 {
+		se := math.Sqrt(max(0, b.m2) / (n * (n - 1)))
+		u.SE = &se
+	}
 	// Fixed-look Hoeffding radius conditional on a fixed design and no spillover.
 	// This is a precision diagnostic, never a repeated-look decision boundary.
-	return &trialResult{b.off, b.on, b.gaps, b.clipped, b.low / n, b.high / n, math.Sqrt(b.rangeSq*math.Log(40)/2) / n}
+	return &trialResult{Uncapped: u, Off: b.off, On: b.on, Gaps: b.gaps, Clipped: b.clipped, Low: b.low / n, High: b.high / n, Radius: math.Sqrt(b.rangeSq*math.Log(40)/2) / n}
 }
 
 type workKind uint8
@@ -281,6 +316,35 @@ func validTrialDraw(r settleRow) bool {
 	return json.Unmarshal(r.raw, &fields) == nil && fields.Draw != nil && *fields.Draw >= 0 && *fields.Draw < 1 && r.Holdout != nil && *r.Holdout == (*fields.Draw < r.HoldoutP)
 }
 
+// Index only the linked charges. Orphans can invalidate completeness but
+// never supply dollars to a particular cluster's lower bound.
+func (x *settleIndex) spendFloors(costs map[string]settleRow) map[string]float64 {
+	floors := map[string]float64{}
+	linked := map[string]string{}
+	for _, id := range x.jobOrder {
+		j := x.jobs[id]
+		w := costs[j.cluster].extra.Window
+		if len(w) != 2 || j.at < w[0] || j.at >= w[1] {
+			continue
+		}
+		linked[id] = j.cluster
+		floors[j.cluster] += sumSpend(j.research...).usd + sumSpend(j.judging...).usd
+	}
+	for _, b := range x.bindings {
+		id, ok := linked[b.waker]
+		if !ok {
+			continue
+		}
+		if len(b.parts) == 0 {
+			floors[id] += b.cost.usd
+		}
+		for _, part := range b.parts {
+			floors[id] += part.cost.usd
+		}
+	}
+	return floors
+}
+
 func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy map[string]workBill) continuousReport {
 	rep := continuousReport{Limit: trialLimit, Work: map[string]*trialResult{}}
 	rep.Watch = x.in.set.Watch
@@ -291,6 +355,7 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 			costs[r.Cluster] = r
 		}
 	}
+	var floors map[string]float64
 	var net costTrial
 	var work [5]costTrial
 	seen := map[string]bool{}
@@ -310,6 +375,19 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 		bill := costs[r.Cluster]
 		off := *r.Holdout
 		total, complete, valid := trialBill(r, bill, x.in.set.Horizon)
+		// Later price proofs can tighten a floor, but cannot certify that an
+		// old settlement captured every job. Never reopen the main bill.
+		if valid && !complete && !off {
+			if c := x.byID[r.Cluster]; c != nil && c.assigned && c.createdLine == r.line && c.Started == r.At {
+				if floors == nil {
+					floors = x.spendFloors(costs)
+				}
+				floor := floors[r.Cluster]
+				if money(floor) {
+					total = max(total, *bill.OutcomeUSD+floor)
+				}
+			}
+		}
 		net.add(off, r.HoldoutP, total, complete)
 		var w workBill
 		labelled := false

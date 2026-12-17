@@ -123,6 +123,7 @@ func (rate *priceRate) UnmarshalJSON(data []byte) error {
 }
 
 type priceBook struct {
+	proofs priceProofs
 	Schema int         `json:"schema"`
 	Rates  []priceRate `json:"rates"`
 }
@@ -292,85 +293,113 @@ func codexUsage(usage map[string]json.RawMessage) *tokenUsage {
 	return &tokenUsage{Input: *input - *cached - written, CacheRead: *cached, CacheWrite: written, Output: *output}
 }
 
+const legacyLogLimit = 256 * 1024
+
+func billingScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 4096), 8<<20)
+	return scanner
+}
+
 func codexBill(path, requested string, usage map[string]json.RawMessage, book priceBook, at time.Time) pricedCall {
-	// The startup header reports the session model. JSON logs may instead identify it on the usage event.
+	file, err := os.Open(path)
 	model, identity := "", "rejected"
-	different := false
-	if file, err := os.Open(path); err == nil {
+	if err == nil {
 		defer file.Close()
-		scanner := bufio.NewScanner(file)
-		scanner.Buffer(make([]byte, 4096), 256*1024)
-		header, seen, conflict := false, false, false
-		var scanModels func(any)
-		scanModels = func(value any) {
-			switch value := value.(type) {
-			case map[string]any:
-				for key, child := range value {
-					if name, ok := child.(string); key == "model" && ok && name != "" {
-						seen = true
-						different = different || name != requested
-					}
-					scanModels(child)
-				}
-			case []any:
-				for _, child := range value {
-					scanModels(child)
-				}
-			}
-		}
-		for scanner.Scan() {
-			line := scanner.Text()
-			if strings.HasPrefix(line, "OpenAI Codex v") {
-				header = true
-			}
-			if header && strings.HasPrefix(line, "--------") && model != "" {
-				header = false
-			}
-			var event struct {
-				Type  string                     `json:"type"`
-				Model string                     `json:"model"`
-				Usage map[string]json.RawMessage `json:"usage"`
-			}
-			reported := ""
-			if header {
-				if name, ok := strings.CutPrefix(line, "model: "); ok {
-					reported = strings.TrimSpace(name)
-				}
-			}
-			if json.Unmarshal(scanner.Bytes(), &event) == nil && event.Usage != nil &&
-				(event.Type == "turn.completed" || event.Type == "turn.failed") && event.Model != "" {
-				reported = event.Model
-			}
-			var value any
-			if json.Unmarshal(scanner.Bytes(), &value) == nil {
-				scanModels(value)
-			}
-			if reported != "" {
-				seen = true
-				different = different || reported != requested
-				if model != "" && model != reported {
-					model = ""
-					conflict = true
-					break
-				}
-				model = reported
-			}
-		}
-		if scanner.Err() != nil {
-			model = ""
-		} else if !conflict {
-			switch {
-			case !seen:
-				identity = "unreported"
-			case model != "" && different:
-				identity = "different"
-			case model != "":
-				identity = "reported"
-			}
-		}
+		model, identity = codexIdentity(file, requested)
 	}
 	return repriceCall(pricedCall{Model: model, Requested: requested, Identity: identity,
 		PricedAt: at, Usage: codexUsage(usage)}, book, at)
+}
+
+func codexIdentity(r io.Reader, requested string) (string, string) {
+	model, identity := "", "rejected"
+	different := false
+	scanner := billingScanner(r)
+	header, seen, conflict := false, false, false
+	large, malformed := false, false
+	var scanModels func(any)
+	scanModels = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, child := range value {
+				if name, ok := child.(string); key == "model" && ok && name != "" {
+					seen = true
+					different = different || name != requested
+				}
+				scanModels(child)
+			}
+		case []any:
+			for _, child := range value {
+				scanModels(child)
+			}
+		}
+	}
+	for scanner.Scan() {
+		raw := scanner.Bytes()
+		large = large || len(raw) >= legacyLogLimit
+		line := ""
+		if header || bytes.HasPrefix(raw, []byte("OpenAI Codex v")) {
+			line = string(raw)
+		}
+		if strings.HasPrefix(line, "OpenAI Codex v") {
+			header = true
+		}
+		if header && strings.HasPrefix(line, "--------") && model != "" {
+			header = false
+		}
+		var event struct {
+			Type  string                     `json:"type"`
+			Model string                     `json:"model"`
+			Usage map[string]json.RawMessage `json:"usage"`
+		}
+		reported := ""
+		if header {
+			if name, ok := strings.CutPrefix(line, "model: "); ok {
+				reported = strings.TrimSpace(name)
+			}
+		}
+		// Beyond the old limit only complete, structured tool output is
+		// admissible. Never skip a large line: it may contradict the model.
+		parsed := json.Unmarshal(scanner.Bytes(), &event) == nil
+		if len(scanner.Bytes()) >= legacyLogLimit && (!parsed || event.Type != "item.completed" || event.Usage != nil) {
+			model, conflict = "", true
+			break
+		}
+		if parsed && event.Usage != nil &&
+			(event.Type == "turn.completed" || event.Type == "turn.failed") && event.Model != "" {
+			reported = event.Model
+		}
+		var value any
+		if json.Unmarshal(scanner.Bytes(), &value) == nil {
+			scanModels(value)
+		} else if b := bytes.TrimSpace(raw); len(b) > 0 && (b[0] == '{' || b[0] == '[' || len(raw) >= legacyLogLimit) {
+			malformed = true
+		}
+		if reported != "" {
+			seen = true
+			different = different || reported != requested
+			if model != "" && model != reported {
+				model = ""
+				conflict = true
+				break
+			}
+			model = reported
+		}
+	}
+	if scanner.Err() != nil || large && malformed {
+		model = ""
+	} else if !conflict {
+		switch {
+		case !seen:
+			identity = "unreported"
+		case model != "" && different:
+			identity = "different"
+		case model != "":
+			identity = "reported"
+		}
+	}
+	return model, identity
 }
 
 func addBills(bills []pricedCall, basis string) (float64, int) {

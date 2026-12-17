@@ -191,6 +191,12 @@ func (x utilityEvidenceIndex) accept(e decisionEvidence) error {
 }
 
 func (a app) utilityCLI(args []string, out io.Writer) error {
+	if len(args) > 0 && args[0] == "recover-prices" {
+		if len(args) == 1 || len(args) == 2 && args[1] == "--apply" {
+			return a.recoverPrices(len(args) == 2, out)
+		}
+		return fmt.Errorf("usage: subconscious utility recover-prices [--apply]")
+	}
 	if len(args) == 2 && args[0] == "price" {
 		return quoteReplayUsage(args[1], out)
 	}
