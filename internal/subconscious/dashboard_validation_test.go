@@ -115,6 +115,39 @@ func TestDashboardChangingSnapshotRetriesWithoutTrust(t *testing.T) {
 	}
 }
 
+func TestDashboardChangingSnapshotExhaustsWaitBudget(t *testing.T) {
+	a, _ := dashboardValidationFixture(t)
+	log := filepath.Join(a.state, "runs", "busy", "codex.log")
+	if err := os.MkdirAll(filepath.Dir(log), 0700); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		changed := false
+		var scans atomic.Int32
+		handler, stop := a.dashboardHandlerWithSources("127.0.0.1", "7843", func(context.Context) cachedEstimate {
+			if scans.Add(1) == 1 {
+				time.Sleep(3 * time.Second)
+			}
+			return a.storedEstimate()
+		}, func(f dashboardFilter, now time.Time, e cachedEstimate) (dashboardPayload, error) {
+			data, err := a.dashboardData(f, now, e)
+			if !changed {
+				changed = true
+				contractFile(t, log, "x")
+			}
+			return data, err
+		})
+		defer stop()
+		res := dashboardImmediateHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "*")
+		if res.Code != http.StatusAccepted || res.Header().Get("ETag") != "" || res.Body.Len() != 0 || res.Header().Get("Retry-After") != "5" {
+			t.Fatalf("exhausted budget: %d %v %d", res.Code, res.Header(), res.Body.Len())
+		}
+		if got := dashboardAwaitValidation(t, handler, "current"); got.Report.System.N.Status != statusTrusted {
+			t.Fatal("stable snapshot did not recover")
+		}
+	})
+}
+
 func TestDashboardBlockedValidationReturnsChecking(t *testing.T) {
 	a, _ := dashboardValidationFixture(t)
 	release := make(chan struct{})

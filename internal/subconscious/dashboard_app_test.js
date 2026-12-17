@@ -83,7 +83,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   const $ = (id) => elements.find((el) => el.id === id);
   for (const [id, value] of Object.entries({ days: "14", basis: "api", mind: "", project: "" })) $(id).value = value;
   const requests = [], windowEvents = {}, location = { hash: "", search: "", pathname: "/" };
-  let poll, retry, elapsed = 0;
+  let poll, retry, elapsed = 0, clockSkew = 0;
   vm.runInNewContext(readFileSync(__dirname + "/dashboard_app.js", "utf8"), {
     document: {
       body: elements.find((el) => el.tag === "body"), hidden: false, getElementById: $, createElement: element,
@@ -92,11 +92,10 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     },
     window: { addEventListener: (key, listener) => { windowEvents[key] = listener; }, scrollTo() {} },
     location, history: { replaceState: (_, __, url) => { location.hash = url.slice(url.indexOf("#")); } },
-    URLSearchParams, AbortController, Intl, Date, performance: { now: () => elapsed },
+    URLSearchParams, AbortController, Intl, Date, performance: { now: () => elapsed + clockSkew },
     ResizeObserver: class { observe() {} },
     setInterval: (callback) => { poll = callback; },
     setTimeout: (callback, delay) => (retry = { callback, at: elapsed + delay }),
-    clearTimeout: (timer) => { if (retry === timer) retry = null; },
     fetch: (url, options) => new Promise((resolve, reject) => requests.push({ url, options, resolve, reject })),
   });
   const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -387,8 +386,10 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal(requests.at(-1), busy);
   await advance(299);
   assert.equal(requests.at(-1), busy);
+  clockSkew = -1;
   await advance(1);
   assert.notEqual(requests.at(-1), busy);
+  clockSkew = 0;
   const retryRequest = requests.at(-1), requestCount = requests.length;
   poll();
   assert.equal(requests.length, requestCount);
@@ -405,11 +406,27 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   poll();
   requests.at(-1).resolve({status:202,ok:true,headers:{get: () => "5"}});
   await flush();
-  $("days").events.change();
   const selectionRequestCount = requests.length;
+  for (const [id, value] of Object.entries({days:"7",mind:"research",project:"example",basis:"api"})) {
+    $(id).value = value;
+    $(id).events.change();
+    assert.equal(requests.length, selectionRequestCount);
+    assert.match($("connection").textContent, /Showing previous selection/);
+  }
+  location.hash = "#days=30&mind=latest&project=recent&basis=quota_estimate";
+  windowEvents.hashchange();
+  assert.equal(requests.length, selectionRequestCount);
+  await advance(4999);
+  poll();
+  assert.equal(requests.length, selectionRequestCount);
+  await advance(1);
+  assert.equal(requests.length, selectionRequestCount + 1);
+  const query = new URL(requests.at(-1).url, "http://localhost").searchParams;
+  assert.deepEqual(Object.fromEntries(query), {days:"30",mind:"latest",project:"recent",basis:"quota_estimate"});
+  assert.equal(requests.at(-1).options.headers["If-None-Match"], undefined);
   await succeed(requests.at(-1), true, 0, { estimate: {cache:"current",report:sample} });
   await advance(5000);
-  assert.equal(requests.length, selectionRequestCount);
+  assert.equal(requests.length, selectionRequestCount + 1);
   assert.match($("system-n").textContent, /2\.50/);
   assert.match(renderedText($("utility-components")), /\$0.15.*2 of 3/);
   assert.match(renderedText($("utility-components")), /Not assessed/);
