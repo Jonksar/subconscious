@@ -130,6 +130,7 @@ type settleIndex struct {
 	clusters       []*settleCluster
 	byID           map[string]*settleCluster
 	owner          map[segKey]string
+	transitions    map[segKey]segmentTransition
 	segStarts      map[string][]settleRow // segment_started per session, in ledger order
 	started        map[string]settleRow   // first task_started per task
 	seen           map[string][]settleRow // task_seen rows per session
@@ -249,6 +250,24 @@ func newSettleIndex(in settleInput) *settleIndex {
 			}
 		}
 	}
+	// The first real assignment can occur in an already recorded segment.
+	// Steps before that sighting still belong to its pre-experiment owner.
+	for _, r := range in.rows {
+		if r.Event != "cluster_started" && r.Event != "cluster_joined" {
+			continue
+		}
+		key := segKey{r.Session, r.Segment}
+		prev, current := x.byID[x.owner[key]], x.byID[r.Cluster]
+		if prev == nil || prev.assigned || current == nil || !current.assigned || prev.Started >= r.At {
+			continue
+		}
+		if x.transitions == nil {
+			x.transitions = map[segKey]segmentTransition{}
+		}
+		if _, ok := x.transitions[key]; !ok {
+			x.transitions[key] = segmentTransition{r.At, r.Cluster}
+		}
+	}
 	x.readJobs()
 	x.attributeSteps()
 	return x
@@ -265,8 +284,17 @@ func (x *settleIndex) segmentAt(session string, at float64) int {
 	return segment
 }
 
+type segmentTransition struct {
+	at      float64
+	cluster string
+}
+
 func (x *settleIndex) clusterAt(session string, at float64) string {
-	return x.owner[segKey{session, x.segmentAt(session, at)}]
+	key := segKey{session, x.segmentAt(session, at)}
+	if split, ok := x.transitions[key]; ok && at >= split.at {
+		return split.cluster
+	}
+	return x.owner[key]
 }
 
 // attempt is one metered sub-mind call; the first finished row settles it.
@@ -659,6 +687,7 @@ func (x *settleIndex) contractStart() float64 {
 // of those tasks; a step assigned to no task leaves only that sum unknown,
 // with unassigned saying which step.
 type windowCost struct {
+	work          workBill
 	total, cohort apiCost
 	reason        string
 	unassigned    string
@@ -700,6 +729,7 @@ func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []st
 		if task == "" && w.unassigned == "" {
 			w.unassigned = "unattributed step " + st.id
 		}
+		w.work.add(st.work, st.cost.usd)
 		w.total = sumCosts(w.total, st.cost)
 		if task != "" {
 			w.byTask[task] = true
@@ -948,6 +978,9 @@ func (x *settleIndex) outcomes(c *settleCluster) []pendingOutcome {
 	out = append(out, pendingOutcome{outcomeKey("system_cost", c.ID, "", ""), ended, waiting, func() map[string]any {
 		w := x.windowCost(c, from, to, cohort)
 		row := x.outcomeRow("system_cost", c, "", "", from, to, status, w.reason)
+		if w.total.known && status == statusComplete {
+			row["work_v1"] = w.work
+		}
 		row["usd"], row["cohort_usd"] = w.total.pointer(), w.cohort.pointer()
 		row["later_tasks"] = x.laterTasks(c, cohort, from, to, w.reason)
 		lines := slices.Clone(c.lines)

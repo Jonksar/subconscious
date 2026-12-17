@@ -11,6 +11,7 @@ package subconscious
 // blocks it; otherwise it is "unknown" with what blocks it.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -161,6 +162,7 @@ type reportWaiting struct {
 }
 
 type estimateReport struct {
+	Continuous continuousReport `json:"continuous"`
 	Generated  time.Time        `json:"generated"`
 	Window     [2]time.Time     `json:"window"`
 	Inputs     string           `json:"inputs"`
@@ -220,8 +222,9 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 	recon, reconErr := reconcile(x, from, now)
 	// The share of spend left unmeasured is taken since the contract's first
 	// row: spend from before anything was recorded is not the experiment's.
-	since, sinceCoverage, sinceErr := a.contractSpend(in, readStepsWith)
-	rep.Inputs = a.reportInputs(exp, x, coverage, recon, since, sinceCoverage, rep.Window, bookErr, reconErr, sinceErr)
+	since, sinceCoverage, sinceErr, trial := a.contractTrial(x, readStepsWith, from)
+	rep.Continuous = trial
+	rep.Inputs = a.reportInputs(exp, x, coverage, recon, since, sinceCoverage, rep.Window, bookErr, reconErr, sinceErr, trial)
 	rep.Acceptance.Coverage = reportCoverageOf(coverage, recon, reconErr)
 	rep.Acceptance.Accuracy.Models = modelTable(steps)
 	rep.Acceptance.Accuracy.Rows, rep.Acceptance.Accuracy.NoRow = priceRowsInUse(steps, book)
@@ -671,17 +674,54 @@ func acceptanceItems(acc reportAcceptance, reconErr error, contract bool) []repo
 
 func (a app) estimatePath() string { return filepath.Join(a.state, estimateFile) }
 
-func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage, recon, since reconcileReport, sinceCoverage stepCoverage, window [2]time.Time, bookErr, reconErr, sinceErr error) string {
+func (a app) contractTrial(x *settleIndex, read func(string, time.Time, time.Time, priceBook) ([]mainStep, stepCoverage), from float64) (reconcileReport, stepCoverage, error, continuousReport) {
+	// Reuse the lifetime coverage scan. Legacy labels are accepted only when
+	// their total reconciles with the original immutable cluster bill.
+	legacy := map[string]workBill{}
+	sessions := map[string]bool{}
+	for _, r := range x.in.rows {
+		if r.Event != "outcome_settled" || r.Kind != "system_cost" || r.OutcomeUSD == nil || *r.OutcomeUSD <= 0 || bytes.Contains(r.raw, []byte(`"work_v1"`)) {
+			continue
+		}
+		if c := x.byID[r.Cluster]; c != nil {
+			for _, session := range c.Sessions {
+				sessions[session] = true
+			}
+		}
+	}
+	since, coverage, err := a.contractSpend(x.in, func(root string, start, end time.Time, book priceBook) ([]mainStep, stepCoverage) {
+		steps, cov := read(root, start, end, book)
+		for _, st := range steps {
+			if st.boundary || !st.cost.known || !sessions[st.session] {
+				continue
+			}
+			at := seconds(st.at)
+			id := x.clusterAt(st.session, at)
+			c := x.byID[id]
+			if c == nil || at < c.Started || at >= c.Started+x.in.set.Horizon {
+				continue
+			}
+			w := legacy[id]
+			w.add(st.work, st.cost.usd)
+			legacy[id] = w
+		}
+		return steps, cov
+	})
+	return since, coverage, err, continuousEstimate(x.in.rows, x, from, legacy)
+}
+
+func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage, recon, since reconcileReport, sinceCoverage stepCoverage, window [2]time.Time, bookErr, reconErr, sinceErr error, trial continuousReport) string {
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/raw-parameter-and-censored-power/v6")
+	_ = enc.Encode("estimate/continuous/v7")
+	_ = enc.Encode(trial)
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
 	// An eligibility drawn after the window is not evidence this report used.
 	for _, row := range rows {
 		switch row.Event {
-		case "outcome_settled", "cluster_started":
+		case "period_started", "outcome_settled", "cluster_started":
 			_ = enc.Encode(json.RawMessage(row.raw))
 		case "rule_eligible":
 			if row.At <= seconds(window[1]) {
@@ -786,8 +826,8 @@ func (a app) cachedEstimateWith(readSteps func(string, time.Time, time.Time, pri
 		steps, coverage := readSteps(transcriptRoot(), rep.Window[0], rep.Window[1].Truncate(time.Second).Add(time.Second), book)
 		x := newSettleIndex(settleInput{rows: rows, set: exp.clusterSettings(), now: seconds(rep.Window[1]), state: a.state, book: book, steps: steps, coverage: &coverage})
 		recon, reconErr := reconcile(x, seconds(rep.Window[0]), seconds(rep.Window[1]))
-		since, sinceCoverage, sinceErr := a.contractSpend(x.in, readSteps)
-		if a.reportInputs(exp, x, coverage, recon, since, sinceCoverage, rep.Window, bookErr, reconErr, sinceErr) != rep.Inputs {
+		since, sinceCoverage, sinceErr, trial := a.contractTrial(x, readSteps, seconds(rep.Window[0]))
+		if a.reportInputs(exp, x, coverage, recon, since, sinceCoverage, rep.Window, bookErr, reconErr, sinceErr, trial) != rep.Inputs || contentID(rep.Continuous) != contentID(trial) {
 			c.Reason = "report inputs changed since this estimate was generated"
 		} else if rep.expired(dashboardTime(a.clock())) {
 			c.Reason = "estimate generation falls outside the report window"
@@ -910,6 +950,9 @@ func printEstimate(w io.Writer, rep estimateReport) error {
 		rep.Window[0].Format(time.DateOnly), rep.Window[1].Format(time.DateOnly), rep.Experiment.Period)
 	if rep.Waiting != nil {
 		fmt.Fprintf(tw, "waiting: %s (%d clusters started, %d closed)\n", rep.Waiting.Reason, rep.Waiting.ClustersStarted, rep.Waiting.ClustersClosed)
+	}
+	if n := rep.Continuous.Net; n != nil {
+		fmt.Fprintf(tw, "Exploratory policy contrast (USD per cluster, capped at %.2f): %.4f to %.4f before sampling uncertainty; fixed-look 95%% radius %.4f, %d incomplete. Not a trusted N.\n", rep.Continuous.Limit, n.Low, n.High, n.Radius, n.Gaps)
 	}
 	s := rep.System
 	fmt.Fprintf(tw, "\nN (USD per cluster)\t%s\t%s\t\n", formatNumber(s.N), s.Status)

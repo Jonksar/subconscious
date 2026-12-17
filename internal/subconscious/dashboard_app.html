@@ -44,7 +44,15 @@
             <h2 id="utility-heading">What makes up net utility</h2>
             <span class="detail">First four rows · all recorded reviews</span>
           </div>
-          <p>Net utility is what the main agent saves after paying for background research and learning.</p>
+          <p id="trial-net"></p>
+          <details>
+            <summary>Randomized comparison and exploration</summary>
+            <p id="trial-coverage"></p>
+            <p id="trial-work"></p>
+            <p>Positive means lower spending with research. The following ranges cover missing data only, before sampling uncertainty. Each response counts once: explicit disputes about advice first, then self-corrections, checks, lookups or other work. Phrases and tool names can miss work or misclassify it. A dispute does not prove a note caused harm. Each comparison has its own cap; do not add them.</p>
+            <p id="trial-watch"></p>
+            <p>Watch shares apply to new enabled clusters for this period. A skipped rule does no research. A watched rule can still have its note withheld. Only past outcomes whose windows ended inform the next period.</p>
+          </details>
           <table aria-label="Seven components of net utility">
             <thead><tr><th>Component</th><th>What changes</th><th>Dollar evidence (USD)</th></tr></thead>
             <tbody id="utility-components"></tbody>
@@ -55,6 +63,7 @@
             <summary>Review coverage and pricing</summary>
             <p id="effect-coverage"></p>
             <p id="effect-counts"></p>
+            <p>First insertion estimates one token per four bytes at the next main response’s input or cache-write rate within an hour. Older records may only include the note body. Repeated context and reasoning are excluded. This is a proxy, not a separate charge.</p>
             <p>Each quoted response is priced once from its recorded token usage at the model’s rates on that date. Ambiguous matches, shared calls across categories and missing prices are excluded. Notes can be filtered by effect.</p>
           </details>
           <details>

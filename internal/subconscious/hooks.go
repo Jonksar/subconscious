@@ -298,15 +298,15 @@ func (a app) start(event hookEvent, tool, enabled bool, state *sessionState, liv
 		if tool {
 			turns := min(state.Turns[mind.Name], math.MaxInt-1) + 1
 			state.Turns[mind.Name] = turns
-			if enabled && turns >= every {
+			if enabled && turns >= every && assignment.watches(mind.Name, "turns") {
 				wake, steps = "turns", every
 			}
-		} else if long {
+		} else if long && assignment.watches(mind.Name, "prompt") {
 			wake = "prompt"
 		}
 		if enabled && wake == "" {
 			for _, term := range mind.Words {
-				if !state.Words[mind.Name+"/"+term] && containsWord(match(), term) {
+				if assignment.watches(mind.Name, ruleStimulus("word", term)) && !state.Words[mind.Name+"/"+term] && containsWord(match(), term) {
 					wordMatches[mind.Name] = append(wordMatches[mind.Name], term)
 				}
 			}
@@ -649,6 +649,7 @@ func (a app) deliver(session, via string, pending *[]followup, exp experiment) s
 		}
 		for _, note := range shown {
 			row := map[string]any{"event": "delivered", "job": note.Job, "agent": agentName(note.Agent), "via": via, "wait": roundSeconds(delivered - note.Created), "at": delivered}
+			row["message_bytes"] = len(message)
 			if note.Cluster != "" {
 				row["cluster"] = note.Cluster
 			}

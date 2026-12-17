@@ -229,7 +229,28 @@
     if (!item || !item.count) return "No records";
     return item.count > item.unknown_count && Number.isFinite(item.priced_usd) ? money(item.priced_usd) : "Unknown";
   }
+  function renderTrial(trial, checking) {
+    const net = trial?.net;
+    const range = ({low, high}) => low === high ? signedMoney(low) : `${signedMoney(low)} to ${signedMoney(high)}`;
+    const valid = q => Number.isFinite(q?.low) && Number.isFinite(q.high) && q.low <= q.high;
+    const available = valid(net) && Number.isFinite(net.radius) && net.radius >= 0;
+    const estimate = available ? range({low:net.low-net.radius,high:net.high+net.radius}) : "";
+    const prefix = checking ? "Saved snapshot · validation pending. " : "";
+    write("trial-net", available ? `${prefix}Exploratory net per cluster, bills capped at ${money(trial.limit)}: ${range(net)} allowing for missing costs. With sampling uncertainty: ${estimate}. Not a verified saving.` :
+      !trial ? "Waiting for a validated comparison." : trial.invalid ? "Invalid assignments prevent comparison." : "Waiting for mature clusters in both groups.");
+    write("trial-coverage", available ? `${count(net.off)} off and ${count(net.on)} enabled across completed observation windows; ${count(trial.pending)} still open. ${count(net.gaps)} incomplete bills, ${count(net.clipped)} at the cap. The estimate weights each group by its assignment probability. The wider range is a conservative 95% single-look calculation assuming independent clusters and fixed probabilities. It does not check task quality.` : "");
+    const labels = {lookup:"Lookups",repair:"Self-corrections",check:"Checks",advice:"Disputed advice",other:"Other calls"};
+    write("trial-work", Object.entries(labels).flatMap(([key,label]) => {
+      const q = trial?.work?.[key];
+      return valid(q) ? [`${label}: ${range(q)} (${count(q.gaps)} incomplete).`] : [];
+    }).join(" "));
+    const shares = Object.entries(trial?.watch || {}).map(([key,p]) => `${key}: ${Math.round(100*p)}%`);
+    write("trial-watch", !trial ? "" : shares.length ? `Watch shares: ${shares.join(" · ")}` : "No adaptive draws in this period.");
+  }
   function renderUtility(rep, current) {
+    const checking = data.estimate?.cache === "checking";
+    const trial = current || checking ? rep?.continuous : null;
+    renderTrial(trial, checking);
     const system = rep?.system, cov = rep?.acceptance?.coverage, notes = data.effects;
     const days = rep?.experiment?.settings?.horizon_days, arms = system?.clusters_per_arm;
     write("utility-window", arms && days ? `Saved comparison · ${days}-day horizon · ${count(arms.holdout)} off / ${count(arms["non-holdout"])} enabled` : "");
@@ -278,7 +299,9 @@
       if (notes.missing_text) attention += ` · ${count(notes.missing_text)} missing text`;
     }
     write("effect-counts", `${notes?.assessed ? coverage.join(" ") + " " : ""}Note length: ${attention}.`);
-    rows.push(record("− Main-agent attention", "Reading a note consumes tokens already in main-agent spend.", "Not separately billed"),
+    const first = current ? trial?.attention : null;
+    const insertion = first?.priced > 0 ? `${money(first.usd)} estimated · ${count(first.priced)} of ${count(first.messages)} messages` : "Not separately billed";
+    rows.push(record("− Main-agent attention", "First insertion in the saved window, already in main-agent spend.", insertion),
       record("− Operating costs", "Watching triggers, researching and combining notes for delivery.", costEvidence("operating")),
       record("− Learning costs", "Linked reviews, withheld research and late binding.", costEvidence("learning")));
     $("utility-components").replaceChildren(...rows);

@@ -21,8 +21,8 @@ change. The [delivery plan](../plans/goal-delivery.md) owns implementation work 
 
 ## How today's code differs from goal.md
 
-- Stage 1 only: the estimate reports N, G, C and U with their checks, and makes no calls. Every rule
-  wakes on every stimulus at the full level; nothing is kept, retired or varied automatically.
+- Current allocation follows [Adaptive exploration](../inventor-utility.md#adaptive-exploration).
+  Automatic keep, retire and variant policies from goal.md remain planned.
 - The estimate is computed offline: the detached settle run rewrites `estimate.json` after it writes
   an outcome, and `subconscious estimate --refresh` does so on demand. The dashboard shows the cache
   and its age and never fits a model in a request.

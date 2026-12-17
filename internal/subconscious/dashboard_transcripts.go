@@ -7,16 +7,16 @@ import (
 )
 
 type dashboardTranscriptEntry struct {
-	size     int64
-	modified time.Time
-	data     transcriptFile
+	size          int64
+	modified      time.Time
+	data          transcriptFile
+	before, after time.Time
 }
 
 // This memo belongs to the dashboard validator only; hooks always read files.
 type dashboardTranscriptMemo struct {
 	files    map[string]dashboardTranscriptEntry
 	readFile func(string) transcriptFile
-	window   [2]time.Time
 }
 
 func (memo *dashboardTranscriptMemo) readSteps(root string, from, to time.Time, book priceBook) ([]mainStep, stepCoverage) {
@@ -31,11 +31,7 @@ func (memo *dashboardTranscriptMemo) readStepsContext(ctx context.Context, root 
 	if read == nil {
 		read = func(path string) transcriptFile { return readTranscriptFileContext(ctx, path) }
 	}
-	window := [2]time.Time{from, to}
-	if memo.window != window {
-		clear(memo.files)
-		memo.window = window
-	}
+
 	seen := map[string]bool{}
 	steps, coverage := readStepsFromContext(ctx, root, from, to, book, func(path string) transcriptFile {
 		seen[path] = true
@@ -45,7 +41,11 @@ func (memo *dashboardTranscriptMemo) readStepsContext(ctx context.Context, root 
 			return transcriptFile{err: err}
 		}
 		entry, ok := memo.files[path]
-		if !ok || entry.size != info.Size() || !entry.modified.Equal(info.ModTime()) {
+		// The lifetime scan and the rolling scan alternate. Only reread
+		// a file if the new window can reach a previously trimmed call.
+		needsEarlier := !entry.before.IsZero() && (from.IsZero() || !entry.before.Before(from))
+		needsLater := !entry.after.IsZero() && (to.IsZero() || entry.after.Before(to))
+		if !ok || entry.size != info.Size() || !entry.modified.Equal(info.ModTime()) || needsEarlier || needsLater {
 			entry = dashboardTranscriptEntry{size: info.Size(), modified: info.ModTime(), data: read(path)}
 			for i := range entry.data.records {
 				if err := ctx.Err(); err != nil {
@@ -54,9 +54,16 @@ func (memo *dashboardTranscriptMemo) readStepsContext(ctx context.Context, root 
 				line := &entry.data.records[i].line
 				at := line.Timestamp
 				if !at.IsZero() && (!from.IsZero() && at.Before(from) || !to.IsZero() && !at.Before(to)) {
+					if !from.IsZero() && at.Before(from) {
+						if entry.before.IsZero() || at.After(entry.before) {
+							entry.before = at
+						}
+					} else if entry.after.IsZero() || at.Before(entry.after) {
+						entry.after = at
+					}
 					// Keep IDs and tool uses for cross-file duplicate handling.
 					entry.data.records[i].usage = nil
-					line.Cwd, line.GitBranch, line.SessionID, line.AgentID = "", "", "", ""
+					line.Cwd, line.GitBranch, line.AgentID = "", "", ""
 				}
 			}
 			if entry.data.err == nil {

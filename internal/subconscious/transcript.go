@@ -172,15 +172,11 @@ type mainStep struct {
 	read, write apiCost // main-model USD per token, as priceStep returns them
 	parts       []stepPart
 	boundary    bool
+	work        workKind
 	toolUses    []string // ids of the message's tool_use blocks, across its lines
 }
 
-func toolUseIDs(content json.RawMessage) []string {
-	var blocks []struct {
-		Type string `json:"type"`
-		ID   string `json:"id"`
-	}
-	_ = json.Unmarshal(content, &blocks)
+func toolUseIDs(blocks []workBlock) []string {
 	var ids []string
 	for _, block := range blocks {
 		if block.Type == "tool_use" && block.ID != "" {
@@ -365,6 +361,7 @@ func readStepsFromContext(ctx context.Context, root string, from, to time.Time, 
 type transcriptRecord struct {
 	line     transcriptLine
 	bad      bool
+	work     workKind
 	toolUses []string
 	usage    *stepUsage
 	noUsage  bool
@@ -424,7 +421,10 @@ func readTranscriptFileContext(ctx context.Context, path string) transcriptFile 
 				record.line.Timestamp = stamp.Timestamp
 			}
 			if !record.bad && record.line.Type == "assistant" && !record.line.IsMeta && record.line.Message.ID != "" && record.line.Message.Model != "<synthetic>" {
-				record.toolUses = toolUseIDs(record.line.Message.Content)
+				var blocks []workBlock
+				_ = json.Unmarshal(record.line.Message.Content, &blocks)
+				record.work = classifyWork(blocks)
+				record.toolUses = toolUseIDs(blocks)
 				usage := bytes.TrimSpace(record.line.Message.Usage)
 				record.noUsage = len(usage) == 0 || string(usage) == "null"
 				record.usage = decodeStepUsage(usage)
@@ -487,6 +487,7 @@ func appendStepFile(ctx context.Context, data transcriptFile, path, transcript, 
 				case seen[l.Message.ID] != 0: // the host writes one line per content block
 					skip.RepeatedID++
 					if i := seen[l.Message.ID] - 1; i >= 0 {
+						steps[i].work = max(steps[i].work, record.work)
 						steps[i].toolUses = append(steps[i].toolUses, record.toolUses...)
 					}
 				case bounded && st.at.IsZero():
@@ -498,6 +499,7 @@ func appendStepFile(ctx context.Context, data transcriptFile, path, transcript, 
 					skip.OutsideWindow++
 				default:
 					seen[l.Message.ID] = len(steps) + 1
+					st.work = record.work
 					st.toolUses = slices.Clone(record.toolUses)
 					if record.noUsage {
 						coverage.NoUsage++

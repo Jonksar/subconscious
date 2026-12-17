@@ -39,7 +39,7 @@ flowchart TB
   AT -->|"used"| F["<b>Follow-up</b><br/>the sub-mind reads what the agent did next"]
   AW -.->|"passed over: ignored"| F
   F --> R["<b>Stage 1 report</b> from the experiment's clusters: G, C and U"]
-  R -.->|"Stage 2 planned: learned wake share"| M
+  W["<b>Adaptive exploration</b><br/>mature cluster costs and acceptance"] -->|"watch or skip"| M
   R -.->|"Stage 2 planned: retirement"| X(["Retired: stops waking"])
 ```
 
@@ -62,14 +62,14 @@ flowchart TB
 | Follow-up | Results are evaluated and the evaluation reaches the process that produced them | The sub-mind reads what the main agent did after its note and records a verdict |
 | Record | What a sub-mind has learned about its own worth | Its wakes, declines, notes and verdicts, read on its next run |
 | Checking in | Looking on a rhythm instead of waiting to notice | The wake every N steps |
-| Interval | Looking on a rhythm | A fixed tool-call interval for [periodic checks](how-it-works.md#which-prompts-are-researched); stage 1 uses full wake share |
-| Retirement | Content that is consistently passed over stops being presented | Existing ledger retirements remain enforced; new policy decisions are planned for stage 2 |
+| Interval | Looking on a rhythm | A fixed tool-call interval for [periodic checks](how-it-works.md#which-prompts-are-researched), subject to [watch assignments](how-it-works.md#assignment) |
+| Retirement | Content that is consistently passed over stops being presented | Retirement state follows [Persistence](how-it-works.md#persistence) |
 | Reprogramming | Deliberate, repeated correction changes the automatic response | Manual `subconscious tune`; automatic variation is planned for later stages |
 
 ## The stage-1 estimate
 
-Stage 1 reports G, C, U, system saving N and their checks. It makes no keep, explore or retire
-decisions and creates no automatic variants. The learning-cost report has a seeded Bayesian-bootstrap
+The predictive estimate and [adaptive exploration](inventor-utility.md#adaptive-exploration) follow
+the [rule-value runbook](inventor-utility.md#rule-value). The learning-cost report has a seeded Bayesian-bootstrap
 90% interval over settled eligible clusters; an unknown cluster cost keeps the quantity unknown.
 The dashboard reads the cached report and never fits a model in an HTTP request.
 
@@ -96,7 +96,7 @@ never fill missing baseline fields.
 ## Where it cannot
 
 - **The research model does not change.** A real sub-mind rewires itself. Today the tool supplies a
-  record and supports manual instruction edits; learned wake shares remain a future policy.
+  record and supports manual instruction edits; automatic variation remains planned.
 - **A note arrives late.** Projection in the model is moment by moment. Research takes about half a minute,
   and the main agent has often moved on. A late note's cost stays inside its cluster's outcome, so the
   experiment's estimate counts it like any other delivered note.

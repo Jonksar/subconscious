@@ -19,6 +19,7 @@ import (
 // hook backs it with the small state files, clusterReplay with ledger rows.
 
 type clusterSettings struct {
+	Watch     map[string]float64
 	Admission float64 // seconds from a cluster's start in which started tasks are admitted
 	Horizon   float64 // H in seconds: the outcome window from the cluster's start
 	// The assignment in force: a cluster started while Learning is on draws its
@@ -37,19 +38,20 @@ type clusterTask struct {
 }
 
 type cluster struct {
-	ID            string             `json:"id"`
-	Started       float64            `json:"started"`
-	Period        int                `json:"period"`
-	AdmissionEnds float64            `json:"admission_ends"`
-	WindowEnds    float64            `json:"window_ends"`
-	Sessions      []string           `json:"sessions"`
-	Tasks         []clusterTask      `json:"tasks"`
-	Closed        string             `json:"closed,omitempty"` // complete or collision
-	Measured      bool               `json:"measured"`         // started while learning was on
-	Holdout       bool               `json:"holdout"`
-	Settled       bool               `json:"settled,omitempty"` // every outcome written by settlement
-	SettleLogic   int                `json:"settle_logic,omitempty"`
-	Arms          map[string]ruleArm `json:"arms,omitempty"` // by agent/stimulus
+	Watches       map[string]watchDraw `json:"watch_draws,omitempty"`
+	ID            string               `json:"id"`
+	Started       float64              `json:"started"`
+	Period        int                  `json:"period"`
+	AdmissionEnds float64              `json:"admission_ends"`
+	WindowEnds    float64              `json:"window_ends"`
+	Sessions      []string             `json:"sessions"`
+	Tasks         []clusterTask        `json:"tasks"`
+	Closed        string               `json:"closed,omitempty"` // complete or collision
+	Measured      bool                 `json:"measured"`         // started while learning was on
+	Holdout       bool                 `json:"holdout"`
+	Settled       bool                 `json:"settled,omitempty"` // every outcome written by settlement
+	SettleLogic   int                  `json:"settle_logic,omitempty"`
+	Arms          map[string]ruleArm   `json:"arms,omitempty"` // by agent/stimulus
 }
 
 // ruleArm is a rule's assignment in a cluster, drawn when it became eligible.
@@ -231,6 +233,10 @@ func startCluster(s clusterStore, set clusterSettings, v sighting, ctx contextSt
 		c.Measured = true
 		c.Holdout, u = assign(set.Seed, c.ID, "holdout", set.HoldoutP)
 		started["holdout"], started["holdout_p"], started["draw"] = c.Holdout, set.HoldoutP, u
+		if !c.Holdout && len(set.Watch) > 0 {
+			c.Watches = watchDraws(set.Seed, c.ID, set.Watch)
+			started["watch_draws"] = c.Watches
+		}
 	} else {
 		started["learning"] = false // started while learning is off: never measured
 	}
@@ -247,6 +253,7 @@ func startCluster(s clusterStore, set clusterSettings, v sighting, ctx contextSt
 // settings turns an experiment's settings and period into cluster settings.
 func (e experiment) clusterSettings() clusterSettings {
 	set := defaultClusterSettings
+	set.Watch = e.Watch
 	if e.Settings.AdmissionHours > 0 {
 		set.Admission = e.Settings.AdmissionHours * time.Hour.Seconds()
 	}
@@ -465,6 +472,7 @@ func replayClusters(rows []ledgerRow, set clusterSettings) replayed {
 	last := 0.0
 	// The assignment follows the ledger: a first period starts learning unless a
 	// learning_switched row says otherwise; seeds come from period_started rows.
+	set.Watch = nil
 	set.Learning, set.Period, set.Seed = false, 0, nil
 	learningKnown := false
 	seeds := map[int][]byte{}
@@ -472,6 +480,21 @@ func replayClusters(rows []ledgerRow, set clusterSettings) replayed {
 		last = max(last, row.At)
 		switch row.Event {
 		case "period_started":
+			// Before the first assignment period, replay invents clusters
+			// only for coverage. Preserve their segment history, but never
+			// let them claim a task or context in the real experiment.
+			if len(seeds) == 0 && row.Period == 1 {
+				for id, t := range m.tasks {
+					t.Cluster = ""
+					m.tasks[id] = t
+				}
+				for id, ctx := range m.contexts {
+					ctx.Cluster = ""
+					ctx.Unmeasured = ""
+					m.contexts[id] = ctx
+				}
+			}
+			set.Watch = row.Watch
 			seed, _ := hex.DecodeString(row.Seed)
 			set.Period, set.Seed, seeds[row.Period] = row.Period, seed, seed
 			if row.Settings != nil {
@@ -554,7 +577,8 @@ func auditKey(event string, fields ...any) string {
 func expectedKey(row map[string]any) string {
 	switch row["event"] {
 	case "cluster_started":
-		return auditKey("cluster_started", row["cluster"], "session", row["session"], "segment", row["segment"], "features", row["features"])
+		watches, _ := row["watch_draws"].(map[string]watchDraw)
+		return auditKey("cluster_started", row["cluster"], "session", row["session"], "segment", row["segment"], "features", row["features"], "watch", watches)
 	case "cluster_joined":
 		return auditKey(row["event"].(string), row["cluster"], "session", row["session"], "segment", row["segment"])
 	case "task_admitted":
@@ -572,7 +596,7 @@ func loggedKey(row ledgerRow) string {
 	case "cluster_started":
 		var features any
 		_ = json.Unmarshal(row.Features, &features)
-		return auditKey("cluster_started", row.Cluster, "session", row.Session, "segment", row.Segment, "features", features)
+		return auditKey("cluster_started", row.Cluster, "session", row.Session, "segment", row.Segment, "features", features, "watch", row.Watches)
 	case "cluster_joined":
 		return auditKey(row.Event, row.Cluster, "session", row.Session, "segment", row.Segment)
 	case "task_admitted":

@@ -49,6 +49,10 @@ context attribution even if another session registered the branch task after the
 Unregistered tasks and work before a task's established start still follow the design's
 [Task](design/goal.md#task) contract.
 
+Replay-created coverage clusters from before period 1 cannot claim tasks or contexts in the
+experiment. If the first actual assignment occurs within the same segment, spend before its
+sighting stays with the pre-experiment owner.
+
 Transcript intake reads main and subagent files. Forked files can contain copied parent lines that
 still name the parent's `sessionId`. When that parent's main transcript file exists, intake skips
 those lines and reports assistant lines as `copied_from_parent_session`; without the parent file,
@@ -71,8 +75,9 @@ and segment coverage, and returns an error if replayed clusters differ from the 
 
 A randomised experiment measures what notes are worth ([design](design/goal.md#assignment)).
 `experiment.json` in the state directory holds the assignment period in force: its number, start,
-seed (32 random bytes), evidence series, whether learning is on, and the settings `holdout_p` 0.10,
-`withhold_p` 0.30, `admission_hours` 24, `horizon_days` 7 and `period_days` 7. The first hook with a
+seed (32 random bytes), evidence series, whether learning is on, per-rule `watch` probabilities
+when allocated, and the settings `holdout_p` 0.10, `withhold_p` 0.30, `admission_hours` 24,
+`horizon_days` 7 and `period_days` 7. The first hook with a
 working directory creates period 1 and logs `period_started`. When a hook finds the period over, it
 starts the detached `subconscious period` command without waiting; that command writes the next period
 with a fresh seed under the state lock. Each draw is HMAC-SHA256 of the seed over the cluster and
@@ -81,14 +86,18 @@ factor, read as a number in [0, 1), so the ledger reproduces every assignment.
 - **Holdout.** A cluster that starts while learning is on is a holdout with probability `holdout_p`
   (`cluster_started` records `holdout`, `holdout_p`, `draw` and `period`). In a holdout the hooks
   evaluate no stimulus, start no research and deliver nothing.
-- **Arms.** In any other cluster, a rule (a sub-mind under one stimulus) draws its arm the first time
-  its stimulus occurs on an admitted task inside the admission period: withheld with probability
+- **Arms.** In an enabled cluster, a watched rule (a sub-mind under one stimulus) draws its arm
+  the first time its stimulus occurs on an admitted task inside the admission period: withheld with probability
   `withhold_p`. `rule_eligible` records the arm, draw, period and cohort, and the cluster state keeps
   the arm for the rest of the cluster. A withheld rule still researches, but its notes are never
   shown, never bound with other notes and never judged; each gets one `withheld` row. A stimulus
   outside those conditions draws nothing and its notes are delivered.
-- **Every stimulus wakes.** There are no learned wake shares. The parallel limit and the per-session
-  locks still apply.
+- **Watch or skip.** At period rollover, previously eligible rules enter a two-arm experiment.
+  Each new enabled cluster draws once per rule before stimuli occur. The `watch` probabilities
+  in `period_started` and the `watch_draws` in `cluster_started` reproduce the decisions. A skipped
+  rule starts no research; only watched rules enter the delivery experiment. Unseen rules run as
+  before until the next period. Parallel limits, locks and existing retirements still apply.
+  The allocation calculation is in [Adaptive exploration](inventor-utility.md#adaptive-exploration).
 - **The switch.** `SUBCONSCIOUS_LEARNING=0` turns learning off at the next hook that sees it
   (`learning_switched`). Then nothing is drawn, holdouts receive research and every note is delivered.
   Clusters started while off are never measured. When the variable is removed, learning turns on with a
@@ -208,7 +217,7 @@ The optional front matter starts on the first line and ends at the next `---` li
 up to 20 comma-separated literal terms of 2 to 40 characters each. Matching ignores case. `when` is
 the sub-mind's trigger, one sentence of up to 400 characters. Put the research instructions in the
 body. Independently scheduled sub-minds have a fixed periodic interval of 50 main-agent tool calls
-by default, configurable with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Stage 1 runs every due stimulus at full wake share,
+by default, configurable with `SUBCONSCIOUS_EVERY` and bounded to 25–1000. Watched rules run on due stimuli,
 subject to [assignment](#assignment) and available slots. [Routed specialists](#try-a-specialist-without-adding-a-second-investigation)
 follow their family's scheduling rules. Plain Markdown files have no trigger or words.
 
@@ -229,9 +238,9 @@ cache, `estimate.json`, after it writes an outcome, and `subconscious estimate -
 demand. The dashboard's Estimate tab shows that cache and its age; it never fits a model itself.
 
 The old estimator, which valued rules from discarded work in the 30 minutes after a note and wrote
-`value.json` and `value-history.jsonl`, is removed with `subconscious value`. Stage 1 makes no policy
-calls: every rule wakes on every eligible stimulus and nothing is retired automatically. The keep,
-retire and explore calls return with the stage-2 learning policy. Retirements already in the ledger (`retired` rows,
+`value.json` and `value-history.jsonl`, is removed with `subconscious value`. Watch allocation follows
+[Adaptive exploration](inventor-utility.md#adaptive-exploration). Automatic keep and retire
+classifications remain planned. Retirements already in the ledger (`retired` rows,
 for example with `selected_by: value`) stay in force until a `revived` row. Retirement stops prompt,
 word and turns wakes and keeps the sub-mind's file, notes and record. Pending follow-ups can still settle.
 
@@ -257,7 +266,7 @@ historical sub-minds, except the old default `research` unless it is configured.
 
 ## Which prompts are researched
 
-These are the independent wake rules, subject to opt-in
+These are the independent wake rules, subject to [watch assignments](#assignment) and opt-in
 [specialist routing](#try-a-specialist-without-adding-a-second-investigation).
 
 - A `prompt` stimulus wakes all eligible
@@ -270,8 +279,8 @@ These are the independent wake rules, subject to opt-in
 - Each main-agent tool call increments each eligible sub-mind's counter. A sub-mind wakes with a `turns`
   stimulus when its counter reaches the interval. Starting research (prompt, word or turns) resets
   that sub-mind's counter and its paired rival's counter, if any, subject to the linked family rules.
-  Skipped prompts, notifications and failed launches leave it alone. Stage 1 has no learned-share skips.
-  If a slot is busy, a due check stays due for the next main-agent tool call. A due turns wake takes
+  Skipped prompts, notifications and failed launches leave it alone. An unwatched turns rule does not block a watched word.
+  If a slot is busy, a due check stays due for the next main-agent tool call. A watched, due turns wake takes
   precedence over a word match.
 
 

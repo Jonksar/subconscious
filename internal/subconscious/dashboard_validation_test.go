@@ -376,6 +376,19 @@ func TestDashboardExpiredEstimateTimeoutRemovesTrust(t *testing.T) {
 	}
 }
 
+func TestDashboardMemoExpandingBothEdges(t *testing.T) {
+	at := valueT0.Add(time.Hour)
+	root := stepsRoot(t, []string{stepLine("a", "m", at.Add(-time.Minute), nil), stepLine("b", "m", at, nil), stepLine("c", "m", at.Add(time.Minute), nil)}, nil)
+	var memo dashboardTranscriptMemo
+	for _, window := range [][2]time.Time{{at, at.Add(time.Minute)}, {at.Add(-time.Minute), at.Add(time.Minute)}, {at.Add(-time.Minute), at.Add(2 * time.Minute)}, {at, at.Add(time.Minute)}} {
+		steps, cov := memo.readSteps(root, window[0], window[1], valueBook)
+		want, wantCov := readStepsWith(root, window[0], window[1], valueBook)
+		if !reflect.DeepEqual(steps, want) || !reflect.DeepEqual(cov, wantCov) {
+			t.Fatalf("memo differs from fresh read for %v", window)
+		}
+	}
+}
+
 func TestDashboardTranscriptMemoReadsOnlyChangedFilesAndReprices(t *testing.T) {
 	at := valueT0
 	duplicate := stepLine("main", "m", at.Add(time.Hour), map[string]any{
@@ -404,6 +417,11 @@ func TestDashboardTranscriptMemoReadsOnlyChangedFilesAndReprices(t *testing.T) {
 		if !reflect.DeepEqual(steps, again) || !reflect.DeepEqual(coverage, c) {
 			t.Fatal("memo changed transcript semantics on repeated read")
 		}
+	}
+	// Real validation alternates the rolling and contract-lifetime windows.
+	for range 2 {
+		memo.readSteps(root, from.Add(-24*time.Hour), to, valueBook)
+		memo.readSteps(root, from, to, valueBook)
 	}
 	book := valueBook
 	book.Rates = slices.Clone(valueBook.Rates)

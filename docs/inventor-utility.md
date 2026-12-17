@@ -173,13 +173,65 @@ complete settled rule-cost windows. Both counts use only those windows and exclu
 The report names that wake-rate period. Without complete windows or any wakes, utility per wake stays
 unknown; displayed cluster counts still cover all periods.
 
+### Continuous randomized comparison
+
+The separate `continuous` report measures the deployed policy against switching research off.
+It is exploratory. It is not the predictive, uncapped N, a decision to retire a rule or evidence of
+unchanged task quality. Every measured cluster in the ledger past its full horizon enters, even when
+it cost nothing, produced no note, closed early or still lacks a final bill. Pending horizons stay separate.
+The rolling display window and Activity filters do not narrow this comparison.
+
+For holdout probability h, cap main plus linked background spend at $100 per cluster, including
+linked learning. This limits the influence of large bills and makes missing-cost sensitivity finite.
+It also discards real dollars above that threshold. For an off assignment count (1−h)/h times the
+capped main cost; for enabled count minus the capped combined bill. Average over **all** mature
+assignments. Positive favors research. Weighting follows the recorded probabilities, not the observed
+arm split. An inconsistent draw or a missing arm prevents publication. For incomplete bills use both
+the known floor and the cap, reversing endpoints for deductions. Never infer the sign of the true
+effect from this missing-data range alone.
+
+At one prespecified look, with independent clusters and fixed probabilities, each complete score
+has range width 100/h. The displayed conservative radius is sqrt(log(40) × sum((100/h)²) / 2) / n
+by Hoeffding's inequality. It is not valid for repeated testing, dependent work or adaptive stopping.
+The dashboard shows it only as a precision diagnostic. Keep checking the original acceptance,
+coverage, drift and concentration diagnostics separately.
+
+The same comparison runs separately on lookup, verification, correction, disputed-advice and
+residual response bills. These are proxies, not individual causal effects or evidence of quality.
+Markers are applied identically in both arms before discarding text. Each response enters one bucket,
+with disputes first, then self-corrections, checks, lookups and other work. Each comparison has its own
+cap; do not add them. New complete system-cost settlements retain aggregate `work_v1` dollars without
+response text. Existing v4 outcomes stay unchanged; legacy labels use the lifetime transcript scan
+only if their sum matches the settled main bill.
+The separate first-insertion estimate uses one token per four bytes, rounded up per message,
+at the first main response's input or cache-write rate within an hour. Neither that allocation
+nor a quoted response is an additional bill. Legacy deliveries may lack text or omit the wrapper.
+
+### Adaptive exploration
+
+At each normal period boundary the detached worker takes the eligible rules seen since the last
+learning switch and sets the next period's [watch assignments](how-it-works.md#assignment).
+A silent watched rule still enters the comparison.
+This tests the marginal effect of watching one rule in the current mix, not the sum of rule effects.
+
+Start at 50%, keep shares between 10% and 90%, and require five mature assignments on each side
+before adjusting. Use total cluster
+loss bounded to [0,1] by dividing the capped bill by $100. A documented acceptance failure gets
+loss 1. Incomplete quality or cost evidence spans the known floor to 1. Compute separate weighted
+means in each arm with weights inverse to its draw probability. For the skip-minus-watch loss
+interval choose the endpoint nearest zero, or zero when it spans both signs. Divide by the square
+root of the sum of reciprocal effective sample sizes (each size is squared sum of weights divided
+by sum of squared weights). The next share is 0.1 + 0.8 times the logistic of this score. Consistent
+advantages concentrate assignments; ambiguity restores exploration. This allocation heuristic is
+not a confidence test, a monetary spending guarantee or a substitute for the system holdout.
+
+### Refreshing estimates
+
 `subconscious estimate --refresh` writes the result to `estimate.json` in the state directory; the
 detached settle run does the same after it writes an outcome. `subconscious estimate --json` prints
 the payload without writing it, and `--checks` prints the checks alone.
 
-The old discard-window estimator (`subconscious value`, `value.json`, `value-history.jsonl`) is
-removed. Stage 1 makes no keep, retire or explore calls; they return with the stage-2 learning
-policy. Retirements already in the ledger stay in force.
+Retirement state and retained manual commands follow [Persistence](how-it-works.md#persistence).
 
 ## Dashboard
 
@@ -221,6 +273,12 @@ A data request waits up to two seconds for validation, with one shared wait budg
 If validation is still running or its input signature has changed, the response marks the estimate
 `checking` with nothing trusted; a later poll shows the result. Trust is served only for a validation
 completed for the current input signature.
+
+The [continuous randomized comparison](#continuous-randomized-comparison) appears under
+**What makes up net utility**. A current cache shows its missing-cost range and the wider range with
+sampling uncertainty, plus proxy work comparisons and watch shares. While `checking`, these are
+labelled as a saved snapshot with validation pending. A stale cache suppresses them. The separate
+first-insertion amount appears only with a current cache and uses the saved display window.
 
 Net savings per cluster shows N and its 90% interval only when the cache is current and the system
 and N are trusted. Otherwise the dashboard explains what prevents a savings claim. When complete
