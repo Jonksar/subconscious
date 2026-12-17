@@ -11,17 +11,23 @@ func TestContinuousUncapped(t *testing.T) {
 	b.add(true, .25, 100, true)
 	b.add(false, .5, 0, true)
 	u := b.result().Uncapped
-	if u.Low == nil || u.High == nil || *u.Low != 150 || *u.High != 150 || u.SE == nil || *u.SE != 150 {
+	if u.Low == nil || u.High == nil || *u.Low != 150 || *u.High != 150 || u.Gaps != 0 {
 		t.Fatalf("complete scores 300 and 0: %+v", u)
+	}
+	missingOff := b
+	missingOff.add(true, .5, 120, false)
+	u = missingOff.result().Uncapped
+	if u.Low == nil || *u.Low != 140 || u.High != nil || u.Gaps != 1 {
+		t.Fatalf("incomplete off bill above cap: %+v", u)
 	}
 	b.add(false, .5, 120, false)
 	u = b.result().Uncapped
-	if u.Low != nil || u.High == nil || *u.High != 60 || u.SE != nil || u.Gaps != 1 {
+	if u.Low != nil || u.High == nil || *u.High != 60 || u.Gaps != 1 {
 		t.Fatalf("incomplete above cap: %+v", u)
 	}
 	b.add(true, .5, 0, false)
 	u = b.result().Uncapped
-	if u.Low != nil || u.High != nil || u.SE != nil || u.Gaps != 2 {
+	if u.Low != nil || u.High != nil || u.Gaps != 2 {
 		t.Fatalf("both directions open: %+v", u)
 	}
 }
@@ -77,10 +83,11 @@ func TestContinuousEvidenceEndToEnd(t *testing.T) {
 		t.Fatalf("trial %+v net %+v", got, got.Net)
 	}
 	x.byID = map[string]*settleCluster{"b": {cluster: cluster{ID: "b", Started: 10}, assigned: true, createdLine: 1}}
-	x.jobs = map[string]*settleJob{"job": {cluster: "b", at: 11, research: []apiCost{{known: true, usd: 5}}}}
+	x.jobs = map[string]*settleJob{"job": {cluster: "b", at: 11, research: []apiCost{{known: true, usd: 5}}, judging: []apiCost{{known: true, usd: 2}}}}
 	x.jobOrder = []string{"job"}
-	if got := run(); got.Net.High != .5 || got.Net.Uncapped.Low != nil || *got.Net.Uncapped.High != .5 || got.Net.Gaps != 1 {
-		t.Fatalf("replayed floor must neither duplicate nor certify spend: %+v", got.Net)
+	x.bindings = []settleBinding{{waker: "job", cost: apiCost{known: true, usd: 3}, at: 11}}
+	if got := run(); got.Net.Low != -46 || got.Net.High != 2.5 || got.Net.Uncapped.Low != nil || got.Net.Uncapped.High == nil || *got.Net.Uncapped.High != 2.5 || got.Net.Gaps != 1 {
+		t.Fatalf("later prices changed the settled floor: %+v", got.Net)
 	}
 	rows[4], _ = parseSettleRow(4, []byte(`{"event":"outcome_settled","cluster":"b","kind":"system_cost","holdout":false,"window":[10,20],"status":"complete","usd":"oops","spend_usd":0}`))
 	if got := run(); got.Net.Gaps != 1 || got.Work["check"].Gaps != 1 {

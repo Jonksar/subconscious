@@ -234,8 +234,8 @@
   const markers = {research:["lookup","Lookups"],rework:["repair","Self-corrections"],verification:["check","Checks"],harm:["advice","Disputed advice"]};
   function uncappedScore(u) {
     if (!u) return "";
-    if (valid(u) && u.low === u.high && !u.gaps && Number.isFinite(u.se) && u.se >= 0) {
-      return `Uncapped experimental score per cluster: ${signedMoney(u.low)} · sample standard error ${money(u.se)} assuming independent clusters. Not a verified saving.`;
+    if (valid(u) && u.low === u.high && !u.gaps) {
+      return `Uncapped experimental score per cluster: ${signedMoney(u.low)} before sampling uncertainty. Not a verified saving.`;
     }
     const bound = Number.isFinite(u.high) ? `at most ${signedMoney(u.high)}` : Number.isFinite(u.low) ? `at least ${signedMoney(u.low)}` : "unbounded in both directions";
     return `Uncapped experimental score per cluster: ${bound} before sampling uncertainty · ${count(u.gaps)} incomplete bills.`;

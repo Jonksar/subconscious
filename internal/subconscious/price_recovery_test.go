@@ -1,8 +1,10 @@
 package subconscious
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,5 +125,78 @@ func TestOriginalBillingEvidence(t *testing.T) {
 	contractFile(t, binding, "timeout")
 	if known([]pricedCall{b}, verified, at, binding).known {
 		t.Fatal("missing usage treated as zero")
+	}
+}
+
+func TestBindingRecoveryRequiresRequestedModelConsent(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv("SUBCONSCIOUS_TRANSCRIPTS", t.TempDir())
+	a := app{state: t.TempDir()}
+	card := filepath.Join(a.state, "prices.json")
+	t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+	book := priceBook{Schema: 1, Rates: []priceRate{{Model: "m", Version: "v1", Basis: "api", Effective: "2025-01-01", Input: 1, CacheRead: .1, Output: 2}}}
+	setConsent := func(allow bool) {
+		t.Helper()
+		book.Rates[0].AcceptRequested = allow
+		if err := writeJSON(card, book); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(a.state, "runs", "one")
+	log := filepath.Join(dir, "binding", "codex.log")
+	contractFile(t, log, invalidPluginTransport)
+	if err := writeJSON(filepath.Join(dir, "job.json"), job{ID: "one", Agent: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	if err := os.Chtimes(log, at, at); err != nil {
+		t.Fatal(err)
+	}
+	ledger := filepath.Join(a.state, "ledger.jsonl")
+	checkinRows(t, ledger, map[string]any{"event": "utility_attempt_finished", "agent": "a", "job": "one", "phase": "binding", "attempt_id": "attempt", "at": seconds(at), "priced_calls": []pricedCall{{Requested: "m", Model: "m", Identity: "requested", PricedAt: at}}})
+	original := workerRead(t, ledger)
+	apply := func(wantQualified, wantAdded int) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := a.utilityCLI([]string{"recover-prices", "--apply"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		var summary struct {
+			Qualified *int `json:"binding_not_started"`
+			Added     *int `json:"new_proofs"`
+		}
+		if json.Unmarshal(out.Bytes(), &summary) != nil || summary.Qualified == nil || *summary.Qualified != wantQualified || summary.Added == nil || *summary.Added != wantAdded {
+			t.Fatalf("binding recovery wanted %d qualifying and %d new proofs: %s", wantQualified, wantAdded, &out)
+		}
+	}
+	handler := dashboardTestHandler(t, a, "127.0.0.1", "7843")
+	checkSpend := func(wantZero bool) {
+		t.Helper()
+		response := dashboardHTTPRequest(handler, "GET", "/data.json", "localhost:7843", "")
+		var data dashboardPayload
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &data) != nil {
+			t.Fatalf("dashboard response = %d: %s", response.Code, response.Body)
+		}
+		if s := data.Spend; s.Tokens.Runs != 0 || (wantZero && (s.PricedUSD == nil || *s.PricedUSD != 0 || s.UnpricedRuns != 0)) || (!wantZero && (s.PricedUSD != nil || s.UnpricedRuns != 1)) {
+			t.Fatalf("binding spend wanted known zero = %v, got %s", wantZero, response.Body)
+		}
+	}
+	setConsent(false)
+	apply(0, 0)
+	checkSpend(false)
+	setConsent(true)
+	apply(1, 1)
+	apply(1, 0)
+	checkSpend(true)
+	setConsent(false)
+	checkSpend(false)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	checkSpend(false)
+	setConsent(true)
+	checkSpend(true)
+	if workerRead(t, ledger) != original {
+		t.Fatal("binding recovery or dashboard changed the ledger")
 	}
 }

@@ -76,12 +76,14 @@ func (book priceBook) verifiedCall(log string, c pricedCall) (pricedCall, bool) 
 		return c, c.USD != nil
 	}
 	if phase == "binding" && c.Usage == nil && c.Identity == "requested" && c.Model == c.Requested && proof.Digest == failureDigest() {
-		c.Identity = "not_started"
-		c.Rate = book.rate(c.Model, c.PricedAt)
-		if c.Rate != nil {
-			c.USD = new(float64)
+		rate := book.rate(c.Model, c.PricedAt)
+		if rate == nil || !rate.AcceptRequested {
+			return c, false
 		}
-		return c, c.USD != nil
+		c.Identity = "not_started"
+		c.Rate = rate
+		c.USD = new(float64)
+		return c, true
 	}
 	return c, false
 }

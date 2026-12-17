@@ -75,9 +75,10 @@ the final usage even when a tool result is too large to price.
 
 Recovery requires the original job, matching time and usage, complete JSON events, an oversized
 result and no model evidence. The dated rate must still opt into requested-model pricing.
-An exact pre-inference plugin transport failure in a binding log proves no call started: its
-spend is zero but it does not count as a run with reported tokens. Other failures and timeouts
-without usage stay unpriced. The file holds fingerprints and log metadata, never log text.
+An exact pre-inference plugin transport failure in a binding log proves no call started. It counts
+as zero spend only while the dated rate opts into requested-model pricing, and it does not count
+as a run with reported tokens. Other failures and timeouts without usage stay unpriced. The file
+holds fingerprints and log metadata, never log text.
 Changed logs invalidate their proof; rerun with `--apply` before pruning to persist revocations.
 Proofs can outlive routine run-directory cleanup. Move the file aside and refresh to disable them.
 
@@ -213,14 +214,11 @@ effect from this missing-data range alone.
 
 The uncapped experimental score applies the same assignment weights without clipping. A genuine
 zero contributes zero and counts in the denominator. A missing enabled charge opens the lower
-endpoint; a missing off charge opens the upper endpoint. These endpoints describe the realized
-score before sampling uncertainty, not bounds on the population effect. For complete main bills
-with incomplete background spend, replay can raise the linked spend floor for the same assignment
-and window. Take the larger of the original and replayed subtotals, never their sum. This does not
-certify completeness or replace settled outcomes. Only with all bills complete do we report the
-sample standard deviation of the weighted scores divided by sqrt(n), a descriptive precision
-diagnostic under independence, not a confidence guarantee. Neither comparison overrides quality
-checks or the predictive model's trust requirements.
+endpoint; a missing off charge opens the upper endpoint. With complete bills, both endpoints give
+the same score. Both the capped and uncapped scores use main and background spend recorded in the
+settled rows. Later price recovery does not change those amounts or fill in missing charges. The
+endpoints describe the realized score before sampling uncertainty, not bounds on the population
+effect. Neither comparison overrides quality checks or the predictive model's trust requirements.
 
 At one prespecified look, with independent clusters and fixed probabilities, each complete score
 has range width 100/h. The displayed conservative radius is sqrt(log(40) × sum((100/h)²) / 2) / n
