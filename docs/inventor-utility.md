@@ -272,9 +272,11 @@ contains only aggregate counts and dollars, without quotes or call hashes.
 For avoided work, only independently priced comparable work is shown as a repeat benchmark. This
 is a full-repeat scenario, not an estimate of the probability of repetition or the saving. Missing
 comparisons and missing bills do not display as $0. A recorded zero price remains $0. Repeat
-benchmarks use the same rule for duplicate and conflicting attributions. The optional private
-`dashboard-effect-prices.json` in the state directory maps the historical fingerprint below, with
-the effect string appended as the fifth array element, to an object. Each value may contain a `quote`
+benchmarks use the same rule for duplicate and conflicting attributions. For each effect, multiple
+distinct benchmarks display as a total with their count, alongside the total number of recorded cases.
+The optional private `dashboard-effect-prices.json` in the state directory maps the historical
+fingerprint below, with the effect string appended as the fifth array element, to an object.
+Each value may contain a `quote`
 for an older matched response, a `benchmark` for comparable research or rework, or both.
 Each price is an object with `call_hash` (a stable digest identifying the priced call or comparison) and
 `usd` (nonnegative API dollars). Native quote prices take precedence. Removing this file removes
