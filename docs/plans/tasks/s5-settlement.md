@@ -35,7 +35,9 @@ For every measured cluster that has closed or was cut by a collision or `learnin
 - `system_cost`: sum of step cost over all the cluster's steps in [cluster start, start + H).
   `spend_usd`: all sub-mind spend in the cluster in that window (research, binding, judge and
   stimulus-evaluation calls of jobs started in its sessions and window) plus judging of its notes
-  whenever it happened. Holdout clusters have spend 0.
+  whenever it happened. Holdout clusters have spend 0. If any portion is unpriced, `spend_usd`
+  stays null and `known_spend_usd` records the priced subtotal for observation. That subtotal
+  does not fill the estimator's missing spend; it still requires a fully priced `spend_usd`.
 - `system_acceptance`: tasks open at cluster start (admission group `open`); acceptance follows
   [Task](../../design/goal.md#task) and [Outcome](../../design/goal.md#outcome); `tasks` = cohort
   size; missing acceptance counts in `missing_tasks`.

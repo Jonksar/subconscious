@@ -225,10 +225,19 @@ completed for the current input signature.
 Net savings per cluster shows N and its 90% interval only when the cache is current and the system
 and N are trusted. Otherwise the dashboard explains what prevents a savings claim. When complete
 system costs exist, it shows the observed average main-agent cost and sample size across the ledger
-for the **Off** holdout group and the **Enabled** group assigned research. These exclude background costs and
-incomplete observations. Missing background prices are counted separately for Enabled clusters
+for the **Off** holdout group and the **Enabled** group assigned research. These table averages exclude
+background costs and incomplete observations. Missing background prices are counted separately for Enabled clusters
 and do not exclude their known main-agent costs. A group with no complete costs shows
 **No complete costs**, not $0. The difference between the averages is not an estimate of savings.
+
+The observed enabled cost per cluster adds all complete enabled clusters' main-agent costs and
+known background costs recorded at settlement, then divides by the number of complete enabled
+clusters. A cluster with only partially priced background work contributes its main-agent cost and
+known background subtotal and stays in the denominator; only unpriced portions are excluded.
+The dashboard shows how many complete enabled clusters have a fully priced background total,
+the number missing a total, and the main-agent subtotal for those missing a total. With any background
+totals missing, the combined average is a lower bound. A recorded $0 background total counts as priced.
+
 Failed checks from the saved report show explanations, including rule scope where applicable.
 Workspace checks follow the
 [deployment-scoping rules](design/goal.md#trusting-the-estimate). Checks without evidence share
@@ -254,28 +263,24 @@ the supporting quotes. The existing judge pass matches normalized whitespace wit
 its excerpt. Matching multiple messages or crossing a message boundary gives no price. The worker
 uses that message's recorded usage and dated API rates, not a model-generated amount, and records
 the USD value and hashed message ID in `quote_cost`. The whole call may include unrelated work and
-exclude later checks. A shared response counts once for the same effect and is excluded if attributed
-to competing effects. These bills are already in main-agent spend.
+exclude later checks. A shared response counts once for the same effect and price; conflicting
+effects or prices exclude it. These bills are already in main-agent spend. Dollar evidence in polling
+contains only aggregate counts and dollars, without quotes or call hashes.
 
 For avoided work, only independently priced comparable work is shown as a repeat benchmark. This
 is a full-repeat scenario, not an estimate of the probability of repetition or the saving. With a
 single rework benchmark, the sensitivity example multiplies its price by a hypothetical 10 percentage
 point decrease in repeat probability. This is not a fitted probability and never enters the net. Missing
-comparisons and missing bills do not display as $0. The optional private `dashboard-effect-prices.json`
-uses the historical fingerprint below with the effect string appended as the fifth array element.
-Its values may contain `quote` for an older matched response or `benchmark` for comparable work.
-Each is an object with `call_hash` (a stable digest identifying the priced call or comparison) and
+comparisons and missing bills do not display as $0. A recorded zero price remains $0. Repeat
+benchmarks use the same rule for duplicate and conflicting attributions. The optional private
+`dashboard-effect-prices.json` in the state directory maps the historical fingerprint below, with
+the effect string appended as the fifth array element, to an object. Each value may contain a `quote`
+for an older matched response, a `benchmark` for comparable research or rework, or both.
+Each price is an object with `call_hash` (a stable digest identifying the priced call or comparison) and
 `usd` (nonnegative API dollars). Native quote prices take precedence. Removing this file removes
-only these supplemental prices. Do not commit this file or include it in evidence shared publicly.
-
-The observed enabled cost per cluster adds all complete enabled clusters' main-agent costs and
-known background costs recorded at settlement, then divides by the number of
-complete enabled clusters. A cluster with only partially priced background work contributes its
-main-agent cost and known background subtotal and stays in the denominator; only
-unpriced portions are excluded. The dashboard shows coverage (how many complete enabled clusters have a fully
-priced background total), the number missing a total, and the main-agent subtotal for those missing a total.
-With any background totals missing, the combined average is a lower bound. A recorded $0
-background total counts as priced.
+only these supplemental prices. An unreadable or malformed file shows **Historical dollar evidence
+could not be read.** Native quote prices remain available. Do not commit this file or include it in
+evidence shared publicly.
 
 Each note uses its latest recorded review. A review of a used note can identify one primary effect
 supported by a quote from the following messages, or explicitly find none.
@@ -297,8 +302,9 @@ count alongside the automatic count. Removing the file hides these assessments w
 the experiment, review queue or automatic review results. An unreadable or malformed file shows
 **Historical assessments could not be read.** Automatic classifications remain available.
 The coverage count includes explicit findings of no effect and reports how many had no clear effect.
-The first four rows show **Not assessed** when there are no assessments; otherwise zero signals means
-none of the assessed notes had that effect.
+The first four rows show **Not assessed** when there are no assessments. Otherwise, a row without
+dollar evidence shows **No priced comparison** for avoided work or **No priced calls** for verification
+and harm, even when its signal count is zero. Signal counts remain in **Review coverage and pricing**.
 Filter **Notes** by one of the four signals to read the evidence. Review coverage shows the character
 count of available original note texts, not billed tokens or proof of reading. Missing text is counted separately.
 The operating and learning rows use saved-window priced totals, not per-cluster costs.

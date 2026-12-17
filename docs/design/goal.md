@@ -497,29 +497,7 @@ observed spend, usage and review signals, separate replay estimates and experime
 used note does not prove a search or correction was avoided. Missing prices and effects that cannot
 be isolated are not zeros. Show unassigned costs outside the calculation, including any learning
 work that has not been attributed. Never subtract whole-window totals from a per-cluster estimate.
-
-### Pricing mistakes (proposal)
-
-The repair annotation and estimator below are not implemented. Today the dashboard shows billed
-responses containing a supporting quote and independently priced comparable work where available.
-These prices are diagnostics; they do not estimate the causal cost of a mistake or the dollars saved.
-
-A correction is evidence of a change in direction, not proof the agent would have repeated the task.
-To measure the cost of mistakes, identify repairs in **both** arms without showing the annotator
-assignment. Link the original error to corrective calls, including rebuilding context, trying again
-and checking the result. Price each call once. Count a completed window with no repairs as zero
-only when the entire window was observed. An unfinished repair supplies a lower bound.
-
-For each arm, expected repair spend per eligible cluster equals the probability of positive repair
-spend times its mean when positive (zero if there is never a paid repair). Compare withheld minus
-delivered across all eligible clusters, not just notes judged used. This contrast already includes
-repairs caused by bad advice. It is part of the main-agent comparison, never a second credit.
-Check task acceptance and later work before interpreting a lower bill as progress.
-
-This adapts [progress advantage](https://arxiv.org/abs/2410.08146) to cost remaining at comparable
-quality and [SCoRe](https://arxiv.org/abs/2409.12917) to corrections versus regressions. Use logged
-assignments rather than simulated continuations. Absent comparable outcomes, report the actual
-price of a comparable earlier task or of a check as evidence, not as the causal effect.
+Current dollar evidence and its limits follow the [dashboard runbook](../inventor-utility.md#dashboard).
 
 ## Trusting the Estimate
 
