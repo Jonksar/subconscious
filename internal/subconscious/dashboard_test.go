@@ -19,7 +19,7 @@ func TestDashboardHistoricalEffects(t *testing.T) {
 	testAgentsDir(t)
 	a := app{state: t.TempDir()}
 	ledger := filepath.Join(a.state, "ledger.jsonl")
-	const events = `{"event":"finished","job":"a","useful":true,"note":"original"}
+	const events = `{"event":"finished","job":"a","useful":true,"note":"original <T> && õ\u2028\u2029"}
 {"event":"delivered","job":"a"}
 {"event":"reviewed","job":"a","verdict":"used","evidence":"quoted","reason":"checked","at":1}
 {"event":"finished","job":"b","useful":true,"note":"other"}
@@ -48,7 +48,7 @@ func TestDashboardHistoricalEffects(t *testing.T) {
 		t.Fatal(p)
 	}
 	file := filepath.Join(a.state, "dashboard-effects.json")
-	key := sha256.Sum256([]byte(`["a","original","quoted","checked"]`))
+	key := sha256.Sum256([]byte(`["a","original \u003cT\u003e \u0026\u0026 õ\u2028\u2029","quoted","checked"]`))
 	other := sha256.Sum256([]byte(`["b","other","quoted",""]`))
 	contractFile(t, file, fmt.Sprintf(`{"%x":"rework","%x":"none"}`, key, other))
 	if p := read(); p.Assessed != 2 || p.Historical != 2 || p.Signals["rework"] != 1 || p.Signals["none"] != 1 {

@@ -250,8 +250,11 @@ Automatic follow-ups classify new used notes during the existing review call. Re
 classification, including older ones, are not zero-effect observations. To display previously
 assessed evidence without rewriting the ledger, the dashboard also reads the optional local file
 `dashboard-effects.json` in the state directory. It maps `contentID([]string{job, note, evidence, reason})`
-(SHA-256 of Go's compact JSON array, lowercase hex) to `research`, `rework`, `verification`, `harm`
-or `none`. Only use `none` for a reviewed passage without a clear signal. Omit unassessed entries.
+(SHA-256 of the bytes returned by Go's `json.Marshal`, lowercase hex) to `research`, `rework`,
+`verification`, `harm` or `none`. Hash the compact four-string JSON array in that order, with no
+trailing newline. Use `json.Marshal`'s default HTML escaping: `<`, `>` and `&` become `\u003c`,
+`\u003e` and `\u0026`. U+2028 and U+2029 become `\u2028` and `\u2029`; other non-ASCII characters
+remain UTF-8. Only use `none` for a reviewed passage without a clear signal. Omit unassessed entries.
 Only delivered, used notes with a quote and matching text qualify. Native classifications take
 precedence. The dashboard labels retrospective assessments separately. Removing the file hides
 these assessments without affecting the experiment, review queue or automatic review results.
