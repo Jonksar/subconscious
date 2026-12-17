@@ -497,6 +497,7 @@ observed spend, usage and review signals, separate replay estimates and experime
 used note does not prove a search or correction was avoided. Missing prices and effects that cannot
 be isolated are not zeros. Show unassigned costs outside the calculation, including any learning
 work that has not been attributed. Never subtract whole-window totals from a per-cluster estimate.
+Current dollar evidence and its limits follow the [dashboard runbook](../inventor-utility.md#dashboard).
 
 ## Trusting the Estimate
 

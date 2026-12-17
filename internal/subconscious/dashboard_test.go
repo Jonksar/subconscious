@@ -120,15 +120,19 @@ func TestDashboardObservedCosts(t *testing.T) {
 	a := app{state: t.TempDir()}
 	contractFile(t, filepath.Join(a.state, "ledger.jsonl"), `{"event":"outcome_settled","kind":"system_cost","cluster":"a","status":"complete","holdout":true,"usd":100}
 {"event":"outcome_settled","kind":"system_cost","cluster":"a","status":"complete","holdout":true,"usd":0}
-{"event":"outcome_settled","kind":"system_cost","cluster":"b","status":"complete","holdout":false,"usd":2,"spend_usd":0}
-{"event":"outcome_settled","kind":"system_cost","cluster":"c","status":"complete","holdout":false,"usd":8}
+{"event":"outcome_settled","kind":"system_cost","cluster":"b","status":"complete","holdout":false,"usd":2,"spend_usd":0.5}
+{"event":"outcome_settled","kind":"system_cost","cluster":"c","status":"complete","holdout":false,"usd":8,"spend_usd":null}
 {"event":"outcome_settled","kind":"system_cost","cluster":"d","status":"censored","holdout":false,"usd":60}
 {"event":"outcome_settled","kind":"system_cost","cluster":"e","status":"complete","holdout":true}
 {"event":"outcome_settled","kind":"system_cost","cluster":"f","status":"complete","usd":120}
-{"event":"outcome_settled","kind":"rule_cost","cluster":"b","status":"complete","holdout":false,"usd":100}`)
+{"event":"outcome_settled","kind":"system_cost","cluster":"g","status":"complete","holdout":false,"usd":4,"spend_usd":0}
+{"event":"outcome_settled","kind":"rule_cost","cluster":"c","status":"complete","holdout":false,"usd":100,"operating_usd":0.75,"learning_usd":null}`)
 	p := dashboardJSON(t, a, "days=1&mind=other").Progress
-	if p.Off.Count != 1 || p.Off.Total != 0 || p.On.Count != 2 || p.On.Total != 10 || p.On.Unpriced != 1 {
-		t.Fatalf("observed costs: %+v", p)
+	if want := (observedCosts{Count: 1}); p.Off != want {
+		t.Errorf("off costs = %+v, want %+v", p.Off, want)
+	}
+	if want := (observedCosts{Count: 3, Total: 14, Unpriced: 1, Background: 0.5, MissingMainUSD: 8}); p.On != want {
+		t.Errorf("enabled costs = %+v, want %+v", p.On, want)
 	}
 }
 

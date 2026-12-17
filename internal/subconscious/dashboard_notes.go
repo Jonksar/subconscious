@@ -3,6 +3,7 @@ package subconscious
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,14 +35,16 @@ type dashboardNote struct {
 }
 
 type noteEffectsSummary struct {
-	Delivered    int            `json:"delivered"`
-	Characters   int            `json:"characters"`
-	MissingText  int            `json:"missing_text"`
-	Used         int            `json:"used"`
-	Assessed     int            `json:"assessed"`
-	Signals      map[string]int `json:"signals"`
-	Historical   int            `json:"historical"`
-	HistoryError bool           `json:"history_error,omitempty"`
+	Delivered    int                      `json:"delivered"`
+	Characters   int                      `json:"characters"`
+	MissingText  int                      `json:"missing_text"`
+	Used         int                      `json:"used"`
+	Assessed     int                      `json:"assessed"`
+	Signals      map[string]int           `json:"signals"`
+	Historical   int                      `json:"historical"`
+	HistoryError bool                     `json:"history_error,omitempty"`
+	Costs        map[string]effectDollars `json:"costs"`
+	PriceError   bool                     `json:"price_error,omitempty"`
 }
 
 func (j dashboardJob) deliveredNote() bool {
@@ -78,7 +81,9 @@ func (j dashboardJob) reviewedEffect(history historicalEffects) (string, bool) {
 
 func (a app) summarizeNoteEffects(jobs []dashboardJob) noteEffectsSummary {
 	history, err := a.loadHistoricalEffects()
-	s := noteEffectsSummary{Signals: map[string]int{}, HistoryError: err != nil}
+	refs, priceErr := a.loadEffectPrices()
+	s := noteEffectsSummary{Signals: map[string]int{}, HistoryError: err != nil, Costs: map[string]effectDollars{}, PriceError: priceErr != nil}
+	calls, benchmarks := effectIndex{}, effectIndex{}
 	for _, j := range jobs {
 		if j.Delivered == nil {
 			continue
@@ -99,7 +104,39 @@ func (a app) summarizeNoteEffects(jobs []dashboardJob) noteEffectsSummary {
 			}
 			s.Assessed++
 			s.Signals[effect]++
+			if effect == "none" {
+				continue
+			}
+			benefit := effect == "research" || effect == "rework"
+			var ref effectReference
+			if len(refs) > 0 && (benefit || j.Review.QuoteCost == nil) {
+				ref = refs[j.priceKey(effect)]
+			}
+			calls.add(effect, cmp.Or(j.Review.QuoteCost, ref.Quote))
+			if benefit {
+				benchmarks.add(effect, ref.Benchmark)
+			}
 		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(calls)) {
+		c := calls[id]
+		if c.effect == "" {
+			continue
+		}
+		row := s.Costs[c.effect]
+		row.Calls++
+		row.USD += c.usd
+		s.Costs[c.effect] = row
+	}
+	for _, id := range slices.Sorted(maps.Keys(benchmarks)) {
+		b := benchmarks[id]
+		if b.effect == "" {
+			continue
+		}
+		row := s.Costs[b.effect]
+		row.Benchmarks++
+		row.BenchmarkUSD += b.usd
+		s.Costs[b.effect] = row
 	}
 	return s
 }

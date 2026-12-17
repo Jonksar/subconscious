@@ -107,7 +107,7 @@ func TestLearningOffStopsDetachedAndManualJudging(t *testing.T) {
 			if output := hookRun(t, h.a, []string{"review"}, nil); output != "" {
 				t.Fatalf("learning-off review judged note: %q", output)
 			}
-			if _, err := h.a.judgeNote(ledgerRow{Job: "job"}, "note", "", "Applied the finding."); err == nil {
+			if _, err := h.a.judgeNote(ledgerRow{Job: "job"}, "note", "", reviewWindow{text: "Applied the finding."}); err == nil {
 				t.Fatal("learning-off judge accepted work")
 			}
 			if err := h.a.saveVerdict(ledgerRow{Job: "job"}, "research", "review", verdict{Verdict: "used"}); err != nil {

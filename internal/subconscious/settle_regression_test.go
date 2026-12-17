@@ -41,6 +41,60 @@ func settlementCLI(t *testing.T, f *settleFixture, dry bool) []map[string]any {
 	return rows
 }
 
+func TestDashboardPricingPreservesSettledCostsWhenTranscriptExpires(t *testing.T) {
+	f, c := ruleFixture(t)
+	f.rows(map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "status": statusComplete,
+		"holdout": false, "usd": 17, "spend_usd": nil, "logic": 4, "at": settleT + week})
+	f.flush()
+	f.files = nil
+	if err := os.Remove(filepath.Join(f.root, "p", "s1.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range settlementCLI(t, f, true) {
+		if row["kind"] == "system_cost" && row["cluster"] == c {
+			t.Fatalf("display-only pricing would replace prior cost: %v", row["status"])
+		}
+	}
+}
+
+func TestSettleDashboardPartialSpend(t *testing.T) {
+	testAgentsDir(t)
+	for _, tc := range []struct {
+		name, phase     string
+		research, calls []map[string]any
+	}{
+		{"unpriced judge", "judge", bill(3), []map[string]any{{}}},
+		{"mixed research", "judge", append([]map[string]any{{}}, bill(3)...), bill(0)},
+		{"mixed judge", "judge", bill(1), append(bill(2), map[string]any{})},
+		{"mixed binding", "binding", bill(1), append([]map[string]any{{}}, bill(2)...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSettleFixture(t)
+			c := clusterID("s1", 1, settleT+10)
+			f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10),
+				map[string]any{"event": "cluster_started", "cluster": c, "session": "s1", "segment": 1, "period": 1, "holdout": false,
+					"tasks": []string{taskA}, "workspace": "/r", "at": settleT + 10},
+				map[string]any{"event": "task_admitted", "cluster": c, "task": taskA, "group": "open", "at": settleT + 10},
+				eligible(c, "research", "prompt", false, settleT+100),
+				started("job", "research", "prompt", "", "", settleT+100),
+				map[string]any{"event": "finished", "job": "job", "priced_calls": tc.research, "at": settleT + 110})
+			utility := attempt(tc.phase, "job", "j", settleT+120, 0)
+			utility[1]["priced_calls"] = tc.calls
+			f.rows(utility...)
+			f.step("s1", "", "main", settleT+101, "feat/a", 2, "m")
+			row := outcomesBy(settlementCLI(t, f, false))["system_cost "]
+			if row["status"] != statusComplete || row["spend_usd"] != nil {
+				t.Fatalf("want complete outcome with unknown spend: %v", row)
+			}
+			got := dashboardJSON(t, f.a, "").Progress.On
+			if got != (observedCosts{Count: 1, Total: 2, Background: 3, Unpriced: 1, MissingMainUSD: 2}) {
+				t.Fatalf("enabled costs = %+v, want $2 main + $3 known background with missing prices", got)
+			}
+			settleNear(t, "known background", row["known_spend_usd"], 3)
+		})
+	}
+}
+
 func TestSettleIncompleteTranscriptsNeverPublishZero(t *testing.T) {
 	for _, kind := range []string{"malformed", "missing-id", "untimed", "missing", "open-error", "read-error"} {
 		t.Run(kind, func(t *testing.T) {

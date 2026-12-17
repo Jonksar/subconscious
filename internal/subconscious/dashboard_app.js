@@ -240,10 +240,31 @@
       charge = interval({mean: -spend.mean, lo: spend.hi == null ? null : -spend.hi, hi: spend.lo == null ? null : -spend.lo}).replaceAll("-", "−");
     }
     write("utility-math", system ? `Per cluster: main-agent saving ${saving} · background deduction ${charge}` : "");
+    const context = [], coverage = [];
     const rows = Object.entries(effects).map(([key, [title, detail]]) => {
-      const n = notes?.signals?.[key] ?? 0;
-      return record(title, detail, notes?.assessed ? `${number(n)} ${n === 1 ? "signal" : "signals"}` : "Not assessed");
+      const prices = notes?.costs?.[key];
+      const signals = notes?.signals?.[key] ?? 0;
+      const calls = prices?.calls ?? 0;
+      const benefit = key === "research" || key === "rework";
+      const label = title.slice(2);
+      let amount = benefit ? "No priced comparison" : "No priced calls";
+      if (benefit && prices?.benchmarks > 0) {
+        amount = prices.benchmarks === 1 ? `${money(prices.benchmark_usd)} repeat benchmark` :
+          `${money(prices.benchmark_usd)} total across ${count(prices.benchmarks)} benchmarks`;
+        context.push(`${label}: ${count(prices.benchmarks)} distinct repeat ${prices.benchmarks === 1 ? "benchmark" : "benchmarks"}; ${count(signals)} ${signals === 1 ? "case" : "cases"} recorded in total.`);
+      }
+      if (calls > 0) {
+        if (benefit) coverage.push(`${label}: ${money(prices.usd)} in responses containing the quotes, not savings.`);
+        else amount = `${money(prices.usd)} in quoted calls`;
+      }
+      const bills = `${number(calls)} distinct priced ${calls === 1 ? "call" : "calls"}`;
+      coverage.push(`${label}: ${number(signals)} ${signals === 1 ? "signal" : "signals"}, ${bills}.`);
+      if (!benefit && calls && calls < signals) context.push(`${label}: ${bills}; ${number(signals)} cases recorded in total.`);
+      return record(title, detail, notes?.assessed ? amount : "Not assessed");
     });
+    if (notes?.price_error) context.push("Historical dollar evidence could not be read.");
+    write("effect-prices", context.join(" "));
+
     function costEvidence(name) {
       if (!cov || cov.error) return "No reliable breakdown";
       const item = cov.spend_buckets?.find((b) => b.name === name);
@@ -256,7 +277,8 @@
       if (notes.delivered > notes.missing_text) attention += ` · ${count(notes.characters)} characters`;
       if (notes.missing_text) attention += ` · ${count(notes.missing_text)} missing text`;
     }
-    rows.push(record("− Main-agent attention", "Reading a note consumes tokens. Length is a proxy, not a price.", attention),
+    write("effect-counts", `${notes?.assessed ? coverage.join(" ") + " " : ""}Note length: ${attention}.`);
+    rows.push(record("− Main-agent attention", "Reading a note consumes tokens already in main-agent spend.", "Not separately billed"),
       record("− Operating costs", "Watching triggers, researching and combining notes for delivery.", costEvidence("operating")),
       record("− Learning costs", "Linked reviews, withheld research and late binding.", costEvidence("learning")));
     $("utility-components").replaceChildren(...rows);
@@ -265,7 +287,7 @@
     write("effect-coverage", [
       `All recorded deliveries: ${count(assessed)} of ${count(used)} notes judged used were assessed for an effect.`,
       historical ? `${count(historical)} retrospective, ${count(assessed - historical)} automatic.` : "",
-      assessed ? `${count(signals?.none ?? 0)} had no clear effect. Filter by effect in Notes to inspect the quotes.` : "New reviews classify effects when there is supporting evidence.",
+      assessed ? `${count(signals?.none ?? 0)} had no clear effect.` : "New reviews classify effects when there is supporting evidence.",
       notes.history_error ? "Historical assessments could not be read." : "",
       data.unreadable_lines ? `${count(data.unreadable_lines)} ledger lines unreadable.` : "",
     ].filter(Boolean).join(" "));
@@ -325,7 +347,17 @@
     const row = (label, group) => record(label, count(group.count), group.count === 0 ? "No complete costs" :
       Number.isFinite(group.total) ? money(group.total / group.count) : "Cost not recorded");
     $("cost-rows").replaceChildren(row("Off", off), row("Enabled", on));
-    write("cost-gap", on.unpriced ? `Background costs are missing for ${number(on.unpriced)} of ${number(on.count)} clusters with research enabled.` : "");
+    const priced = on.count > 0 && Number.isFinite(on.background) && Number.isFinite(on.total);
+    const covered = on.count - on.unpriced;
+    const sum = on.total + on.background;
+    const clusters = `${number(on.count)} complete enabled ${on.count === 1 ? "cluster" : "clusters"}`;
+    const bg = `${money(on.background)} from ${number(covered)} of ${number(on.count)} clusters`;
+    // A $0.00 subtotal with no complete totals is unknown, not zero, so it stays hidden.
+    const known = (covered || on.background ? `${money(on.background)} included; ` : "") +
+      `${number(covered)} of ${number(on.count)} background ${on.count === 1 ? "total" : "totals"} complete`;
+    write("observed-spend", priced ? (on.unpriced ? `Enabled clusters averaged at least ${money(sum / on.count)} each, a conservative cost floor: all complete enabled main-agent costs (${money(on.total)}) plus known background costs (${known}), divided by all ${clusters}.` : `Enabled clusters averaged ${money(sum / on.count)} each: complete enabled main-agent costs (${money(on.total)}) plus fully priced background totals (${bg}), divided by ${clusters}.`) : "");
+    const missing = Number.isFinite(on.main_with_unpriced_background) ? ` Their ${money(on.main_with_unpriced_background)} main-agent cost remains included.` : "";
+    write("cost-gap", on.unpriced ? `Background bills are incomplete for ${number(on.unpriced)} of ${number(on.count)} enabled clusters. Only recorded subtotals count; older bills may lack them.${missing}` : "");
   }
   function renderEstimate() {
     const cached = data.estimate || {}, rep = cached.report, system = rep?.system, checks = rep?.checks || [];

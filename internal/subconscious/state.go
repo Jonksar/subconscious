@@ -340,6 +340,7 @@ type ledgerRow struct {
 	Transcript   string          `json:"transcript"`
 	Verdict      string          `json:"verdict"`
 	Effect       string          `json:"effect"`
+	QuoteCost    *quotePrice     `json:"quote_cost,omitempty"`
 	RetireCheck  bool            `json:"retirement_check"`
 	SelectedBy   string          `json:"selected_by"`
 	Scored       int             `json:"scored"`
@@ -379,6 +380,7 @@ type ledgerRow struct {
 	OutcomeStatus string              `json:"-"`
 	OutcomeUSD    *float64            `json:"-"`
 	SpendUSD      *float64            `json:"-"`
+	KnownSpendUSD float64             `json:"-"`
 }
 
 // hideStaleOutcomes renames the outcome rows no reader may count: an older
@@ -411,7 +413,8 @@ func (r ledgerRow) launchFailed() bool { return r.Event == "finished" && r.Cause
 // cohort is an inventor cohort name (Cohort) or rule_eligible's task ids
 // (CohortTasks); tasks is a list of task ids (Tasks) or outcome_settled's count
 // (TaskCount); arm is rule_eligible's bool or outcome_settled's arm name, both
-// read into Arm as true for the withheld arm. Any other mismatch is an error.
+// read into Arm as true for the withheld arm. Optional dashboard prices
+// must not invalidate an otherwise usable review or settlement.
 func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 	type plain ledgerRow
 	row := struct {
@@ -420,9 +423,18 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 		Tasks  json.RawMessage `json:"tasks"`
 		Arm    json.RawMessage `json:"arm"`
 		Status json.RawMessage `json:"status"`
+		Quote  json.RawMessage `json:"quote_cost"`
 	}{plain: (*plain)(r)}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
+	}
+	if len(row.Quote) > 0 {
+		var price quotePrice
+		if json.Unmarshal(row.Quote, &price) == nil && price.valid() {
+			r.QuoteCost = &price
+		} else {
+			r.QuoteCost = nil
+		}
 	}
 	present := func(raw json.RawMessage) []byte {
 		if text := bytes.TrimSpace(raw); len(text) > 0 && string(text) != "null" {
@@ -437,11 +449,16 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 		_ = json.Unmarshal(row.Status, &r.OutcomeStatus)
 		if r.Kind == "system_cost" && r.OutcomeStatus == statusComplete {
 			var cost struct {
-				USD   *float64 `json:"usd"`
-				Spend *float64 `json:"spend_usd"`
+				USD        *float64        `json:"usd"`
+				Spend      *float64        `json:"spend_usd"`
+				KnownSpend json.RawMessage `json:"known_spend_usd"`
 			}
 			if json.Unmarshal(data, &cost) == nil {
 				r.OutcomeUSD, r.SpendUSD = cost.USD, cost.Spend
+				var subtotal float64
+				if json.Unmarshal(cost.KnownSpend, &subtotal) == nil && money(subtotal) {
+					r.KnownSpendUSD = subtotal
+				}
 			}
 		}
 	}
