@@ -227,7 +227,9 @@ effect. Neither comparison overrides quality checks or the predictive model's tr
 At one prespecified look, with independent clusters and fixed probabilities, each complete score
 has range width 100/h. The displayed conservative radius is sqrt(log(40) × sum((100/h)²) / 2) / n
 by Hoeffding's inequality. It is not valid for repeated testing, dependent work or adaptive stopping.
-The dashboard shows it only as a precision diagnostic. Keep checking the original acceptance,
+The CLI keeps this fixed-look radius as a precision diagnostic alongside the
+[repeated-look intervals](policy-inference.md). The dashboard uses the latter for new reports;
+older reports retain their single-look label. Keep checking the original acceptance,
 coverage, drift and concentration diagnostics separately.
 
 The same comparison runs separately on lookup, verification, correction, disputed-advice and
@@ -313,11 +315,13 @@ or ETag and asks the browser to retry in five seconds. The dashboard labels any 
 and removes the earlier estimate until a consistent response arrives. Read failures still return 503.
 
 The [continuous randomized comparison](#continuous-randomized-comparison) appears under
-**What makes up net utility**. A current cache shows the capped missing-cost range and the wider
-range with sampling uncertainty, plus proxy work comparisons and watch shares. It also shows the
+**What makes up net utility**. A current cache shows the capped missing-cost range and a separate
+interval for sampling uncertainty, plus proxy work comparisons and watch shares. It also shows the
 uncapped realized score per cluster before sampling uncertainty. Incomplete bills can leave it
-unbounded on one or both sides. While `checking`, the dashboard labels both exploratory scores
-as saved snapshots pending validation. A stale cache hides the comparison.
+unbounded on one or both sides. New reports include a separate cohort-acceptance interval and
+counts of zero, positive and incomplete main bills by arm, plus incomplete background totals.
+See [policy inference](policy-inference.md) for their interpretation. While `checking`, all displayed
+comparison details are labelled as saved snapshots pending validation. A stale cache hides the comparison.
 The separate first-insertion amount appears only with a current cache and uses the saved display window.
 
 Net savings per cluster shows N and its 90% interval only when the cache is current and the system

@@ -714,7 +714,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/continuous/v8")
+	_ = enc.Encode("estimate/continuous/v9")
 	_ = enc.Encode(trial)
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
@@ -944,6 +944,13 @@ func formatNumber(n reportNumber) string {
 	return fmt.Sprintf("%.4f [%.4f, %.4f]", *n.Mean, *n.Lo, *n.Hi)
 }
 
+func boundsConflictNote(r scoreRange) string {
+	if r.EmptyIntersection {
+		return " (bounds conflict; showing full range)"
+	}
+	return ""
+}
+
 func printEstimate(w io.Writer, rep estimateReport) error {
 	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
 	fmt.Fprintf(tw, "generated %s, window %s to %s, period %d\n", rep.Generated.Format(time.RFC3339),
@@ -952,6 +959,11 @@ func printEstimate(w io.Writer, rep estimateReport) error {
 		fmt.Fprintf(tw, "waiting: %s (%d clusters started, %d closed)\n", rep.Waiting.Reason, rep.Waiting.ClustersStarted, rep.Waiting.ClustersClosed)
 	}
 	if n := rep.Continuous.Net; n != nil {
+		if q := rep.Continuous.Acceptance; q != nil && n.Sequence != nil {
+			fmt.Fprintln(tw, "Exploratory 95% repeated-look intervals, separately under sequential randomization without spillover. Not trust checks.")
+			fmt.Fprintf(tw, "Capped policy effect: %.4f to %.4f USD per cluster%s.\n", n.Sequence.Low, n.Sequence.High, boundsConflictNote(*n.Sequence))
+			fmt.Fprintf(tw, "Cohort acceptance, enabled minus off: %.2f to %.2f percentage points (%d incomplete cohorts)%s.\n", 100*q.Sequence.Low, 100*q.Sequence.High, q.Gaps, boundsConflictNote(q.Sequence))
+		}
 		fmt.Fprintf(tw, "Exploratory policy contrast (USD per cluster, capped at %.2f): %.4f to %.4f before sampling uncertainty; fixed-look 95%% radius %.4f, %d incomplete. Not a trusted N.\n", rep.Continuous.Limit, n.Low, n.High, n.Radius, n.Gaps)
 	}
 	s := rep.System

@@ -452,12 +452,19 @@ func (r *ledgerRow) UnmarshalJSON(data []byte) error {
 		_ = json.Unmarshal(row.Status, &r.OutcomeStatus)
 		if r.Kind == "system_cost" && r.OutcomeStatus == statusComplete {
 			var cost struct {
-				USD        *float64        `json:"usd"`
-				Spend      *float64        `json:"spend_usd"`
+				USD        json.RawMessage `json:"usd"`
+				Spend      json.RawMessage `json:"spend_usd"`
 				KnownSpend json.RawMessage `json:"known_spend_usd"`
 			}
 			if json.Unmarshal(data, &cost) == nil {
-				r.OutcomeUSD, r.SpendUSD = cost.USD, cost.Spend
+				amount := func(raw json.RawMessage) *float64 {
+					var value *float64
+					if json.Unmarshal(raw, &value) != nil || value == nil || !money(*value) {
+						return nil
+					}
+					return value
+				}
+				r.OutcomeUSD, r.SpendUSD = amount(cost.USD), amount(cost.Spend)
 				var subtotal float64
 				if json.Unmarshal(cost.KnownSpend, &subtotal) == nil && money(subtotal) {
 					r.KnownSpendUSD = subtotal
