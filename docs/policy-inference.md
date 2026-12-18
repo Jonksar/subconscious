@@ -1,6 +1,6 @@
 # What the repeated-look comparison measures
 
-The `continuous` report keeps three questions separate. The first is a decomposition of the uncapped experimental **score**. The second and third are confidence sequences for capped cost and cohort acceptance. None is the predictive model or a substitute for its trust checks.
+The `continuous` report separates the uncapped experimental **score** from confidence sequences for capped cost and cohort acceptance. It includes both the policy comparison and permission to deliver. These diagnostics do not replace the predictive model or its trust checks.
 
 ## Zero is a bill, not a missing value
 
@@ -20,7 +20,7 @@ For fixed signed λ with positive factors on the entire support, (1+λX)/(1+λm)
 
 Use λ = ±2^−(j+1) for j=0,…,23, with δ=0.025/((j+1)(j+2)) per sign. The union bound costs at most 5%. Discard negative bets before the first assignment for which the largest possible off score would make the factor nonpositive. This depends on h, never on the realized arm. Intersect with known support; an empty intersection is flagged and returns full support. `anytime_95` is marginal per outcome, not simultaneous across outcomes, rules, restarts or thresholds selected after inspecting results.
 
-Only `net` and `acceptance` expose `anytime_95`. The `work` comparisons retain their missing-data ranges and fixed-look radii.
+The policy comparison exposes `anytime_95` on `continuous.net` and `continuous.acceptance`. Its `continuous.work` comparisons retain their missing-data ranges and fixed-look radii. The [delivery comparison](#permission-to-deliver-holding-research-available) exposes separate `anytime_95` intervals for main-agent cost, activity costs and acceptance.
 
 ## Quality has its own outcome
 
@@ -40,4 +40,4 @@ For unpriced residuals, `uncapped.sensitivity` gives the exact linear change to 
 
 ## Assumptions
 
-Interpret these diagnostics as confidence sequences only for one fixed inception and horizon with mature starts forming successive prefixes in assignment order, valid predictable probabilities, complete logging of assignments, and conditionally randomized draws without interference. In particular later assignments must not alter earlier potential outcomes. Overlapping work, retroactive corrections changing the target, or selecting a new start or cap after inspection can invalidate that interpretation. These assumptions are not certified by the arithmetic. Simulation checks coverage and sensitivity under specified designs, not in every deployment. See Howard et al., [Time-uniform, nonparametric, nonasymptotic confidence sequences](https://doi.org/10.1214/20-AOS1991).
+Interpret these diagnostics as confidence sequences only for one fixed inception and horizon with mature observations forming successive prefixes in assignment order, valid predictable probabilities, complete logging of assignments, and conditionally randomized draws without interference. In particular later assignments must not alter earlier potential outcomes. Overlapping work, retroactive corrections changing the target, or selecting a new start or cap after inspection can invalidate that interpretation. These assumptions are not certified by the arithmetic. Simulation checks coverage and sensitivity under specified designs, not in every deployment. See Howard et al., [Time-uniform, nonparametric, nonasymptotic confidence sequences](https://doi.org/10.1214/20-AOS1991).

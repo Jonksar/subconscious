@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-// Enabled minus off, weighting each cluster by the probability of enablement.
+// Treated minus control, weighting each cluster by the probability of treatment.
 // This compares the accepted fraction of each starting cohort, not pooled tasks.
 type acceptanceContrast struct {
 	Low      float64    `json:"low"`

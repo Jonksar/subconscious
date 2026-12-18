@@ -201,7 +201,9 @@ unknown; displayed cluster counts still cover all periods.
 
 ### Continuous randomized comparison
 
-The separate `continuous` report measures the deployed policy against switching research off.
+The separate `continuous` report includes the policy comparison below and a
+[permission-to-deliver comparison](policy-inference.md#permission-to-deliver-holding-research-available).
+The policy comparison measures the deployed policy against switching research off.
 It is exploratory. It is not the predictive, uncapped N, a decision to retire a rule or evidence of
 unchanged task quality. Every measured cluster in the ledger past its full horizon enters, even when
 it cost nothing, produced no note, closed early or still lacks a final bill. Pending horizons stay separate.
@@ -320,6 +322,8 @@ interval for sampling uncertainty, plus proxy work comparisons and watch shares.
 uncapped realized score per cluster before sampling uncertainty. Incomplete bills can leave it
 unbounded on one or both sides. New reports include a separate cohort-acceptance interval and
 counts of zero, positive and incomplete main bills by arm, plus incomplete background totals.
+The expanded **Randomized comparison and exploration** details also show the delivery comparison and
+[missing-charge sensitivity](policy-inference.md#sensitivity-of-the-uncapped-score) when available.
 See [policy inference](policy-inference.md) for their interpretation. While `checking`, all displayed
 comparison details are labelled as saved snapshots pending validation. A stale cache hides the comparison.
 If the last completed input check matched exactly the same unexpired report but live files changed,
