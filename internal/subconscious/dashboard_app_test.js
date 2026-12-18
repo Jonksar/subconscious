@@ -602,6 +602,13 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal(texts($("utility-components").children.find((row) => texts(row)[0] === "− Main-agent attention"))[2], "Not separately billed");
   assert.equal($("cost-rows").children[0].children[2].textContent, "No complete costs");
   assert.doesNotMatch(renderedText($("observed")), /\$0.00/);
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"checking",last_match:true,report:sample},progress});
+  assert.match($("trial-net").textContent, /^Saved snapshot · last check matched; live changes pending/);
+  assert.match(renderedText($("utility-components")), /Saved lookups: \+\$1.00/);
+  assert.match(renderedText($("utility-components")), /Saved estimate: \$0.15/);
+  assert.doesNotMatch($("utility-math").textContent, /\$/);
+  assert.equal($("rules").hidden,true);
   const full = sample.continuous;
   sample.continuous = {...full, net:{...full.net, uncapped:undefined}, acceptance:undefined, policy:undefined, work:{}, watch:{}};
   poll();

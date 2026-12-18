@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -234,7 +235,15 @@ func (a app) dashboardHandlerWithSources(host, port string, validate func(contex
 						return estimate, nil
 					}
 				}
-				pending := a.storedEstimate().stale("checking the estimate against current inputs")
+				pending := a.storedEstimate()
+				reason := "checking the estimate against current inputs"
+				// Check the whole saved generation before stale demotes its numbers.
+				// A matching scan is historical evidence, not trust in changed files.
+				if estimate.Cache == "current" && pending.Report != nil && !pending.Report.expired(dashboardTime(a.clock())) && reflect.DeepEqual(estimate.Report, pending.Report) {
+					pending.LastMatch = true
+					reason = "last input check matched this saved report; live files changed, revalidation pending"
+				}
+				pending = pending.stale(reason)
 				pending.Cache = "checking"
 				return pending, nil
 			}
