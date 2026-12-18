@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-// Enabled minus off, weighting each cluster by the probability of enablement.
+// Treated minus control, weighting each cluster by the probability of treatment.
 // This compares the accepted fraction of each starting cohort, not pooled tasks.
 type acceptanceContrast struct {
 	Low      float64    `json:"low"`
@@ -21,6 +21,10 @@ type acceptanceEvidence struct {
 }
 
 func (q *acceptanceEvidence) add(start, outcome settleRow, horizon float64) {
+	q.addAssignment(start, outcome, horizon, *start.Holdout, start.HoldoutP)
+}
+
+func (q *acceptanceEvidence) addAssignment(start, outcome settleRow, horizon float64, control bool, h float64) {
 	var counts struct {
 		Tasks    *int `json:"tasks"`
 		Accepted *int `json:"accepted"`
@@ -36,8 +40,7 @@ func (q *acceptanceEvidence) add(start, outcome settleRow, horizon float64) {
 	if lo != hi {
 		q.gaps++
 	}
-	h := start.HoldoutP
-	if *start.Holdout {
+	if control {
 		lo, hi = lo*(1-h)/h, hi*(1-h)/h
 	} else {
 		lo, hi = -hi, -lo

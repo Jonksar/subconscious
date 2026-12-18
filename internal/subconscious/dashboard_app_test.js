@@ -335,6 +335,8 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   ] });
   sample.continuous = {limit:100, pending:7, net:{off:9,on:81,gaps:2,clipped:3,low:-4,high:0,radius:12}, work:{lookup:{low:1,high:1,gaps:0}}, attention:{messages:3,priced:2,usd:0.15}, watch:{"test/prompt":0.5}};
   sample.continuous.acceptance = {anytime_95:{low:-0.125,high:0.03},gaps:6};
+  sample.continuous.delivery = {allowed:20,withheld:10,pending:12,invalid:0,main:{low:1,high:3,gaps:1,anytime_95:{low:-7,high:11}},work:{lookup:{low:-2,high:1,gaps:1,anytime_95:{low:-12,high:15}}}};
+  sample.continuous.delivery.acceptance = {anytime_95:{low:-.2,high:.4}};
   sample.continuous.policy = {off:{zero:4,positive:5,missing:0},on:{zero:20,positive:60,missing:1},unknown_spend:2};
   sample.system.n = known(2.5, "trusted");
   sample.system.gross = known(4, "trusted");
@@ -351,6 +353,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.doesNotMatch($("trial-net").textContent, /\$/);
   assert.equal($("trial-quality").textContent, "");
   assert.equal($("trial-bills").textContent, "");
+  assert.equal($("trial-delivery").textContent, "");
   assert.doesNotMatch(renderedText($("utility-math")), /\$/);
   assert.equal($("rules").hidden, true);
   assert.match(renderedText($("failures")), /need 5/);
@@ -379,6 +382,9 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.doesNotMatch($("trial-net").textContent, /repeated looks|bounds conflict/);
   assert.doesNotMatch($("trial-coverage").textContent, /Repeated looks/);
   assert.match($("trial-work").textContent, /Lookups: \+\$1.00/);
+  assert.match($("trial-delivery").textContent, /20 allowed.*10 withheld.*-\$7.00 to \+\$11.00/);
+  assert.match($("delivery-work").textContent, /Lookups: -\$12.00 to \+\$15.00/);
+  assert.match($("trial-delivery").textContent, /allowed minus withheld: -20 to \+40/);
   assert.match($("trial-watch").textContent, /test\/prompt: 50%/);
   poll();
   const busy = requests.at(-1);
@@ -464,7 +470,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       costs:{rework:{calls:2,usd:8.1,benchmarks:1,benchmark_usd:52.59},verification:{calls:1,usd:0}}}});
   const evidence = () => $("utility-components").children.slice(0,4).map((row) => texts(row)[2]);
   assert.deepEqual(evidence(), ["Lookups: +$1.00 per cluster · No priced comparison", "$52.59 repeat benchmark", "$0.00 in quoted calls", "No priced calls"]);
-  sample.continuous.net.uncapped = {low:null,high:-6,gaps:3};
+  sample.continuous.net.uncapped = {low:null,high:-6,gaps:3,sensitivity:{off:0,on:3,off_weight:0,on_weight:0.25,recorded:-6}};
   sample.continuous.net.radius = null;
   assert.match($("effect-counts").textContent, /\$8.10.*8 delivered · 42 characters · 1 missing text/);
   assert.equal($("effect-prices").textContent, "Avoided rework: 1 distinct repeat benchmark; 2 cases recorded in total.");
@@ -478,6 +484,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
       costs:{rework:{calls:2,usd:8.1,benchmarks:2,benchmark_usd:50}}}});
   assert.equal(evidence()[1], "$50.00 total across 2 benchmarks");
   assert.match($("trial-uncapped").textContent, /at most -\$6.00.*3 incomplete/);
+  assert.match($("trial-sensitivity").textContent,/3 incomplete enabled bills.*\$0.25/);
   sample.continuous.net.radius = 12;
   sample.continuous.net.uncapped = {low:0,high:0,gaps:0};
   assert.match($("effect-prices").textContent, /2 distinct repeat benchmarks; 3 cases recorded in total/);
@@ -610,6 +617,12 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.doesNotMatch($("utility-math").textContent, /\$/);
   assert.equal($("rules").hidden,true);
   const full = sample.continuous;
+  sample.continuous = {...full,delivery:{...full.delivery,invalid:1},net:{...full.net,uncapped:{low:null,high:null,gaps:1,sensitivity:{off:1,on:0,off_weight:.1,on_weight:0}}}};
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},progress});
+  assert.match($("trial-delivery").textContent,/assignment records failed/);
+  assert.equal($("delivery-work").textContent, "");
+  assert.match($("trial-sensitivity").textContent,/incomplete off bills.*\$0.10/);
   sample.continuous = {...full, net:{...full.net, uncapped:undefined}, acceptance:undefined, policy:undefined, work:{}, watch:{}};
   poll();
   await succeed(requests.at(-1), true, 0, {estimate:{cache:"checking",report:sample},progress});

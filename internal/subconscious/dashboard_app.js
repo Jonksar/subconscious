@@ -264,7 +264,28 @@
     const policy = trial?.policy;
     const bills = a => `${count(a.zero)} zero, ${count(a.positive)} positive, ${count(a.missing)} incomplete`;
     detail("trial-bills", policy?.off && policy.on ? `Main-agent bills without the cap. Off: ${bills(policy.off)}. Enabled: ${bills(policy.on)}. ${count(policy.unknown_spend)} incomplete background totals. Background charges count even when the main bill is zero.` : "");
+    const sensitivity = net?.uncapped?.sensitivity;
+    const shifts = [];
+    if (sensitivity?.on > 0) shifts.push(`$1 more on each of ${count(sensitivity.on)} incomplete enabled bills lowers the uncapped score by ${money(sensitivity.on_weight)} per cluster.`);
+    if (sensitivity?.off > 0) shifts.push(`$1 more on each of ${count(sensitivity.off)} incomplete off bills raises it by ${money(sensitivity.off_weight)} per cluster.`);
+    detail("trial-sensitivity", shifts.length ? `Missing-charge sensitivity, not a price estimate: ${shifts.join(" ")}` : "");
     const labels = {lookup:"Lookups",repair:"Self-corrections",check:"Checks",advice:"Disputed advice",other:"Other calls"};
+    const d = trial?.delivery;
+    const hasDelivery = d && !d.invalid && valid(d.main?.anytime_95);
+    let summary = "";
+    if (d) {
+      summary = d.invalid ? "Delivery comparison unavailable: assignment records failed validation." :
+        `First eligible rule per cluster: ${count(d.allowed)} allowed to deliver, ${count(d.withheld)} withheld, ${count(d.pending)} pending. ` +
+        (hasDelivery ? `Main-agent cost reduction: ${range(d.main.anytime_95)} per eligible cluster (95% interval for repeated looks${conflict(d.main.anytime_95)}; ${count(d.main.gaps)} incomplete after capping). Both groups can research. This measures permission to deliver, even when no note arrives. It excludes background spending.` : "Waiting for mature observations in both groups.");
+      const quality = d.acceptance?.anytime_95;
+      if (hasDelivery && valid(quality)) summary += ` Task acceptance, allowed minus withheld: ${points(quality.low)} to ${points(quality.high)} percentage points (separate 95% interval${conflict(quality)}).`;
+    }
+    detail("trial-delivery", summary);
+    const changes = hasDelivery ? Object.entries(labels).flatMap(([key,label]) => {
+      const interval = d.work?.[key]?.anytime_95;
+      return valid(interval) ? [`${label}: ${range(interval)}${conflict(interval)}.`] : [];
+    }) : [];
+    detail("delivery-work", changes.length ? `Delivery comparison, separate 95% intervals for repeated looks, each cost capped at ${money(trial.limit)}. ${changes.join(" ")} Positive means less spending when delivery is allowed. These activities do not identify individual mistakes or savings.` : "");
     detail("trial-work", Object.entries(labels).flatMap(([key,label]) => {
       const q = trial?.work?.[key];
       return valid(q) ? [`${label}: ${range(q)} (${count(q.gaps)} incomplete).`] : [];

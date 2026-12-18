@@ -19,12 +19,24 @@ type costTrial struct {
 	low, high, rangeSq     float64
 	mean                   float64
 	missingOff, missingOn  int
+	missingOffWeight       float64
+}
+
+// Add the weighted off-arm residuals and subtract the enabled residuals
+// from the recorded score. These slopes are not imputed prices.
+type chargeSensitivity struct {
+	Recorded  float64 `json:"recorded"`
+	Off       int     `json:"off"`
+	On        int     `json:"on"`
+	OffWeight float64 `json:"off_weight"`
+	OnWeight  float64 `json:"on_weight"`
 }
 
 type uncappedResult struct {
-	Low  *float64 `json:"low"`
-	High *float64 `json:"high"`
-	Gaps int      `json:"gaps"`
+	Sensitivity *chargeSensitivity `json:"sensitivity,omitempty"`
+	Low         *float64           `json:"low"`
+	High        *float64           `json:"high"`
+	Gaps        int                `json:"gaps"`
 }
 
 type trialResult struct {
@@ -75,6 +87,7 @@ func (b *costTrial) add(off bool, p, usd float64, complete bool) {
 		score = (1 - p) / p * usd
 		if !complete {
 			b.missingOff++
+			b.missingOffWeight += (1 - p) / p
 		}
 	} else if !complete {
 		b.missingOn++
@@ -88,6 +101,9 @@ func (b costTrial) result() *trialResult {
 	}
 	n := float64(b.off + b.on)
 	u := uncappedResult{Gaps: b.missingOff + b.missingOn}
+	if u.Gaps > 0 {
+		u.Sensitivity = &chargeSensitivity{Recorded: b.mean, Off: b.missingOff, On: b.missingOn, OffWeight: b.missingOffWeight / n, OnWeight: float64(b.missingOn) / n}
+	}
 	if b.missingOn == 0 {
 		u.Low = &b.mean
 	}
@@ -262,6 +278,7 @@ func firstInsertion(x *settleIndex, from float64) attentionEstimate {
 }
 
 type continuousReport struct {
+	Delivery   *deliveryReport         `json:"delivery,omitempty"`
 	Acceptance *acceptanceContrast     `json:"acceptance"`
 	Policy     *policyResult           `json:"policy"`
 	Watch      map[string]float64      `json:"watch,omitempty"`
@@ -394,6 +411,7 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 	net := costTrial{sequence: &scoreSequence{}}
 	var policy policyEvidence
 	var work [5]costTrial
+	observed := map[string]deliveryObservation{}
 	seen := map[string]bool{}
 	var starts []int
 	for i, r := range rows {
@@ -443,11 +461,13 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 		if !labelled {
 			w = workBill{}
 		}
+		observed[r.Cluster] = deliveryObservation{start: &rows[i], bill: v, work: w, labelled: labelled}
 		for i, v := range []float64{w.Lookup, w.Check, w.Repair, w.Other, w.Advice} {
 			work[i].add(off, r.HoldoutP, v, labelled)
 		}
 	}
 	if rep.Invalid == 0 {
+		rep.Delivery = deliveryEstimate(rows, observed, quality, x.in.now, x.in.set.Horizon)
 		rep.Net = net.result()
 		rep.Policy = policy.result()
 		if rep.Net != nil {
