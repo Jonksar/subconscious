@@ -232,6 +232,7 @@
   }
   const range = ({low, high}) => low === high ? signedMoney(low) : `${signedMoney(low)} to ${signedMoney(high)}`;
   const valid = q => Number.isFinite(q?.low) && Number.isFinite(q.high) && q.low <= q.high;
+  const conflict = q => q.empty_intersection ? "; bounds conflict; showing full range" : "";
   const markers = {research:["lookup","Lookups"],rework:["repair","Self-corrections"],verification:["check","Checks"],harm:["advice","Disputed advice"]};
   function uncappedScore(u) {
     if (!u) return "";
@@ -248,26 +249,27 @@
     const repeated = valid(sequence);
     const available = valid(net) && (repeated || (Number.isFinite(net.radius) && net.radius >= 0));
     const estimate = repeated ? range(sequence) : available ? range({low:net.low-net.radius,high:net.high+net.radius}) : "";
-    const method = repeated ? "95% interval for repeated looks" : "95% single-look interval";
+    const method = repeated ? "95% interval for repeated looks" + conflict(sequence) : "95% single-look interval";
     const prefix = checking ? "Saved snapshot · validation pending. " : "";
-    write("trial-uncapped", uncapped ? prefix + uncapped : "");
+    const detail = (id, text) => write(id, text && prefix + text);
+    detail("trial-uncapped", uncapped);
     write("trial-net", available ? `${prefix}Exploratory net per cluster, bills capped at ${money(trial.limit)}: ${range(net)} allowing for missing costs. With sampling uncertainty (${method}): ${estimate}. Not a verified saving.` :
       !trial ? "Waiting for a validated comparison." : trial.invalid ? "Invalid assignments prevent comparison." : "Waiting for mature clusters in both groups.");
     const quality = trial?.acceptance, ci = quality?.anytime_95;
     const points = x => (x > 0 ? "+" : "") + round1.format(100*x);
-    write("trial-quality", valid(ci) ? `${prefix}Task acceptance, enabled minus off: ${points(ci.low)} to ${points(ci.high)} percentage points (separate 95% interval for repeated looks; ${count(quality.gaps)} incomplete cohorts).` : "");
+    detail("trial-quality", valid(ci) ? `Task acceptance, enabled minus off: ${points(ci.low)} to ${points(ci.high)} percentage points (separate 95% interval for repeated looks${conflict(ci)}; ${count(quality.gaps)} incomplete cohorts).` : "");
     const assumptions = repeated ? "Repeated looks assume a fixed start and horizon, randomized assignments with known probabilities, and no effects across clusters. Each interval covers one outcome, not all outcomes together." : "The single-look calculation assumes independent clusters and fixed probabilities.";
-    write("trial-coverage", available ? `${count(net.off)} off and ${count(net.on)} enabled across completed observation windows; ${count(trial.pending)} still open. ${count(net.gaps)} incomplete bills, ${count(net.clipped)} at the cap. The estimate weights each group by its assignment probability. ${assumptions} Lower spending alone does not establish equal quality.` : "");
+    detail("trial-coverage", available ? `${count(net.off)} off and ${count(net.on)} enabled across completed observation windows; ${count(trial.pending)} still open. ${count(net.gaps)} incomplete bills, ${count(net.clipped)} at the cap. The estimate weights each group by its assignment probability. ${assumptions} Lower spending alone does not establish equal quality.` : "");
     const policy = trial?.policy;
     const bills = a => `${count(a.zero)} zero, ${count(a.positive)} positive, ${count(a.missing)} incomplete`;
-    write("trial-bills", policy?.off && policy.on ? `Main-agent bills without the cap. Off: ${bills(policy.off)}. Enabled: ${bills(policy.on)}. ${count(policy.unknown_spend)} incomplete background totals. Background charges count even when the main bill is zero.` : "");
+    detail("trial-bills", policy?.off && policy.on ? `Main-agent bills without the cap. Off: ${bills(policy.off)}. Enabled: ${bills(policy.on)}. ${count(policy.unknown_spend)} incomplete background totals. Background charges count even when the main bill is zero.` : "");
     const labels = {lookup:"Lookups",repair:"Self-corrections",check:"Checks",advice:"Disputed advice",other:"Other calls"};
-    write("trial-work", Object.entries(labels).flatMap(([key,label]) => {
+    detail("trial-work", Object.entries(labels).flatMap(([key,label]) => {
       const q = trial?.work?.[key];
       return valid(q) ? [`${label}: ${range(q)} (${count(q.gaps)} incomplete).`] : [];
     }).join(" "));
     const shares = Object.entries(trial?.watch || {}).map(([key,p]) => `${key}: ${Math.round(100*p)}%`);
-    write("trial-watch", !trial ? "" : shares.length ? `Watch shares: ${shares.join(" · ")}` : "No adaptive draws in this period.");
+    detail("trial-watch", !trial ? "" : shares.length ? `Watch shares: ${shares.join(" · ")}` : "No adaptive draws in this period.");
   }
   function renderUtility(rep, current) {
     const checking = data.estimate?.cache === "checking";

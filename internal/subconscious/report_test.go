@@ -930,6 +930,44 @@ func TestEstimateCLIRefreshWritesTheCache(t *testing.T) {
 	}
 }
 
+func TestPrintEstimateRepeatedLookIntervals(t *testing.T) {
+	dollars := scoreRange{Low: -12.3456, High: 3.125}
+	acceptance := scoreRange{Low: -.125, High: .0325}
+	const dollarLine = "Capped policy effect: -12.3456 to 3.1250 USD per cluster."
+	const acceptanceLine = "Cohort acceptance, enabled minus off: -12.50 to 3.25 percentage points (6 incomplete cohorts)."
+	for _, tt := range []struct {
+		name                       string
+		dollars, acceptance        scoreRange
+		wantDollar, wantAcceptance string
+	}{
+		{"no conflict", dollars, acceptance, dollarLine, acceptanceLine},
+		{"capped effect conflict", scoreRange{Low: -50, High: 50, EmptyIntersection: true}, acceptance,
+			"Capped policy effect: -50.0000 to 50.0000 USD per cluster (bounds conflict; showing full range).", acceptanceLine},
+		{"acceptance conflict", dollars, scoreRange{Low: -1, High: 1, EmptyIntersection: true}, dollarLine,
+			"Cohort acceptance, enabled minus off: -100.00 to 100.00 percentage points (6 incomplete cohorts) (bounds conflict; showing full range)."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := estimateReport{Continuous: continuousReport{
+				Limit:      100,
+				Net:        &trialResult{Low: -4, High: 7, Radius: 2, Gaps: 3, Sequence: &tt.dollars},
+				Acceptance: &acceptanceContrast{Gaps: 6, Sequence: tt.acceptance},
+			}}
+			var out bytes.Buffer
+			if err := printEstimate(&out, rep); err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(out.String(), "\n")
+			for _, want := range []string{tt.wantDollar, tt.wantAcceptance,
+				"Exploratory policy contrast (USD per cluster, capped at 100.00): -4.0000 to 7.0000 before sampling uncertainty; fixed-look 95% radius 2.0000, 3 incomplete. Not a trusted N.",
+			} {
+				if !slices.Contains(lines, want) {
+					t.Errorf("missing line %q in:\n%s", want, out.String())
+				}
+			}
+		})
+	}
+}
+
 // TestSettleRefreshesTheCacheAfterOutcomes: the detached settle run rewrites
 // estimate.json only when it wrote an outcome.
 func TestSettleRefreshesTheCacheAfterOutcomes(t *testing.T) {

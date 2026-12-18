@@ -374,6 +374,10 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("system-n").textContent, "+$2.50 (+$1.50 to +$3.50)");
   assert.match(renderedText($("utility-math")), /\+\$4.00.*−\$1.50/);
   assert.match($("trial-net").textContent, /-\$4.00 to \$0.00.*-\$16.00 to \+\$12.00/);
+  assert.match($("trial-net").textContent, /With sampling uncertainty \(95% single-look interval\): -\$16\.00 to \+\$12\.00\. Not a verified saving\.$/);
+  assert.match($("trial-coverage").textContent, /^9 off and 81 enabled.*The single-look calculation assumes independent clusters and fixed probabilities\. Lower spending/);
+  assert.doesNotMatch($("trial-net").textContent, /repeated looks|bounds conflict/);
+  assert.doesNotMatch($("trial-coverage").textContent, /Repeated looks/);
   assert.match($("trial-work").textContent, /Lookups: \+\$1.00/);
   assert.match($("trial-watch").textContent, /test\/prompt: 50%/);
   poll();
@@ -386,8 +390,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   await flush();
   assert.match($("connection").textContent, /Records changing/);
   assert.doesNotMatch($("system-n").textContent, /2\.50/);
-  assert.equal($("trial-uncapped").textContent, "");
-  assert.equal($("trial-quality").textContent, "");
+  for (const id of ["trial-uncapped", "trial-quality", "trial-coverage", "trial-bills", "trial-work", "trial-watch"]) assert.equal($(id).textContent, "", id);
   poll();
   assert.equal(requests.at(-1), busy);
   await advance(4700);
@@ -412,6 +415,10 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal(requests.length, requestCount + 1);
   assert.equal(requests.at(-1).options.headers["If-None-Match"], undefined);
   await succeed(requests.at(-1), true, 0, { estimate: {cache:"current",report:sample} });
+  assert.match($("trial-net").textContent, /With sampling uncertainty \(95% interval for repeated looks\): -\$10\.00 to \+\$9\.00\. Not a verified saving\.$/);
+  assert.match($("trial-coverage").textContent, /Repeated looks assume a fixed start and horizon.*Each interval covers one outcome, not all outcomes together\./);
+  assert.doesNotMatch($("trial-net").textContent, /single-look|bounds conflict/);
+  assert.doesNotMatch($("trial-coverage").textContent, /single-look/);
   poll();
   requests.at(-1).resolve({status:202,ok:true,headers:{get: () => "5"}});
   await flush();
@@ -509,6 +516,20 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
     await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample}});
     assert.equal($("trial-uncapped").textContent, text);
   }
+  const conflict = "; bounds conflict; showing full range";
+  for (const cache of ["current", "checking"]) {
+    for (const [netFlag, qualityFlag] of [[false, false], [true, false], [false, true], [true, true], [false, false]]) {
+      sample.continuous.net.anytime_95 = {low:-10, high:9, ...(netFlag && {empty_intersection:true})};
+      sample.continuous.acceptance.anytime_95 = {low:-0.125, high:0.03, ...(qualityFlag && {empty_intersection:true})};
+      poll();
+      await succeed(requests.at(-1), true, 0, {estimate:{cache, report:sample}});
+      const snapshot = cache === "checking" ? "Saved snapshot · validation pending. " : "";
+      const label = `${cache} net=${netFlag} quality=${qualityFlag}`;
+      assert.equal($("trial-net").textContent, `${snapshot}Exploratory net per cluster, bills capped at $100.00: -$4.00 to $0.00 allowing for missing costs. With sampling uncertainty (95% interval for repeated looks${netFlag ? conflict : ""}): -$10.00 to +$9.00. Not a verified saving.`, label);
+      assert.equal($("trial-quality").textContent, `${snapshot}Task acceptance, enabled minus off: -12.5 to +3 percentage points (separate 95% interval for repeated looks${qualityFlag ? conflict : ""}; 6 incomplete cohorts).`, label);
+      for (const id of ["trial-uncapped", "trial-coverage", "trial-bills", "trial-work", "trial-watch"]) assert.doesNotMatch($(id).textContent, /bounds conflict/, label + " " + id);
+    }
+  }
   for (const [label, evidence] of [
     ["numeric zero", { workspaces: 5, "largest workspace share": 0.2, "scoped to this deployment": 0 }],
     ["absent key", { workspaces: 5, "largest workspace share": 0.2 }],
@@ -573,9 +594,36 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.match($("trial-uncapped").textContent, /^Saved snapshot · validation pending\..*unbounded/);
   assert.match($("trial-net").textContent, /repeated looks.*-\$10.00 to \+\$9.00/);
   assert.match($("trial-quality").textContent, /^Saved snapshot · validation pending/);
+  const saved = /^Saved snapshot · validation pending\. /;
+  assert.match($("trial-coverage").textContent, /^Saved snapshot · validation pending\. 9 off and 81 enabled.*Repeated looks assume/);
+  assert.match($("trial-bills").textContent, /^Saved snapshot · validation pending\. Main-agent bills without the cap\. Off: 4 zero/);
+  assert.equal($("trial-work").textContent, "Saved snapshot · validation pending. Lookups: +$1.00 (0 incomplete).");
+  assert.equal($("trial-watch").textContent, "Saved snapshot · validation pending. Watch shares: test/prompt: 50%");
   assert.equal(texts($("utility-components").children.find((row) => texts(row)[0] === "− Main-agent attention"))[2], "Not separately billed");
   assert.equal($("cost-rows").children[0].children[2].textContent, "No complete costs");
   assert.doesNotMatch(renderedText($("observed")), /\$0.00/);
+  const full = sample.continuous;
+  sample.continuous = {...full, net:{...full.net, uncapped:undefined}, acceptance:undefined, policy:undefined, work:{}, watch:{}};
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"checking",report:sample},progress});
+  for (const id of ["trial-uncapped", "trial-quality", "trial-bills", "trial-work"]) assert.equal($(id).textContent, "", id);
+  assert.match($("trial-net").textContent, saved);
+  assert.match($("trial-coverage").textContent, saved);
+  assert.equal($("trial-watch").textContent, "Saved snapshot · validation pending. No adaptive draws in this period.");
+  sample.continuous = full;
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"current",report:sample},progress});
+  assert.match($("trial-net").textContent, /^Exploratory net/);
+  assert.equal($("trial-work").textContent, "Lookups: +$1.00 (0 incomplete).");
+  assert.equal($("trial-watch").textContent, "Watch shares: test/prompt: 50%");
+  for (const id of ["trial-uncapped", "trial-quality", "trial-coverage", "trial-bills"]) assert.doesNotMatch($(id).textContent, /^Saved snapshot/, id);
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"checking",report:sample},progress});
+  assert.match($("trial-work").textContent, saved);
+  poll();
+  await succeed(requests.at(-1), true, 0, {estimate:{cache:"stale",reason:"inputs changed",report:sample},progress});
+  assert.equal($("trial-net").textContent, "Waiting for a validated comparison.");
+  for (const id of ["trial-uncapped", "trial-quality", "trial-coverage", "trial-bills", "trial-work", "trial-watch"]) assert.equal($(id).textContent, "", id);
   $("tab-activity").events.click();
   assert.equal($("panel-estimate").hidden,true);
   $("tab-activity").events.keydown({ key: "ArrowRight" });
