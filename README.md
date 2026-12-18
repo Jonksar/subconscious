@@ -74,7 +74,7 @@ replace `subconscious` in each command with the quoted absolute path to the bina
 | `subconscious revive NAME` | Bring a retired sub-mind back |
 | `subconscious eval FILE` | Run an eval set against the decision bar |
 | `subconscious utility` | Report recorded spend and comparable decision evidence; [price, record and replay](docs/inventor-utility.md#record-and-replay-comparable-decisions) |
-| `subconscious estimate [--refresh] [--json]` | Print the experiment's estimate: the system saving N and each rule's G, C and U with intervals, whether each is trusted and what blocks it, every check, and coverage and pricing; `--refresh` also writes the dashboard's cache; `--checks` prints the checks alone |
+| `subconscious estimate [--refresh] [--json]` | Print the experiment's estimate: the system saving N and each rule's G, C and U with intervals, whether each is trusted and what blocks it, every check, and coverage and pricing, plus the [exploratory policy comparison](docs/inventor-utility.md#continuous-randomized-comparison); `--refresh` also writes the dashboard's cache; `--checks` prints the checks alone |
 | `subconscious experiment show [SESSION\|--audit]` | Inspect recorded assignments and tasks, or audit cluster replay; [observation rules](docs/how-it-works.md#sessions-segments-and-tasks) |
 | `subconscious settle [--dry-run\|--reconcile DAYS]` | Settle ended outcomes, preview them, or reconcile recorded spend; [details](docs/how-it-works.md#checking-that-it-earns-its-cost) |
 | `subconscious inventor` | Inspect, run and explicitly admit optional inventor candidates; [runbook](docs/inventor-utility.md#run-the-inventor) |

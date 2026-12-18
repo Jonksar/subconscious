@@ -10,13 +10,17 @@ For assignment i let h be its recorded probability of being off. The signed scor
 
 A positive censored bill proves positivity but not final cost. A censored zero proves neither. Zero, positive and missing counts partition main bills by **completeness**, whereas `positive_share_low` and `positive_share_high` bound weighted positivity using any conclusive partial evidence. Unknown main or background costs suppress their corresponding means. A truncated charge remains a floor even if the shorter window was fully billed. Neither retrospective estimates nor later price proofs silently change settled rows.
 
+These diagnostics parse `usd`, `spend_usd` and `known_spend_usd` independently, so a malformed field does not discard another field's valid amount. A valid full background total takes precedence over a known-spend floor. Without a valid full total, a valid `known_spend_usd` remains a floor, not a complete bill. This diagnostic parsing does not change adaptive watch allocation, which retains its legacy bill parser.
+
 ## Why a sequence instead of another fixed-look interval?
 
 A dashboard invites repeated looks. For each assignment let X be the signed score after limiting the combined bill to $100 **before weighting**, then dividing by $100. Its support is [−1,(1−h)/h]. The target is the running mean of its conditional expectations m, returned in dollars. Since each potential normalized bill lies in [0,1], m lies in [−(1−h),1−h]. The uncapped effect can be very different; the interval does not cover it.
 
-For fixed signed λ with positive factors on the entire support, (1+λX)/(1+λm) has conditional expectation one. The product is a nonnegative martingale. By Ville's inequality, with error probability at most δ, that product ever reaches 1/δ. On the complementary event, the arithmetic mean of (1+λm) is at least the geometric mean of (1+λX) times δ^(1/n). Inverting gives a lower bound for positive λ and an upper bound for negative λ. Unknown bills use the endpoint making each numerator smaller. The resulting bounds enclose the complete-data calculation regardless of why records went missing, provided the floors are valid.
+For fixed signed λ with positive factors on the entire support, (1+λX)/(1+λm) has conditional expectation one. The product is a nonnegative martingale. By Ville's inequality, with error probability at most δ, that product ever reaches 1/δ. On the complementary event, AM-GM implies that the arithmetic mean of (1+λm) is at least the geometric mean of (1+λX) times δ^(1/n). Inverting gives a lower bound for positive λ and an upper bound for negative λ. Unknown bills use the endpoint making each numerator smaller. The resulting bounds enclose the complete-data calculation regardless of why records went missing, provided the floors are valid.
 
 Use λ = ±2^−(j+1) for j=0,…,23, with δ=0.025/((j+1)(j+2)) per sign. The union bound costs at most 5%. Discard negative bets before the first assignment for which the largest possible off score would make the factor nonpositive. This depends on h, never on the realized arm. Intersect with known support; an empty intersection is flagged and returns full support. `anytime_95` is marginal per outcome, not simultaneous across outcomes, rules, restarts or thresholds selected after inspecting results.
+
+Only `net` and `acceptance` expose `anytime_95`. The `work` comparisons retain their missing-data ranges and fixed-look radii.
 
 ## Quality has its own outcome
 
