@@ -78,8 +78,16 @@ func TestDashboardSlowScanRestsWithoutExtendingTrust(t *testing.T) {
 			t.Fatalf("unchanged: %s", got.Cache)
 		}
 		contractFile(t, filepath.Join(root, "p", "s1.jsonl"), "{}\n")
-		if got := dashboardValidationBody(t, handler); got.Cache != "checking" || scans.Load() != 1 || got.Report.System.N.Status == statusTrusted {
-			t.Fatal("served trust or started a second scan during rest")
+		if got := dashboardValidationBody(t, handler); got.Cache != "checking" || scans.Load() != 1 || got.Report.System.N.Status == statusTrusted || !got.LastMatch {
+			t.Fatal("lost the prior match, served trust or started a second scan during rest")
+		}
+		replacement := a.storedEstimate().Report
+		replacement.Continuous.Pending++
+		if err := writeJSON(a.estimatePath(), replacement); err != nil {
+			t.Fatal(err)
+		}
+		if got := dashboardValidationBody(t, handler); got.LastMatch || got.Cache != "checking" {
+			t.Fatal("replacement inherited a prior match")
 		}
 		time.Sleep(15 * time.Second)
 		if got := dashboardValidationBody(t, handler); got.Cache != "current" || scans.Load() != 2 {
@@ -457,8 +465,8 @@ func TestDashboardExpiredEstimateTimeoutRemovesTrust(t *testing.T) {
 	rep := a.storedEstimate().Report
 	now = seconds(rep.Generated.Add(rep.Window[1].Sub(rep.Window[0])))
 	got := dashboardValidationBody(t, handler)
-	if got.Cache != "checking" || got.Report.System.N.Status != statusUnknown {
-		t.Fatalf("expired validation timeout retained trust: %+v", got)
+	if got.Cache != "checking" || got.Report.System.N.Status != statusUnknown || got.LastMatch {
+		t.Fatalf("expired validation timeout retained trust or a match: %+v", got)
 	}
 	close(release)
 	if got := dashboardValidationBody(t, handler); got.Cache != "stale" || got.Reason != "estimate generation falls outside the report window" {

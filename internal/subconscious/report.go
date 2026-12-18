@@ -769,9 +769,10 @@ func (a app) refreshEstimate(opts reportOptions) (estimateReport, error) {
 
 // cachedEstimate serves stored estimates without fitting in the request.
 type cachedEstimate struct {
-	Report *estimateReport `json:"report"`
-	Cache  string          `json:"cache"` // missing, unreadable, stale, checking, current
-	Reason string          `json:"reason,omitempty"`
+	LastMatch bool            `json:"last_match,omitempty"`
+	Report    *estimateReport `json:"report"`
+	Cache     string          `json:"cache"` // missing, unreadable, stale, checking, current
+	Reason    string          `json:"reason,omitempty"`
 }
 
 func (a app) storedEstimate() cachedEstimate {

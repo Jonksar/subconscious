@@ -322,7 +322,10 @@ unbounded on one or both sides. New reports include a separate cohort-acceptance
 counts of zero, positive and incomplete main bills by arm, plus incomplete background totals.
 See [policy inference](policy-inference.md) for their interpretation. While `checking`, all displayed
 comparison details are labelled as saved snapshots pending validation. A stale cache hides the comparison.
-The separate first-insertion amount appears only with a current cache and uses the saved display window.
+If the last completed input check matched exactly the same unexpired report but live files changed,
+`last_match` marks that historical result. The dashboard can then show saved work and first-insertion
+amounts while rechecking. A different report, an expired report or a failed check loses that marker.
+The marker never authorizes trusted savings, rule decisions or a claim that the latest inputs match.
 
 Net savings per cluster shows N and its 90% interval only when the cache is current and the system
 and N are trusted. Otherwise the dashboard explains what prevents a savings claim. When complete

@@ -242,7 +242,7 @@
     const bound = Number.isFinite(u.high) ? `at most ${signedMoney(u.high)}` : Number.isFinite(u.low) ? `at least ${signedMoney(u.low)}` : "unbounded in both directions";
     return `Uncapped experimental score per cluster: ${bound} before sampling uncertainty · ${count(u.gaps)} incomplete bills.`;
   }
-  function renderTrial(trial, checking) {
+  function renderTrial(trial, checking, matched) {
     const net = trial?.net;
     const uncapped = uncappedScore(net?.uncapped);
     const sequence = net?.anytime_95;
@@ -250,7 +250,8 @@
     const available = valid(net) && (repeated || (Number.isFinite(net.radius) && net.radius >= 0));
     const estimate = repeated ? range(sequence) : available ? range({low:net.low-net.radius,high:net.high+net.radius}) : "";
     const method = repeated ? "95% interval for repeated looks" + conflict(sequence) : "95% single-look interval";
-    const prefix = checking ? "Saved snapshot · validation pending. " : "";
+    const prefix = matched ? "Saved snapshot · last check matched; live changes pending. " :
+      checking ? "Saved snapshot · validation pending. " : "";
     const detail = (id, text) => write(id, text && prefix + text);
     detail("trial-uncapped", uncapped);
     write("trial-net", available ? `${prefix}Exploratory net per cluster, bills capped at ${money(trial.limit)}: ${range(net)} allowing for missing costs. With sampling uncertainty (${method}): ${estimate}. Not a verified saving.` :
@@ -274,7 +275,8 @@
   function renderUtility(rep, current) {
     const checking = data.estimate?.cache === "checking";
     const trial = current || checking ? rep?.continuous : null;
-    renderTrial(trial, checking);
+    const matched = checking && data.estimate.last_match === true;
+    renderTrial(trial, checking, matched);
     const system = rep?.system, cov = rep?.acceptance?.coverage, notes = data.effects;
     const days = rep?.experiment?.settings?.horizon_days, arms = system?.clusters_per_arm;
     write("utility-window", arms && days ? `Saved comparison · ${days}-day horizon · ${count(arms.holdout)} off / ${count(arms["non-holdout"])} enabled` : "");
@@ -306,9 +308,10 @@
       coverage.push(`${label}: ${number(signals)} ${signals === 1 ? "signal" : "signals"}, ${bills}.`);
       if (!benefit && calls && calls < signals) context.push(`${label}: ${bills}; ${number(signals)} cases recorded in total.`);
       const [bucket, activity] = markers[key];
-      const q = current && trial?.work?.[bucket];
+      const q = (current || matched) && trial?.work?.[bucket];
+      const name = matched ? `Saved ${activity.toLowerCase()}` : activity;
       const review = notes?.assessed ? amount : "Not assessed";
-      return record(title, detail, valid(q) ? `${activity}: ${range(q)} per cluster · ${review}` : review);
+      return record(title, detail, valid(q) ? `${name}: ${range(q)} per cluster · ${review}` : review);
     });
     if (notes?.price_error) context.push("Historical dollar evidence could not be read.");
     write("effect-prices", context.join(" "));
@@ -326,8 +329,8 @@
       if (notes.missing_text) attention += ` · ${count(notes.missing_text)} missing text`;
     }
     write("effect-counts", `${notes?.assessed ? coverage.join(" ") + " " : ""}Note length: ${attention}.`);
-    const first = current ? trial?.attention : null;
-    const insertion = first?.priced > 0 ? `${money(first.usd)} estimated · ${count(first.priced)} of ${count(first.messages)} messages` : "Not separately billed";
+    const first = current || matched ? trial?.attention : null;
+    const insertion = first?.priced > 0 ? `${matched ? "Saved estimate: " : ""}${money(first.usd)} estimated · ${count(first.priced)} of ${count(first.messages)} messages` : "Not separately billed";
     rows.push(record("− Main-agent attention", "First insertion in the saved window, already in main-agent spend.", insertion),
       record("− Operating costs", "Watching triggers, researching and combining notes for delivery.", costEvidence("operating")),
       record("− Learning costs", "Linked reviews, withheld research and late binding.", costEvidence("learning")));
