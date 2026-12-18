@@ -6,6 +6,22 @@ import (
 	"testing"
 )
 
+func TestContinuousMissingChargeSensitivity(t *testing.T) {
+	var b costTrial
+	b.add(true, .25, 1, false)
+	b.add(true, .5, 0, false)
+	b.add(false, .5, 120, false)
+	b.add(false, .75, 3, true)
+	u := b.result().Uncapped
+	if u.Low != nil || u.High != nil || u.Sensitivity == nil {
+		t.Fatalf("missing sides %+v", u)
+	}
+	s := u.Sensitivity
+	if s.Off != 2 || s.On != 1 || s.OffWeight != 1 || s.OnWeight != .25 || s.Recorded != -30 {
+		t.Fatalf("sensitivity %+v", s)
+	}
+}
+
 func TestContinuousUncapped(t *testing.T) {
 	var b costTrial
 	b.add(true, .25, 100, true)

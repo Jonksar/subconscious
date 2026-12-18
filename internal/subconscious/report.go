@@ -714,7 +714,7 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/continuous/v9")
+	_ = enc.Encode("estimate/continuous/v10")
 	_ = enc.Encode(trial)
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
@@ -966,6 +966,12 @@ func printEstimate(w io.Writer, rep estimateReport) error {
 			fmt.Fprintf(tw, "Cohort acceptance, enabled minus off: %.2f to %.2f percentage points (%d incomplete cohorts)%s.\n", 100*q.Sequence.Low, 100*q.Sequence.High, q.Gaps, boundsConflictNote(q.Sequence))
 		}
 		fmt.Fprintf(tw, "Exploratory policy contrast (USD per cluster, capped at %.2f): %.4f to %.4f before sampling uncertainty; fixed-look 95%% radius %.4f, %d incomplete. Not a trusted N.\n", rep.Continuous.Limit, n.Low, n.High, n.Radius, n.Gaps)
+	}
+	if d := rep.Continuous.Delivery; d != nil && d.Invalid > 0 {
+		fmt.Fprintf(tw, "First eligible rule: comparison unavailable (%d invalid delivery records).\n", d.Invalid)
+	} else if d != nil && d.Main != nil {
+		ci := d.Main.Sequence
+		fmt.Fprintf(tw, "First eligible rule: %d allowed, %d withheld; capped main-agent reduction per eligible cluster %.4f to %.4f USD (95%% repeated-look interval%s). Excludes background costs.\n", d.Allowed, d.Withheld, ci.Low, ci.High, boundsConflictNote(ci))
 	}
 	s := rep.System
 	fmt.Fprintf(tw, "\nN (USD per cluster)\t%s\t%s\t\n", formatNumber(s.N), s.Status)
