@@ -14,7 +14,7 @@ import (
 const trialLimit = 100.0
 
 type costTrial struct {
-	sequence               scoreSequence
+	sequence               *scoreSequence
 	off, on, gaps, clipped int
 	low, high, rangeSq     float64
 	mean                   float64
@@ -64,7 +64,9 @@ func (b *costTrial) add(off bool, p, usd float64, complete bool) {
 	}
 	b.low += lo
 	b.high += hi
-	b.sequence.add(p, lo/trialLimit, hi/trialLimit)
+	if b.sequence != nil {
+		b.sequence.add(p, lo/trialLimit, hi/trialLimit)
+	}
 	b.rangeSq += math.Pow(trialLimit/p, 2)
 	// Missing enabled charges can only lower the score; missing off charges
 	// can only raise it. This remains true above the restricted bill cap.
@@ -94,10 +96,14 @@ func (b costTrial) result() *trialResult {
 	}
 	// Fixed-look Hoeffding radius conditional on a fixed design and no spillover.
 	// This is a precision diagnostic, never a repeated-look decision boundary.
-	ci := b.sequence.bounds(n)
-	ci.Low *= trialLimit
-	ci.High *= trialLimit
-	return &trialResult{Sequence: &ci, Uncapped: u, Off: b.off, On: b.on, Gaps: b.gaps, Clipped: b.clipped, Low: b.low / n, High: b.high / n, Radius: math.Sqrt(b.rangeSq*math.Log(40)/2) / n}
+	r := &trialResult{Uncapped: u, Off: b.off, On: b.on, Gaps: b.gaps, Clipped: b.clipped, Low: b.low / n, High: b.high / n, Radius: math.Sqrt(b.rangeSq*math.Log(40)/2) / n}
+	if b.sequence != nil {
+		ci := b.sequence.bounds(n)
+		ci.Low *= trialLimit
+		ci.High *= trialLimit
+		r.Sequence = &ci
+	}
+	return r
 }
 
 type workKind uint8
@@ -277,26 +283,67 @@ type trialParts struct {
 	priced, billed bool
 }
 
+func matchingPartialWindow(start, bill settleRow, horizon float64) bool {
+	w := bill.extra.Window
+	truncated := bill.extra.Status == statusCensored || bill.extra.Status == statusMissing
+	return truncated && start.Holdout != nil && bill.Holdout != nil && *bill.Holdout == *start.Holdout && len(w) == 2 && math.Abs(w[0]-start.At) <= .01 && w[1] >= w[0] && w[1] <= start.At+horizon+.01
+}
+
+func censoredTrialFloor(bill settleRow) float64 {
+	var floor struct {
+		USD *float64 `json:"usd"`
+	}
+	if json.Unmarshal(bill.raw, &floor) == nil && floor.USD != nil && money(*floor.USD) {
+		return *floor.USD
+	}
+	return 0
+}
+
 func trialBill(start, bill settleRow, horizon float64) (float64, bool, bool) {
-	v := readTrialParts(start, bill, horizon)
-	return v.main + v.spend, v.priced && v.billed, v.priced
+	partial := matchingPartialWindow(start, bill, horizon)
+	if !partial && (bill.extra.Status != statusComplete || !matchingWindow(start, bill, horizon)) {
+		return 0, false, false
+	}
+	var total float64
+	var main bool
+	if partial && bill.extra.Status == statusCensored {
+		total = censoredTrialFloor(bill)
+	}
+	if bill.extra.Status == statusComplete && bill.OutcomeStatus == statusComplete {
+		var cost struct {
+			USD   *float64 `json:"usd"`
+			Spend *float64 `json:"spend_usd"`
+		}
+		if json.Unmarshal(bill.raw, &cost) == nil && cost.USD != nil && money(*cost.USD) {
+			total, main = *cost.USD, true
+		}
+	}
+	if *start.Holdout {
+		return total, main, main
+	}
+	var spend struct {
+		Full  *float64 `json:"spend_usd"`
+		Known float64  `json:"known_spend_usd"`
+	}
+	if json.Unmarshal(bill.raw, &spend) == nil {
+		if spend.Full != nil && money(*spend.Full) {
+			return total + *spend.Full, main, main
+		}
+		if money(spend.Known) {
+			total += spend.Known
+		}
+	}
+	return total, false, main
 }
 
 func readTrialParts(start, bill settleRow, horizon float64) trialParts {
-	w := bill.extra.Window
-	truncated := bill.extra.Status == statusCensored || bill.extra.Status == statusMissing
-	partial := truncated && start.Holdout != nil && bill.Holdout != nil && *bill.Holdout == *start.Holdout && len(w) == 2 && math.Abs(w[0]-start.At) <= .01 && w[1] >= w[0] && w[1] <= start.At+horizon+.01
+	partial := matchingPartialWindow(start, bill, horizon)
 	if !partial && (bill.extra.Status != statusComplete || !matchingWindow(start, bill, horizon)) {
 		return trialParts{}
 	}
 	var v trialParts
 	if partial && bill.extra.Status == statusCensored {
-		var floor struct {
-			USD *float64 `json:"usd"`
-		}
-		if json.Unmarshal(bill.raw, &floor) == nil && floor.USD != nil && money(*floor.USD) {
-			v.main = *floor.USD
-		}
+		v.main = censoredTrialFloor(bill)
 	}
 	v.priced = bill.extra.Status == statusComplete && bill.OutcomeUSD != nil && money(*bill.OutcomeUSD)
 	if v.priced {
@@ -307,15 +354,16 @@ func readTrialParts(start, bill settleRow, horizon float64) trialParts {
 		return v
 	}
 	var spend struct {
-		Full  *float64 `json:"spend_usd"`
-		Known float64  `json:"known_spend_usd"`
+		Full  json.RawMessage `json:"spend_usd"`
+		Known json.RawMessage `json:"known_spend_usd"`
 	}
 	if json.Unmarshal(bill.raw, &spend) == nil {
-		if spend.Full != nil && money(*spend.Full) {
-			v.spend = *spend.Full
+		var full, known *float64
+		if json.Unmarshal(spend.Full, &full) == nil && full != nil && money(*full) {
+			v.spend = *full
 			v.billed = bill.extra.Status != statusCensored && matchingWindow(start, bill, horizon)
-		} else if money(spend.Known) {
-			v.spend = spend.Known
+		} else if json.Unmarshal(spend.Known, &known) == nil && known != nil && money(*known) {
+			v.spend = *known
 		}
 	}
 	return v
@@ -343,7 +391,7 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 			costs[r.Cluster] = r
 		}
 	}
-	var net costTrial
+	net := costTrial{sequence: &scoreSequence{}}
 	var policy policyEvidence
 	var work [5]costTrial
 	seen := map[string]bool{}

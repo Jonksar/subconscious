@@ -69,24 +69,76 @@ func TestPolicySettledRows(t *testing.T) {
 		return continuousEstimate(rows, &settleIndex{in: settleInput{now: 30, set: clusterSettings{Horizon: 10}}}, 0, nil)
 	}
 	for _, test := range []struct {
-		fields    string
-		unknown   int
-		low, high float64
+		fields      string
+		unknown     int
+		mainMissing int
+		low, high   float64
+		spendMean   float64
+		netHigh     float64
 	}{
-		{`"window":[11,21],"status":"complete","usd":0,"spend_usd":2`, 0, 0, 0},
-		{`"window":[11,21],"status":"missing","spend_usd":2`, 0, 0, 1},
-		{`"window":[11,16],"status":"missing","spend_usd":2`, 1, 0, 1},
-		{`"window":[11,16],"status":"censored","usd":1,"spend_usd":1`, 1, 1, 1},
-		{`"window":[11,16],"status":"censored","usd":0,"spend_usd":2`, 1, 0, 1},
-		{`"window":[11,21],"status":"complete","usd":2,"spend_usd":"bad"`, 1, 1, 1},
+		{`"window":[11,21],"status":"complete","usd":0,"spend_usd":2`, 0, 0, 0, 0, 1, 3.5},
+		{`"window":[11,21],"status":"missing","spend_usd":2`, 0, 1, 0, 1, 1, 3.5},
+		{`"window":[11,16],"status":"missing","spend_usd":2`, 1, 1, 0, 1, 0, 3.5},
+		{`"window":[11,16],"status":"censored","usd":1,"spend_usd":1`, 1, 1, 1, 1, 0, 3.5},
+		{`"window":[11,16],"status":"censored","usd":0,"spend_usd":2`, 1, 1, 0, 1, 0, 3.5},
+		{`"window":[11,21],"status":"complete","usd":2,"spend_usd":"bad"`, 1, 0, 1, 1, 0, 3.5},
+		{`"window":[11,21],"status":"complete","usd":17,"spend_usd":3,"known_spend_usd":"bad"`, 0, 0, 1, 1, 1.5, -5.5},
+		{`"window":[11,21],"status":"complete","usd":17,"spend_usd":"bad","known_spend_usd":3`, 1, 0, 1, 1, 0, -5.5},
+		{`"window":[11,21],"status":"complete","usd":"bad","spend_usd":3`, 0, 1, 0, 1, 1.5, 3},
+		{`"window":[11,21],"status":"complete","usd":17,"spend_usd":0,"known_spend_usd":"bad"`, 0, 0, 1, 1, 0, -4},
+		{`"window":[11,21],"status":"complete","usd":17,"spend_usd":"bad","known_spend_usd":0`, 1, 0, 1, 1, 0, -4},
+		{`"window":[11,21],"status":"missing","spend_usd":3,"known_spend_usd":"bad"`, 0, 1, 0, 1, 1.5, 3},
+		{`"window":[11,16],"status":"censored","usd":1,"spend_usd":"bad","known_spend_usd":3`, 1, 1, 1, 1, 0, 2.5},
 	} {
 		rows = rows[:3]
 		appendRow(`{"event":"outcome_settled","cluster":"b","kind":"system_cost","holdout":false,` + test.fields + `}`)
 		r := run()
 		p := r.Policy
 		u := r.Net.Uncapped
-		if p.UnknownSpend != test.unknown || p.On.ShareLow != test.low || p.On.ShareHigh != test.high || u.High == nil || *u.High != 3.5 || (p.Net != nil) != (u.Gaps == 0) || (p.Net != nil && *p.Net != 3.5) {
-			t.Fatalf("%s: %+v %+v", test.fields, p, u)
+		complete := test.mainMissing == 0 && test.unknown == 0
+		wantLow := -45.5
+		if complete {
+			wantLow = test.netHigh
+		}
+		if p.UnknownSpend != test.unknown || p.On.Missing != test.mainMissing || p.On.ShareLow != test.low || p.On.ShareHigh != test.high ||
+			(p.Spend == nil) != (test.unknown > 0) || p.Spend != nil && *p.Spend != test.spendMean ||
+			(p.MainScore == nil) != (test.mainMissing > 0) || (p.Net != nil) != complete || p.Net != nil && *p.Net != test.netHigh ||
+			r.Net.Low != wantLow || r.Net.High != test.netHigh || u.High == nil || *u.High != test.netHigh || (u.Gaps == 0) != complete {
+			t.Errorf("%s: policy %+v; net %+v", test.fields, p, r.Net)
+		}
+	}
+}
+
+func TestPolicyReportRepeatedLookIntervals(t *testing.T) {
+	var rows []settleRow
+	for i, raw := range []string{
+		`{"event":"cluster_started","at":10,"cluster":"a","holdout":true,"holdout_p":0.5,"draw":0.1}`,
+		`{"event":"cluster_started","at":11,"cluster":"b","holdout":false,"holdout_p":0.5,"draw":0.9}`,
+	} {
+		r, ok := parseSettleRow(i, []byte(raw))
+		if !ok {
+			t.Fatal("bad fixture")
+		}
+		rows = append(rows, r)
+	}
+	r := continuousEstimate(rows, &settleIndex{in: settleInput{now: 30, set: clusterSettings{Horizon: 10}}}, 0, nil)
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Net, Acceptance map[string]json.RawMessage
+		Work            map[string]map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Net["anytime_95"] == nil || report.Acceptance["anytime_95"] == nil {
+		t.Errorf("net or acceptance omitted its repeated-look interval: %s", data)
+	}
+	for _, key := range []string{"lookup", "check", "repair", "other", "advice"} {
+		if work := report.Work[key]; work["low"] == nil || work["anytime_95"] != nil {
+			t.Errorf("%s should have fixed-look bounds only: %v", key, work)
 		}
 	}
 }
@@ -123,7 +175,8 @@ func TestPolicyAcceptance(t *testing.T) {
 }
 
 func TestPolicySequential(t *testing.T) {
-	var b, partial costTrial
+	b := costTrial{sequence: &scoreSequence{}}
+	partial := costTrial{sequence: &scoreSequence{}}
 	for range 5000 {
 		b.add(true, .5, 10, true)
 		b.add(false, .5, 2, true)
@@ -134,7 +187,7 @@ func TestPolicySequential(t *testing.T) {
 	if !(a.Low > 0 && a.Low < 4 && a.High > 4 && a.High < 5 && c.Low < 0 && c.High == a.High) {
 		t.Fatalf("full %+v partial %+v", a, c)
 	}
-	var extreme costTrial
+	extreme := costTrial{sequence: &scoreSequence{}}
 	extreme.add(true, .001, 100, false)
 	extreme.add(false, .999, 0, false)
 	if _, err := json.Marshal(extreme.result()); err != nil {
@@ -150,7 +203,7 @@ func TestPolicyCalibration(t *testing.T) {
 		misses, detect, early := 0, 0, 0
 		var bias float64
 		for range runs {
-			var b costTrial
+			b := costTrial{sequence: &scoreSequence{}}
 			truth, actual := 0., 0.
 			missed := false
 			for i := 1; i <= horizon; i++ {
