@@ -268,10 +268,17 @@ func (a app) liveLocks() map[string]bool {
 	live := make(map[string]bool)
 	ttl := researchTimeout() + 120*time.Second
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".lock") || !entry.Type().IsRegular() {
+		if !strings.HasSuffix(entry.Name(), ".lock") {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
+		if _, followup := followupLockSession(entry.Name()); followup && followupLockPending(path) {
+			live[entry.Name()] = true
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			continue
+		}
 		info, err := entry.Info()
 		if err != nil {
 			continue
@@ -606,12 +613,14 @@ func (a app) noteExpired(row ledgerRow) bool {
 
 func (a app) pruneRuns() {
 	lockDir := filepath.Join(a.state, "running")
-	locks, _ := os.ReadDir(lockDir)
+	locks, err := os.ReadDir(lockDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return
+	}
 	activeLocks, activeSessions := map[string]bool{}, map[string]bool{}
 	for _, entry := range locks {
-		name, followup := strings.CutSuffix(entry.Name(), followupLockSuffix)
-		session, _, named := strings.Cut(name, "+")
-		if followup && named && entry.Type().IsRegular() && liveFollowupLock(filepath.Join(lockDir, entry.Name())) {
+		session, followup := followupLockSession(entry.Name())
+		if followup && followupLockPending(filepath.Join(lockDir, entry.Name())) {
 			activeLocks[entry.Name()] = true
 			activeSessions[session] = true
 		}
@@ -621,8 +630,8 @@ func (a app) pruneRuns() {
 	for _, dir := range dirs {
 		if info, err := dir.Info(); err == nil && dir.IsDir() && time.Since(info.ModTime()) > runTTL {
 			path := filepath.Join(root, dir.Name())
-			var work followupWork
-			if readJSON(filepath.Join(path, "followup.json"), &work) == nil && work.Job == dir.Name() && activeLocks[followupLock(work.Session, work.Agent)] {
+			work, err := readFollowupWork(path)
+			if (err != nil && !errors.Is(err, os.ErrNotExist)) || (err == nil && activeLocks[followupLock(work.Session, work.Agent)]) || a.reviewInProgress(dir.Name()) {
 				continue
 			}
 			_ = os.RemoveAll(path)
@@ -649,7 +658,7 @@ func (a app) pruneRuns() {
 				if err != nil {
 					continue
 				}
-				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil || len(pending) > 0 {
+				if _, err := a.expireFollowups(id, &pending, state.LastStep, ""); err != nil || len(pending) > 0 {
 					continue
 				}
 			}

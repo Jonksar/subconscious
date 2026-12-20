@@ -267,6 +267,19 @@ func (a app) lockReview(id string) (*os.File, error) {
 	return file, nil
 }
 
+func (a app) reviewInProgress(id string) bool {
+	if id == "" || id != safeSession(id) {
+		return false
+	}
+	lock, err := os.OpenFile(filepath.Join(a.state, "review-locks", id+".lock"), os.O_RDWR, 0)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	defer lock.Close()
+	locked, err := tryLockExclusive(lock)
+	return err != nil || !locked
+}
+
 func (a app) reviewInput(id string) (start ledgerRow, note, message string, done bool, err error) {
 	start.Job = id
 	lock, err := a.lockState()
@@ -306,7 +319,7 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 			if err != nil {
 				return start, "", "", false, err
 			}
-			if _, err := a.expireFollowups(start.Session, &pending, state.LastStep); err != nil {
+			if _, err := a.expireFollowups(start.Session, &pending, state.LastStep, id); err != nil {
 				return start, "", "", false, err
 			}
 			if !slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id }) {

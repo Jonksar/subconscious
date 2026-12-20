@@ -42,7 +42,7 @@ func (a app) writeFollowups(session string, pending []followup) error {
 	return writeJSONAtomic(path, pending)
 }
 
-func (a app) expireFollowups(session string, pending *[]followup, lastStep float64) (bool, error) {
+func (a app) expireFollowups(session string, pending *[]followup, lastStep float64, reviewing string) (bool, error) {
 	if pending == nil {
 		return false, nil
 	}
@@ -51,7 +51,7 @@ func (a app) expireFollowups(session string, pending *[]followup, lastStep float
 		var rows []map[string]any
 		var keep []followup
 		for _, f := range *pending {
-			if a.runningFollowup(session, f.Agent, f.Job) {
+			if a.runningFollowup(session, f.Agent, f.Job) || (f.Job != reviewing && a.reviewInProgress(f.Job)) {
 				keep = append(keep, f)
 				continue
 			}
@@ -74,7 +74,7 @@ func (a app) expireFollowups(session string, pending *[]followup, lastStep float
 }
 
 func (a app) scheduleFollowups(session string, pending *[]followup, lastStep float64, tool bool, live func() map[string]bool) (bool, error) {
-	if changed, err := a.expireFollowups(session, pending, lastStep); changed || err != nil {
+	if changed, err := a.expireFollowups(session, pending, lastStep, ""); changed || err != nil {
 		return changed, err
 	}
 	if pending == nil || !tool || followupTurns() <= 0 || !a.learningEnabled() {
@@ -119,18 +119,31 @@ func (a app) startFollowup(session string, pending followup, live func() map[str
 	return true
 }
 
+func readFollowupWork(runDir string) (followupWork, error) {
+	var work followupWork
+	path := filepath.Join(runDir, "followup.json")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return work, err
+	}
+	if !info.Mode().IsRegular() {
+		return work, errors.New("invalid follow-up")
+	}
+	err = readJSON(path, &work)
+	if err == nil && (work.Job != filepath.Base(runDir) || work.Job != safeSession(work.Job) ||
+		work.Session == "" || work.Session != safeSession(work.Session) || !validAgent.MatchString(work.Agent)) {
+		err = errors.New("invalid follow-up")
+	}
+	return work, err
+}
+
 func (a app) runFollowup(runDir string) error {
 	// Wait for the hook to remove this entry from the queue and publish the PID.
 	lock, err := a.lockState()
 	if err != nil {
 		return err
 	}
-	var work followupWork
-	err = readJSON(filepath.Join(runDir, "followup.json"), &work)
-	if err == nil && (work.Job != filepath.Base(runDir) || work.Job != safeSession(work.Job) ||
-		work.Session == "" || work.Session != safeSession(work.Session) || !validAgent.MatchString(work.Agent)) {
-		err = errors.New("invalid follow-up")
-	}
+	work, err := readFollowupWork(runDir)
 	if err != nil {
 		lock.Close()
 		return err
@@ -144,6 +157,10 @@ func (a app) runFollowup(runDir string) error {
 	if !a.learningEnabled() {
 		lock.Close()
 		return nil
+	}
+	if err := a.recoverContract(); err != nil {
+		lock.Close()
+		return err
 	}
 	// A hook may have stopped after spawning us but before saving the queue.
 	pending, err := a.readFollowups(work.Session)
@@ -204,6 +221,9 @@ func (a app) retryFollowup(work followupWork) error {
 	if !a.learningEnabled() {
 		return nil
 	}
+	if err := a.recoverContract(); err != nil {
+		return err
+	}
 	pending, err := a.readFollowups(work.Session)
 	if err != nil {
 		return err
@@ -219,16 +239,32 @@ func (a app) retryFollowup(work followupWork) error {
 }
 
 func (a app) runningFollowup(session, agent, job string) bool {
-	_, statErr := os.Stat(filepath.Join(a.state, "runs", job, "followup.json"))
-	return statErr == nil && liveFollowupLock(filepath.Join(a.state, "running", followupLock(session, agent)))
+	_, err := os.Lstat(filepath.Join(a.state, "runs", job, "followup.json"))
+	return !errors.Is(err, os.ErrNotExist) && followupLockPending(filepath.Join(a.state, "running", followupLock(session, agent)))
 }
 
-func liveFollowupLock(path string) bool {
+func followupLockPending(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	if !info.Mode().IsRegular() {
+		return true
+	}
 	pid, err := lockPID(path)
-	return err == nil && pid > 0 && !processGone(pid)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return pid > 0 && !processGone(pid)
 }
 
 const followupLockSuffix = ".followup.lock"
+
+func followupLockSession(name string) (string, bool) {
+	stem, followup := strings.CutSuffix(name, followupLockSuffix)
+	session, _, named := strings.Cut(stem, "+")
+	return session, followup && named
+}
 
 func followupLock(session, agent string) string {
 	name := strings.TrimSuffix(agentLock(session, agent), ".lock")
