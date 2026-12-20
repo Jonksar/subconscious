@@ -219,17 +219,23 @@ func (a app) retryFollowup(work followupWork) error {
 }
 
 func (a app) runningFollowup(session, agent, job string) bool {
-	pid, err := lockPID(filepath.Join(a.state, "running", followupLock(session, agent)))
 	_, statErr := os.Stat(filepath.Join(a.state, "runs", job, "followup.json"))
-	return err == nil && pid > 0 && !processGone(pid) && statErr == nil
+	return statErr == nil && liveFollowupLock(filepath.Join(a.state, "running", followupLock(session, agent)))
 }
+
+func liveFollowupLock(path string) bool {
+	pid, err := lockPID(path)
+	return err == nil && pid > 0 && !processGone(pid)
+}
+
+const followupLockSuffix = ".followup.lock"
 
 func followupLock(session, agent string) string {
 	name := strings.TrimSuffix(agentLock(session, agent), ".lock")
 	if agent == "research" {
 		name += "+"
 	}
-	return name + ".followup.lock"
+	return name + followupLockSuffix
 }
 
 func (a app) releaseSlot(name string) {

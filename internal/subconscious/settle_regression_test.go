@@ -389,7 +389,12 @@ func TestSettleAfterCleanupExpiresAbandonedFollowup(t *testing.T) {
 		t.Fatal(err)
 	}
 	lock := filepath.Join(f.a.state, "running", followupLock("s1", "research"))
-	if err := f.a.writeState(filepath.Join(f.a.state, "runs", "j1", "followup.json"), followupWork{}); err != nil {
+	run := filepath.Join(f.a.state, "runs", "j1")
+	work := followupWork{followup: followup{Job: "j1", Agent: "research"}, Session: "s1"}
+	if err := f.a.writeState(filepath.Join(run, "followup.json"), work); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(run, old, old); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.a.writeState(lock, runningLock{PID: os.Getpid()}); err != nil {
@@ -398,6 +403,9 @@ func TestSettleAfterCleanupExpiresAbandonedFollowup(t *testing.T) {
 	f.a.pruneRuns()
 	if _, err := os.Stat(f.a.sessionPath("s1")); err != nil || len(hookEvents(t, f.a.state, "followup_expired")) != 0 {
 		t.Fatalf("cleanup expired a running follow-up: %v", err)
+	}
+	if _, err := os.Stat(run); err != nil {
+		t.Fatalf("cleanup removed a running follow-up directory: %v", err)
 	}
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)

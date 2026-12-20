@@ -605,11 +605,27 @@ func (a app) noteExpired(row ledgerRow) bool {
 }
 
 func (a app) pruneRuns() {
+	lockDir := filepath.Join(a.state, "running")
+	locks, _ := os.ReadDir(lockDir)
+	activeLocks, activeSessions := map[string]bool{}, map[string]bool{}
+	for _, entry := range locks {
+		name, followup := strings.CutSuffix(entry.Name(), followupLockSuffix)
+		session, _, named := strings.Cut(name, "+")
+		if followup && named && entry.Type().IsRegular() && liveFollowupLock(filepath.Join(lockDir, entry.Name())) {
+			activeLocks[entry.Name()] = true
+			activeSessions[session] = true
+		}
+	}
 	root := filepath.Join(a.state, "runs")
 	dirs, _ := os.ReadDir(root)
 	for _, dir := range dirs {
 		if info, err := dir.Info(); err == nil && dir.IsDir() && time.Since(info.ModTime()) > runTTL {
-			_ = os.RemoveAll(filepath.Join(root, dir.Name()))
+			path := filepath.Join(root, dir.Name())
+			var work followupWork
+			if readJSON(filepath.Join(path, "followup.json"), &work) == nil && work.Job == dir.Name() && activeLocks[followupLock(work.Session, work.Agent)] {
+				continue
+			}
+			_ = os.RemoveAll(path)
 		}
 	}
 	if err := a.recoverContract(); err != nil {
@@ -636,6 +652,9 @@ func (a app) pruneRuns() {
 				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil || len(pending) > 0 {
 					continue
 				}
+			}
+			if activeSessions[id] {
+				continue
 			}
 			// Retry an interrupted expiry that published an empty queue.
 			if err := a.writeFollowups(id, nil); err != nil {
