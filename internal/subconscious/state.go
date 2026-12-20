@@ -620,6 +620,21 @@ func (a app) pruneRuns() {
 			continue
 		}
 		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > runTTL {
+			// Record expiry before removing the evidence of inactivity.
+			pending, err := a.readFollowups(id)
+			if err != nil {
+				continue
+			}
+			if len(pending) > 0 {
+				state, err := a.readSession(id)
+				if err != nil {
+					continue
+				}
+				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil || len(pending) > 0 {
+					continue
+				}
+				_ = a.writeFollowups(id, nil)
+			}
 			_ = os.Remove(filepath.Join(root, entry.Name()))
 		}
 	}

@@ -291,6 +291,7 @@ func TestSettleIdleFollowupCannotJudgeAfterSessionResumes(t *testing.T) {
 			if err := f.a.writeSession("s1", sessionState{LastStep: settleT + week + 50}); err != nil {
 				t.Fatal(err)
 			}
+
 			if learning == "off" {
 				t.Setenv("SUBCONSCIOUS_LEARNING", "0")
 			}
@@ -372,6 +373,34 @@ func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSettleAfterCleanupExpiresAbandonedFollowup(t *testing.T) {
+	f, _ := ruleFixtureWith(t, false)
+	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
+	if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130, TurnsLeft: 9}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.writeSession("s1", sessionState{LastStep: settleT + 140}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-runTTL - time.Hour)
+	if err := os.Chtimes(f.a.sessionPath("s1"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.a.pruneRuns()
+	f.a.pruneRuns()
+	if rows := hookEvents(t, f.a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
+		t.Fatalf("expected one expiry before cleanup: %v", rows)
+	}
+	if _, err := os.Stat(f.a.sessionPath("s1")); !os.IsNotExist(err) {
+		t.Fatalf("abandoned session remains: %v", err)
+	}
+	if queue, err := f.a.readFollowups("s1"); err != nil || len(queue) != 0 {
+		t.Fatalf("abandoned queue: %v, %v", queue, err)
+	}
+	got := outcomesBy(settlementCLI(t, f, false))
+	settleNear(t, "settled spend", got["system_cost "]["spend_usd"], .37)
 }
 
 func TestSettleLegacySessionActivityExpiresBeforeResume(t *testing.T) {

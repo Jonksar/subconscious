@@ -475,6 +475,39 @@ func TestPruneRunsAlsoPrunesStaleSessions(t *testing.T) {
 	}
 }
 
+func TestPruneKeepsActivityUntilFollowupQueueDrains(t *testing.T) {
+	a := app{state: t.TempDir()}
+	if err := a.writeSession("s", sessionState{}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(a.sessionPath("s"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.writeFollowups("s", []followup{{Job: "pending"}}); err != nil {
+		t.Fatal(err)
+	}
+	a.now = func() float64 { return seconds(old) + 60 }
+	for _, broken := range []bool{false, true} {
+		if broken {
+			if err := os.WriteFile(filepath.Join(a.state, "followups", "s.json"), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.pruneRuns()
+		if state, err := a.readSession("s"); err != nil || state.LastStep != seconds(old) {
+			t.Fatalf("lost legacy activity (broken queue=%t): %v, %v", broken, state.LastStep, err)
+		}
+	}
+	if err := a.writeFollowups("s", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.pruneRuns()
+	if _, err := os.Stat(a.sessionPath("s")); !os.IsNotExist(err) {
+		t.Fatalf("stale session not pruned after drain: %v", err)
+	}
+}
+
 func TestCorruptFollowupQueueKeepsResearchAndDelivery(t *testing.T) {
 	h := newHookHarness(t)
 	path := filepath.Join(h.a.state, "followups", "session.json")
