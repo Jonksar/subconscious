@@ -21,14 +21,18 @@ func followupTurns() int { return envInt("SUBCONSCIOUS_FOLLOWUP", 10) }
 // queued in it stops holding settlement.
 const followupIdle = 24 * time.Hour
 
+func followupQueuePath(session string) string {
+	return filepath.Join("followups", session+".json")
+}
+
 func (a app) readFollowups(session string) ([]followup, error) {
 	var pending []followup
-	err := readJSONOptional(filepath.Join(a.state, "followups", session+".json"), &pending)
+	err := readJSONOptional(filepath.Join(a.state, followupQueuePath(session)), &pending)
 	return pending, err
 }
 
 func (a app) writeFollowups(session string, pending []followup) error {
-	path := filepath.Join(a.state, "followups", session+".json")
+	path := filepath.Join(a.state, followupQueuePath(session))
 	if len(pending) == 0 {
 		err := os.Remove(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -42,7 +46,7 @@ func (a app) writeFollowups(session string, pending []followup) error {
 	return writeJSONAtomic(path, pending)
 }
 
-func (a app) expireFollowups(session string, pending *[]followup, lastStep float64, reviewing string) (bool, error) {
+func (a app) expireFollowups(session string, pending *[]followup, lastStep float64) (bool, error) {
 	if pending == nil {
 		return false, nil
 	}
@@ -51,7 +55,7 @@ func (a app) expireFollowups(session string, pending *[]followup, lastStep float
 		var rows []map[string]any
 		var keep []followup
 		for _, f := range *pending {
-			if a.runningFollowup(session, f.Agent, f.Job) || (f.Job != reviewing && a.reviewInProgress(f.Job)) {
+			if a.runningFollowup(session, f.Agent, f.Job) {
 				keep = append(keep, f)
 				continue
 			}
@@ -64,7 +68,7 @@ func (a app) expireFollowups(session string, pending *[]followup, lastStep float
 		if err != nil {
 			return false, err
 		}
-		if err := a.publishContract(contractPublication{Rows: rows, States: []stateWrite{{Path: filepath.Join("followups", session+".json"), Value: raw}}}); err != nil {
+		if err := a.publishContract(contractPublication{Rows: rows, States: []stateWrite{{Path: followupQueuePath(session), Value: raw}}}); err != nil {
 			return false, err
 		}
 		*pending = keep
@@ -74,7 +78,7 @@ func (a app) expireFollowups(session string, pending *[]followup, lastStep float
 }
 
 func (a app) scheduleFollowups(session string, pending *[]followup, lastStep float64, tool bool, live func() map[string]bool) (bool, error) {
-	if changed, err := a.expireFollowups(session, pending, lastStep, ""); changed || err != nil {
+	if changed, err := a.expireFollowups(session, pending, lastStep); changed || err != nil {
 		return changed, err
 	}
 	if pending == nil || !tool || followupTurns() <= 0 || !a.learningEnabled() {
@@ -106,6 +110,9 @@ func (a app) startFollowup(session string, pending followup, live func() map[str
 	}
 	name := followupLock(session, pending.Agent)
 	if slots := live(); slots[name] || len(slots) >= parallelLimit() {
+		return false
+	}
+	if followupLockPending(filepath.Join(a.state, "running", name)) {
 		return false
 	}
 	dir := filepath.Join(a.state, "runs", pending.Job)
@@ -222,7 +229,15 @@ func (a app) retryFollowup(work followupWork) error {
 		return nil
 	}
 	if err := a.recoverContract(); err != nil {
-		return err
+		var pending contractPublication
+		if readErr := readJSON(filepath.Join(a.state, "contract-pending.json"), &pending); readErr != nil {
+			return errors.Join(err, readErr)
+		}
+		if slices.ContainsFunc(pending.States, func(write stateWrite) bool {
+			return strings.EqualFold(filepath.Clean(write.Path), followupQueuePath(work.Session))
+		}) {
+			return err
+		}
 	}
 	pending, err := a.readFollowups(work.Session)
 	if err != nil {

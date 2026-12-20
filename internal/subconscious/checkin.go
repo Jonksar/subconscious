@@ -319,7 +319,7 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 			if err != nil {
 				return start, "", "", false, err
 			}
-			if _, err := a.expireFollowups(start.Session, &pending, state.LastStep, id); err != nil {
+			if _, err := a.expireFollowups(start.Session, &pending, state.LastStep); err != nil {
 				return start, "", "", false, err
 			}
 			if !slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id }) {

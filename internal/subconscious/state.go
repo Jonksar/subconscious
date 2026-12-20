@@ -268,23 +268,21 @@ func (a app) liveLocks() map[string]bool {
 	live := make(map[string]bool)
 	ttl := researchTimeout() + 120*time.Second
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".lock") {
+		if !strings.HasSuffix(entry.Name(), ".lock") || !entry.Type().IsRegular() {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		if _, followup := followupLockSession(entry.Name()); followup && followupLockPending(path) {
-			live[entry.Name()] = true
-			continue
-		}
-		if !entry.Type().IsRegular() {
-			continue
-		}
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
 		pid, pidErr := lockPID(path)
-		if time.Since(info.ModTime()) > ttl || (pidErr == nil && pid > 0 && processGone(pid)) {
+		old := time.Since(info.ModTime()) > ttl
+		gone := pidErr == nil && pid > 0 && processGone(pid)
+		if _, followup := followupLockSession(entry.Name()); old && followup && !gone && (pidErr != nil || pid > 0) {
+			continue
+		}
+		if old || gone {
 			if os.Remove(path) == nil {
 				continue
 			}
@@ -654,11 +652,14 @@ func (a app) pruneRuns() {
 				continue
 			}
 			if len(pending) > 0 {
+				if slices.ContainsFunc(pending, func(f followup) bool { return a.reviewInProgress(f.Job) }) {
+					continue
+				}
 				state, err := a.readSession(id)
 				if err != nil {
 					continue
 				}
-				if _, err := a.expireFollowups(id, &pending, state.LastStep, ""); err != nil || len(pending) > 0 {
+				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil || len(pending) > 0 {
 					continue
 				}
 			}
