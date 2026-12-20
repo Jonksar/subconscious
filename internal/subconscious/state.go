@@ -633,7 +633,10 @@ func (a app) pruneRuns() {
 				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil || len(pending) > 0 {
 					continue
 				}
-				_ = a.writeFollowups(id, nil)
+			}
+			// Retry an interrupted expiry that published an empty queue.
+			if err := a.writeFollowups(id, nil); err != nil {
+				continue
 			}
 			_ = os.Remove(filepath.Join(root, entry.Name()))
 		}

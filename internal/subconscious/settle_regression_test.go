@@ -388,6 +388,20 @@ func TestSettleAfterCleanupExpiresAbandonedFollowup(t *testing.T) {
 	if err := os.Chtimes(f.a.sessionPath("s1"), old, old); err != nil {
 		t.Fatal(err)
 	}
+	lock := filepath.Join(f.a.state, "running", followupLock("s1", "research"))
+	if err := f.a.writeState(filepath.Join(f.a.state, "runs", "j1", "followup.json"), followupWork{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.writeState(lock, runningLock{PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	f.a.pruneRuns()
+	if _, err := os.Stat(f.a.sessionPath("s1")); err != nil || len(hookEvents(t, f.a.state, "followup_expired")) != 0 {
+		t.Fatalf("cleanup expired a running follow-up: %v", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
 	f.a.pruneRuns()
 	f.a.pruneRuns()
 	if rows := hookEvents(t, f.a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
