@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -704,11 +705,13 @@ func TestFollowupRetrySurvivesInterruptedExpiry(t *testing.T) {
 		t.Skip("requires shell fixture")
 	}
 	for _, tc := range []struct {
-		name, target string
-		blocked      bool
+		name, target, journalPath string
+		blocked                   bool
+		wantExit                  int
 	}{
-		{"same queue recovers", "session", false},
-		{"unrelated queue blocked", "other", true},
+		{"same queue recovers", "session", "followups/session.json", false, 0},
+		{"unrelated queue blocked", "other", "followups/other.json", true, 0},
+		{"same queue blocked", "session", "followups/../followups/session.json", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.blocked && os.Geteuid() == 0 {
@@ -720,12 +723,12 @@ func TestFollowupRetrySurvivesInterruptedExpiry(t *testing.T) {
 			workerEnv(t)
 			a := app{state: t.TempDir()}
 			t.Setenv("FOLLOWUP_TEST_STATE", a.state)
-			t.Setenv("FOLLOWUP_TEST_TARGET", tc.target)
+			t.Setenv("FOLLOWUP_TEST_TARGET", tc.journalPath)
 			t.Setenv("FOLLOWUP_TEST_BLOCKED", fmt.Sprint(tc.blocked))
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
 ledger="$FOLLOWUP_TEST_STATE/ledger.jsonl"
 offset=$(wc -c < "$ledger")
-printf '{"offset":%d,"rows":[{"event":"followup_expired","job":"idle"}],"states":[{"path":"followups/%s.json","value":null}]}' "$offset" "$FOLLOWUP_TEST_TARGET" > "$FOLLOWUP_TEST_STATE/contract-pending.json"
+printf '{"offset":%d,"rows":[{"event":"followup_expired","job":"idle"}],"states":[{"path":"%s","value":null}]}' "$offset" "$FOLLOWUP_TEST_TARGET" > "$FOLLOWUP_TEST_STATE/contract-pending.json"
 if [ "$FOLLOWUP_TEST_BLOCKED" = true ]; then chmod 400 "$ledger"; fi
 exit 7`))
 			old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
@@ -742,9 +745,16 @@ exit 7`))
 			contractFile(t, queuePath, idleQueue)
 			run := filepath.Join(a.state, "runs", "retry")
 			contractFile(t, filepath.Join(run, "followup.json"), fmt.Sprintf(`{"job":"retry","agent":"research","session":"session","delivered":%d}`, old.Unix()))
-			hookRun(t, a, []string{"followup", run}, nil)
-			if queue, err := a.readFollowups("session"); err != nil || len(queue) != 1 || queue[0].Job != "retry" || queue[0].Tries != 1 {
-				t.Fatalf("expiry recovery lost or contaminated the retry: %v, %v", queue, err)
+			var stderr strings.Builder
+			if code := a.run([]string{"followup", run}, strings.NewReader(""), io.Discard, &stderr); code != tc.wantExit {
+				t.Fatalf("follow-up exit = %d, want %d: %s", code, tc.wantExit, &stderr)
+			}
+			wantExpired := []string{"idle"}
+			if tc.wantExit == 0 {
+				if queue, err := a.readFollowups("session"); err != nil || len(queue) != 1 || queue[0].Job != "retry" || queue[0].Tries != 1 {
+					t.Fatalf("expiry recovery lost or contaminated the retry: %v, %v", queue, err)
+				}
+				wantExpired = append(wantExpired, "retry")
 			}
 			if tc.blocked {
 				if got := workerRead(t, queuePath); got != idleQueue {
@@ -758,8 +768,12 @@ exit 7`))
 				}
 			}
 			hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "worker")}, nil)
-			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 2 || rows[0]["job"] != "idle" || rows[1]["job"] != "retry" {
-				t.Fatalf("expected one expiry per job: %v", rows)
+			var expired []string
+			for _, row := range hookEvents(t, a.state, "followup_expired") {
+				expired = append(expired, fmt.Sprint(row["job"]))
+			}
+			if !slices.Equal(expired, wantExpired) {
+				t.Fatalf("expired jobs = %v, want %v", expired, wantExpired)
 			}
 		})
 	}
@@ -803,10 +817,15 @@ func TestWorkerRetainsFollowupWithUncertainLiveness(t *testing.T) {
 			}
 			worker := []string{"worker", filepath.Join(a.state, "runs", "worker")}
 			hookRun(t, a, worker, nil)
-			for _, path := range []string{session, work} {
-				if _, err := os.Stat(path); err != nil {
-					t.Fatalf("lost %s: %v", path, err)
+			if _, err := os.Stat(session); err != nil {
+				t.Fatalf("lost session: %v", err)
+			}
+			if scenario == "active review" {
+				if _, err := os.Stat(run); !os.IsNotExist(err) {
+					t.Fatalf("manual review extended run retention: %v", err)
 				}
+			} else if _, err := os.Stat(work); err != nil {
+				t.Fatalf("lost follow-up work: %v", err)
 			}
 			if got := workerRead(t, queue); got != queueData {
 				t.Fatalf("queue changed: %q", got)

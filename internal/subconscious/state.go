@@ -630,7 +630,7 @@ func (a app) pruneRuns() {
 			path := filepath.Join(root, dir.Name())
 			work, err := readFollowupWork(path)
 			if (err != nil && !errors.Is(err, os.ErrNotExist) && len(activeLocks) > 0) ||
-				(err == nil && activeLocks[followupLock(work.Session, work.Agent)]) || a.reviewInProgress(dir.Name()) {
+				(err == nil && activeLocks[followupLock(work.Session, work.Agent)]) {
 				continue
 			}
 			_ = os.RemoveAll(path)
