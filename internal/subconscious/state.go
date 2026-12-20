@@ -612,6 +612,9 @@ func (a app) pruneRuns() {
 			_ = os.RemoveAll(filepath.Join(root, dir.Name()))
 		}
 	}
+	if err := a.recoverContract(); err != nil {
+		return
+	}
 	root = filepath.Join(a.state, "sessions")
 	entries, _ := os.ReadDir(root)
 	for _, entry := range entries {
