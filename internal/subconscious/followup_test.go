@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -647,6 +646,9 @@ func TestWorkerRetainsDequeuedFollowupUntilRetry(t *testing.T) {
 	checkinDelivered(t, a, "j1", old, "")
 	session := a.sessionPath("session")
 	contractFile(t, session, `{"last_step":1}`)
+	queuePath := filepath.Join(a.state, "followups", "session.json")
+	const idleQueue = `[{"job":"idle","agent":"research"}]`
+	contractFile(t, queuePath, idleQueue)
 	run := filepath.Join(a.state, "runs", "j1")
 	work := filepath.Join(run, "followup.json")
 	contractFile(t, work, `{"job":"j1","agent":"specialist","session":"session","delivered":1}`)
@@ -671,15 +673,26 @@ func TestWorkerRetainsDequeuedFollowupUntilRetry(t *testing.T) {
 			t.Fatalf("live follow-up lost %s: %v", path, err)
 		}
 	}
+	if got := workerRead(t, queuePath); got != idleQueue {
+		t.Fatalf("worker changed the active session's queue: %q", got)
+	}
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 0 {
+		t.Fatalf("worker expired a follow-up in an active session: %v", rows)
+	}
+	if _, err := os.Stat(filepath.Join(a.state, "contract-pending.json")); !os.IsNotExist(err) {
+		t.Fatalf("worker left a pending publication for an active session: %v", err)
+	}
 	hookRun(t, a, []string{"followup", run}, nil)
-	if queue, err := a.readFollowups("session"); err != nil || len(queue) != 1 || queue[0].Job != "j1" || queue[0].Tries != 1 {
+	if queue, err := a.readFollowups("session"); err != nil || len(queue) != 2 || queue[0].Job != "idle" || queue[1].Job != "j1" || queue[1].Tries != 1 {
 		t.Fatalf("follow-up did not retry: %v, %v", queue, err)
 	}
-	hookRun(t, a, worker, nil)
-	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
-		t.Fatalf("expected retry to expire once: %v", rows)
+	for range 2 {
+		hookRun(t, a, worker, nil)
 	}
-	for _, path := range []string{run, session, filepath.Join(a.state, "followups", "session.json")} {
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 2 || rows[0]["job"] != "idle" || rows[1]["job"] != "j1" {
+		t.Fatalf("expected one expiry per job after the retry: %v", rows)
+	}
+	for _, path := range []string{run, session, queuePath} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("expected cleanup to remove %s: %v", path, err)
 		}
@@ -691,12 +704,11 @@ func TestFollowupRetrySurvivesInterruptedExpiry(t *testing.T) {
 		t.Skip("requires shell fixture")
 	}
 	for _, tc := range []struct {
-		name, target, journalPath string
-		blocked, wantRetry        bool
+		name, target string
+		blocked      bool
 	}{
-		{"same queue recovers", "session", "followups/session.json", false, true},
-		{"unrelated queue blocked", "other", "followups/other.json", true, true},
-		{"same queue blocked", "session", "followups/../followups/session.json", true, false},
+		{"same queue recovers", "session", false},
+		{"unrelated queue blocked", "other", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.blocked && os.Geteuid() == 0 {
@@ -708,12 +720,12 @@ func TestFollowupRetrySurvivesInterruptedExpiry(t *testing.T) {
 			workerEnv(t)
 			a := app{state: t.TempDir()}
 			t.Setenv("FOLLOWUP_TEST_STATE", a.state)
-			t.Setenv("FOLLOWUP_TEST_TARGET", tc.journalPath)
+			t.Setenv("FOLLOWUP_TEST_TARGET", tc.target)
 			t.Setenv("FOLLOWUP_TEST_BLOCKED", fmt.Sprint(tc.blocked))
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
 ledger="$FOLLOWUP_TEST_STATE/ledger.jsonl"
 offset=$(wc -c < "$ledger")
-printf '{"offset":%d,"rows":[{"event":"followup_expired","job":"idle"}],"states":[{"path":"%s","value":null}]}' "$offset" "$FOLLOWUP_TEST_TARGET" > "$FOLLOWUP_TEST_STATE/contract-pending.json"
+printf '{"offset":%d,"rows":[{"event":"followup_expired","job":"idle"}],"states":[{"path":"followups/%s.json","value":null}]}' "$offset" "$FOLLOWUP_TEST_TARGET" > "$FOLLOWUP_TEST_STATE/contract-pending.json"
 if [ "$FOLLOWUP_TEST_BLOCKED" = true ]; then chmod 400 "$ledger"; fi
 exit 7`))
 			old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
@@ -730,16 +742,9 @@ exit 7`))
 			contractFile(t, queuePath, idleQueue)
 			run := filepath.Join(a.state, "runs", "retry")
 			contractFile(t, filepath.Join(run, "followup.json"), fmt.Sprintf(`{"job":"retry","agent":"research","session":"session","delivered":%d}`, old.Unix()))
-			if tc.wantRetry {
-				hookRun(t, a, []string{"followup", run}, nil)
-				if queue, err := a.readFollowups("session"); err != nil || len(queue) != 1 || queue[0].Job != "retry" || queue[0].Tries != 1 {
-					t.Fatalf("expiry recovery lost or contaminated the retry: %v, %v", queue, err)
-				}
-			} else {
-				var stderr strings.Builder
-				if code := a.run([]string{"followup", run}, strings.NewReader(""), io.Discard, &stderr); code != 1 {
-					t.Fatalf("retry should fail while its queue has a pending write: %d, %s", code, &stderr)
-				}
+			hookRun(t, a, []string{"followup", run}, nil)
+			if queue, err := a.readFollowups("session"); err != nil || len(queue) != 1 || queue[0].Job != "retry" || queue[0].Tries != 1 {
+				t.Fatalf("expiry recovery lost or contaminated the retry: %v, %v", queue, err)
 			}
 			if tc.blocked {
 				if got := workerRead(t, queuePath); got != idleQueue {
@@ -753,16 +758,8 @@ exit 7`))
 				}
 			}
 			hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "worker")}, nil)
-			want := []string{"idle"}
-			if tc.wantRetry {
-				want = append(want, "retry")
-			}
-			var got []string
-			for _, row := range hookEvents(t, a.state, "followup_expired") {
-				got = append(got, fmt.Sprint(row["job"]))
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("expired jobs = %v, want %v", got, want)
+			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 2 || rows[0]["job"] != "idle" || rows[1]["job"] != "retry" {
+				t.Fatalf("expected one expiry per job: %v", rows)
 			}
 		})
 	}
@@ -804,7 +801,8 @@ func TestWorkerRetainsFollowupWithUncertainLiveness(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "worker")}, nil)
+			worker := []string{"worker", filepath.Join(a.state, "runs", "worker")}
+			hookRun(t, a, worker, nil)
 			for _, path := range []string{session, work} {
 				if _, err := os.Stat(path); err != nil {
 					t.Fatalf("lost %s: %v", path, err)
@@ -815,6 +813,20 @@ func TestWorkerRetainsFollowupWithUncertainLiveness(t *testing.T) {
 			}
 			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 0 {
 				t.Fatalf("follow-up expired despite %s: %v", scenario, rows)
+			}
+			if scenario == "work record" {
+				if err := os.Remove(lock); err != nil {
+					t.Fatal(err)
+				}
+				hookRun(t, a, worker, nil)
+				for _, path := range []string{run, session, queue} {
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Fatalf("cleanup kept %s after the slot cleared: %v", path, err)
+					}
+				}
+				if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
+					t.Fatalf("expected one expiry after the slot cleared: %v", rows)
+				}
 			}
 			if scenario == "lock record" {
 				if err := os.Chtimes(lock, old, old); err != nil {

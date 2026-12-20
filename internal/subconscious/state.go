@@ -629,7 +629,8 @@ func (a app) pruneRuns() {
 		if info, err := dir.Info(); err == nil && dir.IsDir() && time.Since(info.ModTime()) > runTTL {
 			path := filepath.Join(root, dir.Name())
 			work, err := readFollowupWork(path)
-			if (err != nil && !errors.Is(err, os.ErrNotExist)) || (err == nil && activeLocks[followupLock(work.Session, work.Agent)]) || a.reviewInProgress(dir.Name()) {
+			if (err != nil && !errors.Is(err, os.ErrNotExist) && len(activeLocks) > 0) ||
+				(err == nil && activeLocks[followupLock(work.Session, work.Agent)]) || a.reviewInProgress(dir.Name()) {
 				continue
 			}
 			_ = os.RemoveAll(path)
@@ -642,7 +643,7 @@ func (a app) pruneRuns() {
 	entries, _ := os.ReadDir(root)
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) {
+		if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) || activeSessions[id] {
 			continue
 		}
 		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > runTTL {
@@ -662,9 +663,6 @@ func (a app) pruneRuns() {
 				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil || len(pending) > 0 {
 					continue
 				}
-			}
-			if activeSessions[id] {
-				continue
 			}
 			// Retry an interrupted expiry that published an empty queue.
 			if err := a.writeFollowups(id, nil); err != nil {

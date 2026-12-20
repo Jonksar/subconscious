@@ -116,7 +116,7 @@ func (a app) startFollowup(session string, pending followup, live func() map[str
 		return false
 	}
 	dir := filepath.Join(a.state, "runs", pending.Job)
-	if os.MkdirAll(dir, 0777) != nil || writeJSON(filepath.Join(dir, "followup.json"), followupWork{pending, session}) != nil {
+	if os.MkdirAll(dir, 0777) != nil || writeJSONAtomic(filepath.Join(dir, "followup.json"), followupWork{pending, session}) != nil {
 		return false
 	}
 	if started, _ := a.startDetached("followup", dir, name, a.spawnFollowup); !started {
