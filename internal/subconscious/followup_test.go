@@ -466,6 +466,46 @@ func TestFollowupWorkerDequeuesAfterExpiryRecovery(t *testing.T) {
 	}
 }
 
+func TestFollowupWorkerRequeuesWhileUnrelatedExpiryIsBlocked(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	a := app{state: t.TempDir()}
+	old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
+	checkinDelivered(t, a, "job", old, "")
+	session := a.sessionPath("session")
+	contractFile(t, session, fmt.Sprintf(`{"last_step":%d}`, old.Unix()))
+	if err := os.Chtimes(session, old, old); err != nil {
+		t.Fatal(err)
+	}
+	run := filepath.Join(a.state, "runs", "job")
+	contractFile(t, filepath.Join(run, "followup.json"), fmt.Sprintf(`{"job":"job","agent":"research","session":"session","delivered":%d}`, old.Unix()))
+	contractFile(t, filepath.Join(a.state, "running", "session+.followup.lock"), fmt.Sprint(os.Getpid()))
+	blocked := filepath.Join(a.state, "followups", "other.json")
+	if err := os.MkdirAll(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := os.Stat(filepath.Join(a.state, "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(a.state, "contract-pending.json")
+	contractFile(t, journal, fmt.Sprintf(`{"offset":%d,"rows":[{"event":"followup_expired","job":"idle","session":"other"}],"states":[{"path":"followups/other.json","value":null}]}`, ledger.Size()))
+	hookRun(t, a, []string{"followup", run}, nil)
+	if queue, err := a.readFollowups("session"); err != nil || len(queue) != 1 || queue[0].Job != "job" || queue[0].Tries != 0 {
+		t.Fatalf("blocked expiry lost the unjudged follow-up: %v, %v", queue, err)
+	}
+	if _, err := os.Stat(journal); err != nil {
+		t.Fatalf("unrelated expiry journal did not remain pending: %v", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "worker")}, nil)
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 2 || rows[0]["job"] != "idle" || rows[1]["job"] != "job" {
+		t.Fatalf("expected one expiry per job after recovery: %v", rows)
+	}
+}
+
 func TestPruneRunsAlsoPrunesStaleSessions(t *testing.T) {
 	h := newHookHarness(t)
 	stale := h.a.sessionPath("stale")

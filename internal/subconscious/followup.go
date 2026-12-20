@@ -165,30 +165,14 @@ func (a app) runFollowup(runDir string) error {
 		lock.Close()
 		return nil
 	}
-	if err := a.recoverContract(); err != nil {
-		lock.Close()
-		return err
-	}
-	// A hook may have stopped after spawning us but before saving the queue.
-	pending, err := a.readFollowups(work.Session)
-	if err == nil {
-		count := len(pending)
-		pending = slices.DeleteFunc(pending, func(f followup) bool { return f.Job == work.Job })
-		if len(pending) != count {
-			err = a.writeFollowups(work.Session, pending)
-		}
-	}
 	lock.Close()
-	if err != nil {
-		return err
-	}
 
 	reviewLock, err := a.lockReview(work.Job)
 	if err != nil {
 		return err
 	}
 	defer reviewLock.Close()
-	start, note, message, done, err := a.reviewInput(work.Job)
+	start, note, message, done, err := a.followupReviewInput(work)
 	if err != nil || done || note == "" {
 		return err
 	}
@@ -215,6 +199,35 @@ func (a app) runFollowup(runDir string) error {
 	return a.saveVerdict(start, work.Agent, "followup", answer)
 }
 
+func (a app) followupReviewInput(work followupWork) (ledgerRow, string, string, bool, error) {
+	start := ledgerRow{Job: work.Job}
+	lock, err := a.lockState()
+	if err != nil {
+		return start, "", "", false, err
+	}
+	defer lock.Close()
+	ready, err := a.recoverFollowupQueue(work.Session)
+	if err != nil {
+		return start, "", "", false, err
+	}
+	if !ready {
+		return start, "", "", true, a.enqueueFollowup(work)
+	}
+	// A hook may have stopped after spawning us but before saving the queue.
+	pending, err := a.readFollowups(work.Session)
+	if err != nil {
+		return start, "", "", false, err
+	}
+	count := len(pending)
+	pending = slices.DeleteFunc(pending, func(f followup) bool { return f.Job == work.Job })
+	if len(pending) != count {
+		if err := a.writeFollowups(work.Session, pending); err != nil {
+			return start, "", "", false, err
+		}
+	}
+	return a.readReviewInput(work.Job)
+}
+
 func (a app) retryFollowup(work followupWork) error {
 	turns := followupTurns()
 	if turns <= 0 {
@@ -228,22 +241,34 @@ func (a app) retryFollowup(work followupWork) error {
 	if !a.learningEnabled() {
 		return nil
 	}
+	if _, err := a.recoverFollowupQueue(work.Session); err != nil {
+		return err
+	}
+	work.Tries, work.TurnsLeft = 1, turns
+	return a.enqueueFollowup(work)
+}
+
+func (a app) recoverFollowupQueue(session string) (bool, error) {
 	if err := a.recoverContract(); err != nil {
 		var pending contractPublication
 		if readErr := readJSON(filepath.Join(a.state, "contract-pending.json"), &pending); readErr != nil {
-			return errors.Join(err, readErr)
+			return false, errors.Join(err, readErr)
 		}
 		if slices.ContainsFunc(pending.States, func(write stateWrite) bool {
-			return strings.EqualFold(filepath.Clean(write.Path), followupQueuePath(work.Session))
+			return strings.EqualFold(filepath.Clean(write.Path), followupQueuePath(session))
 		}) {
-			return err
+			return false, err
 		}
+		return false, nil
 	}
+	return true, nil
+}
+
+func (a app) enqueueFollowup(work followupWork) error {
 	pending, err := a.readFollowups(work.Session)
 	if err != nil {
 		return err
 	}
-	work.Tries, work.TurnsLeft = 1, turns
 	for i, entry := range pending {
 		if entry.Job == work.Job {
 			pending[i] = work.followup

@@ -290,6 +290,11 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 	if err := a.recoverContract(); err != nil {
 		return start, "", "", false, err
 	}
+	return a.readReviewInput(id)
+}
+
+func (a app) readReviewInput(id string) (start ledgerRow, note, message string, done bool, err error) {
+	start.Job = id
 	rows, err := a.readLedger()
 	if err != nil {
 		return start, "", "", false, err
