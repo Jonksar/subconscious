@@ -686,9 +686,11 @@ func TestFollowupRetrySurvivesInterruptedExpiry(t *testing.T) {
 		{"same session", "session", true},
 		{"shared queue directory", "other", true},
 		{"unrelated blocked queue", "other", false},
+		{"unrelated publication", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := newHookHarness(t).a
+			h := newHookHarness(t)
+			a := h.a
 			workerEnv(t)
 			t.Setenv("SUBCONSCIOUS_LEARNING", "")
 			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
@@ -750,19 +752,35 @@ printf '%s' '{"verdict":"unclear","reason":"No usable evidence."}' > "$output"`)
 				case <-ticker.C:
 				}
 			}
-			if err := a.writeSession(tc.expirySession, sessionState{LastStep: 1}); err != nil {
-				t.Fatal(err)
-			}
-			if err := a.writeFollowups(tc.expirySession, []followup{{Job: "idle", Agent: "research"}}); err != nil {
-				t.Fatal(err)
+			if tc.expirySession != "" {
+				if err := a.writeSession(tc.expirySession, sessionState{LastStep: 1}); err != nil {
+					t.Fatal(err)
+				}
+				if err := a.writeFollowups(tc.expirySession, []followup{{Job: "idle", Agent: "research"}}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := os.Chmod(queueDir, 0500); err != nil {
 				t.Fatal(err)
 			}
-			hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent(tc.expirySession))
 			journal := filepath.Join(a.state, "contract-pending.json")
+			const contextPath = "contexts/published.json"
+			if tc.expirySession == "" {
+				info, err := os.Stat(filepath.Join(a.state, "ledger.jsonl"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				publication := contractPublication{Offset: info.Size(), States: []stateWrite{
+					{Path: contextPath, Value: json.RawMessage(`{"segment":1}`)},
+				}}
+				if err := a.writeState(journal, publication); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent(tc.expirySession))
+			}
 			if _, err := os.Stat(journal); err != nil {
-				t.Fatalf("expected a pending expiry publication: %v", err)
+				t.Fatalf("expected a pending publication: %v", err)
 			}
 			blocked := filepath.Join(queueDir, tc.expirySession+".json")
 			if !tc.blockQueueDir {
@@ -791,6 +809,21 @@ printf '%s' '{"verdict":"unclear","reason":"No usable evidence."}' > "$output"`)
 			}
 			if _, err := os.Stat(journal); err != nil {
 				t.Fatalf("retry removed the blocked publication: %v", err)
+			}
+			if tc.expirySession == "" {
+				writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+				hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("unrelated"))
+				if len(h.calls) != 1 {
+					t.Fatalf("expected unrelated research to start during the queue outage, got %v", h.calls)
+				}
+				var context contextState
+				if err := readJSON(filepath.Join(a.state, contextPath), &context); err != nil || context.Segment != 1 {
+					t.Fatalf("prompt did not replay the unrelated publication: %+v, %v", context, err)
+				}
+				if _, err := os.Stat(journal); !os.IsNotExist(err) {
+					t.Fatalf("prompt left the unrelated publication pending: %v", err)
+				}
+				return
 			}
 			if tc.blockQueueDir {
 				if err := os.Chmod(queueDir, 0700); err != nil {

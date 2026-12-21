@@ -239,12 +239,16 @@ func (a app) retryFollowup(work followupWork) error {
 	queuePath := filepath.Join("followups", work.Session+".json")
 	var pending []followup
 	var target map[string]json.RawMessage
+	hasFollowupWrite := false
 	for _, write := range slices.Backward(states) {
 		var path string
 		if err := json.Unmarshal(write["path"], &path); err != nil {
 			return err
 		}
 		if path != queuePath {
+			if filepath.Dir(path) == "followups" && filepath.Ext(path) == ".json" {
+				hasFollowupWrite = true
+			}
 			continue
 		}
 		if err := json.Unmarshal(write["value"], &pending); err != nil {
@@ -263,7 +267,7 @@ func (a app) retryFollowup(work followupWork) error {
 	var queueErr error
 	if target == nil {
 		queueErr = a.writeFollowups(work.Session, pending)
-		if queueErr == nil || publication == nil {
+		if queueErr == nil || !hasFollowupWrite {
 			return queueErr
 		}
 		path, _ := json.Marshal(queuePath)
