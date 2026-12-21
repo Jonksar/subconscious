@@ -375,60 +375,57 @@ func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 	}
 }
 
-func TestSettleAfterCleanupExpiresAbandonedFollowup(t *testing.T) {
+func TestSettleAfterCleanupRetainsQuietFollowupUntilResume(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	t.Setenv("SUBCONSCIOUS", "0")
 	f, _ := ruleFixtureWith(t, false)
+	a := f.a
 	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
-	if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130, TurnsLeft: 9}}); err != nil {
+	if err := a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", TurnsLeft: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.a.writeSession("s1", sessionState{LastStep: settleT + 140}); err != nil {
+	session := a.sessionPath("s1")
+	if err := a.writeSession("s1", sessionState{}); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-runTTL - time.Hour)
-	if err := os.Chtimes(f.a.sessionPath("s1"), old, old); err != nil {
+	old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(session, old, old); err != nil {
 		t.Fatal(err)
 	}
-	lock := filepath.Join(f.a.state, "running", followupLock("s1", "research"))
-	run := filepath.Join(f.a.state, "runs", "j1")
-	work := followupWork{followup: followup{Job: "j1", Agent: "research"}, Session: "s1"}
-	if err := f.a.writeState(filepath.Join(run, "followup.json"), work); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(run, old, old); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.a.writeState(lock, runningLock{PID: os.Getpid(), Job: "j1"}); err != nil {
-		t.Fatal(err)
-	}
-	f.flush()
-	delete(f.files, filepath.Join(f.a.state, "ledger.jsonl"))
-	worker := []string{"worker", filepath.Join(f.a.state, "runs", "cleanup")}
-	hookRun(t, f.a, worker, nil)
-	if _, err := os.Stat(f.a.sessionPath("s1")); err != nil || len(hookEvents(t, f.a.state, "followup_expired")) != 0 {
-		t.Fatalf("cleanup expired a running follow-up: %v", err)
-	}
-	if _, err := os.Stat(run); err != nil {
-		t.Fatalf("cleanup removed a running follow-up directory: %v", err)
-	}
-	if err := os.Chtimes(lock, old, old); err != nil {
-		t.Fatal(err)
-	}
+	worker := []string{"worker", filepath.Join(a.state, "runs", "cleanup")}
 	for range 2 {
-		hookRun(t, f.a, worker, nil)
+		hookRun(t, a, worker, nil)
 	}
-	if rows := hookEvents(t, f.a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
-		t.Fatalf("expected one expiry before cleanup: %v", rows)
+	if info, err := os.Stat(session); err != nil || !info.ModTime().Equal(old) {
+		t.Fatalf("cleanup changed legacy session activity: %v, %v", info, err)
 	}
-	for _, path := range []string{lock, run, f.a.sessionPath("s1")} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("abandoned follow-up kept %s: %v", path, err)
-		}
-	}
-	if queue, err := f.a.readFollowups("s1"); err != nil || len(queue) != 0 {
-		t.Fatalf("abandoned queue: %v, %v", queue, err)
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 0 {
+		t.Fatalf("cleanup published expiry: %v", rows)
 	}
 	got := outcomesBy(settlementCLI(t, f, false))
-	settleNear(t, "settled spend", got["system_cost "]["spend_usd"], .37)
+	settleNear(t, "quiet spend after cleanup", got["system_cost "]["spend_usd"], .37)
+	var launches int
+	a.spawnFollowup = func(string) (int, error) {
+		launches++
+		return os.Getpid(), nil
+	}
+	for range 2 {
+		hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1"))
+	}
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" || launches != 0 {
+		t.Fatalf("resume produced %v and launched %d follow-ups", rows, launches)
+	}
+	if queue, err := a.readFollowups("s1"); err != nil || len(queue) != 0 {
+		t.Fatalf("resume left work queued: %v, %v", queue, err)
+	}
+	if err := os.Chtimes(session, old, old); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, a, worker, nil)
+	if _, err := os.Stat(session); !os.IsNotExist(err) {
+		t.Fatalf("cleanup kept a drained session: %v", err)
+	}
 }
 
 func TestSettleLegacySessionActivityExpiresBeforeResume(t *testing.T) {
@@ -571,7 +568,7 @@ func TestSettleLiveFollowupKeepsIdleQueueUntilRetryFinishes(t *testing.T) {
 		t.Fatalf("settlement changed the live queue: %+v, %v", pending, err)
 	}
 	hookRun(t, f.a, []string{"followup", dir}, nil)
-	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 2 || pending[0].Job != "j1" || pending[0].Tries != 1 || pending[0].TurnsLeft != 3 {
+	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 2 || pending[1].Job != "j1" || pending[1].Tries != 1 || pending[1].TurnsLeft != 3 {
 		t.Fatalf("live follow-up did not retry: %+v, %v", pending, err)
 	}
 	got = outcomesBy(settlementCLI(t, f, false))
@@ -582,13 +579,22 @@ func TestSettleLiveFollowupKeepsIdleQueueUntilRetryFinishes(t *testing.T) {
 }
 
 func TestSettleRetainsLegacyPIDOnlyFollowup(t *testing.T) {
+	testSettleRetainsFollowupWithSlot(t, fmt.Sprint(os.Getpid()))
+}
+
+func TestSettleRetainsFollowupWithUnknownSlotOwner(t *testing.T) {
+	testSettleRetainsFollowupWithSlot(t, "{")
+}
+
+func testSettleRetainsFollowupWithSlot(t *testing.T, slotData string) {
+	t.Helper()
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	f, _ := ruleFixtureWith(t, false)
 	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
 	a := f.a
 	slot := filepath.Join(a.state, "running", followupLock("s1", "research"))
-	contractFile(t, slot, fmt.Sprint(os.Getpid()))
+	contractFile(t, slot, slotData)
 	run := filepath.Join(a.state, "runs", "j1")
 	contractFile(t, filepath.Join(run, "followup.json"), `{"job":"j1","agent":"research","session":"s1"}`)
 	other := filepath.Join(a.state, "runs", "other")
@@ -603,57 +609,42 @@ func TestSettleRetainsLegacyPIDOnlyFollowup(t *testing.T) {
 	cleanup := []string{"worker", filepath.Join(a.state, "runs", "cleanup")}
 	hookRun(t, a, cleanup, nil)
 	if _, err := os.Stat(run); err != nil {
-		t.Fatalf("cleanup lost legacy follow-up work: %v", err)
+		t.Fatalf("cleanup lost pending follow-up work: %v", err)
 	}
 	if _, err := os.Stat(other); !os.IsNotExist(err) {
-		t.Fatalf("legacy slot kept another agent's run: %v", err)
+		t.Fatalf("slot kept another agent's run: %v", err)
 	}
 	if got := outcomesBy(settlementCLI(t, f, false)); got["system_cost "] != nil || got["rule_cost research"] != nil {
-		t.Fatalf("settled with a legacy follow-up running: %v", got)
+		t.Fatalf("settled with a pending follow-up slot: %v", got)
 	}
 	if err := os.Chtimes(slot, old, old); err != nil {
 		t.Fatal(err)
 	}
 	hookRun(t, a, cleanup, nil)
 	if _, err := os.Stat(run); !os.IsNotExist(err) {
-		t.Fatalf("cleanup retained the run after the legacy slot aged out: %v", err)
+		t.Fatalf("cleanup retained the run after the slot aged out: %v", err)
 	}
 	got := outcomesBy(settlementCLI(t, f, false))
-	settleNear(t, "spend after legacy slot aged out", got["system_cost "]["spend_usd"], .37)
+	settleNear(t, "spend after the slot aged out", got["system_cost "]["spend_usd"], .37)
 }
 
-func TestSettleWaitsForFollowupAfterBlockedRetry(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires a shell fixture")
+func TestSettleFollowupDispositionsWithUnwritableQueue(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires a shell fixture and file write permissions")
 	}
-	t.Setenv("SUBCONSCIOUS_LEARNING", "")
-	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
-	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "2")
-	for _, tc := range []struct {
-		name                string
-		tries               int
-		ownQueue, replayOwn bool
-	}{
-		{"first failure with unrelated publication", 0, false, false},
-		{"first failure with unwritable queue", 0, true, false},
-		{"first failure with pending queue snapshot", 0, true, true},
-		{"final failure with unrelated publication", 1, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.ownQueue && os.Geteuid() == 0 {
-				t.Skip("requires file write permissions")
-			}
+	for _, status := range []string{"verdict", "final failure"} {
+		t.Run(status, func(t *testing.T) {
+			t.Setenv("SUBCONSCIOUS_LEARNING", "")
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 			workerEnv(t)
 			f, _ := ruleFixtureWith(t, false)
 			a := f.a
 			const delivered = settleT + 130
 			f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": delivered})
 			transcript := filepath.Join(t.TempDir(), "judge.jsonl")
-			for i := range 3 {
-				checkinTranscript(t, transcript, time.Unix(int64(delivered)+int64(i)+1, 0), fmt.Sprint(i), "Continued work.")
-			}
+			checkinTranscript(t, transcript, time.Unix(int64(delivered)+1, 0), "after", "Continued work.")
 			run := filepath.Join(a.state, "runs", "j1")
-			work := followupWork{followup{Job: "j1", Agent: "research", Delivered: delivered, Tries: tc.tries}, "s1"}
+			work := followupWork{followup{Job: "j1", Agent: "research", Delivered: delivered, Tries: 1}, "s1"}
 			for name, value := range map[string]any{"job.json": job{TranscriptPath: &transcript}, "followup.json": work} {
 				if err := a.writeState(filepath.Join(run, name), value); err != nil {
 					t.Fatal(err)
@@ -662,125 +653,56 @@ func TestSettleWaitsForFollowupAfterBlockedRetry(t *testing.T) {
 			if err := a.writeFollowups("s1", []followup{work.followup}); err != nil {
 				t.Fatal(err)
 			}
-			slot := filepath.Join(a.state, "running", followupLock("s1", "research"))
-			if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "j1"}); err != nil {
-				t.Fatal(err)
-			}
 			if err := a.writeSession("s1", sessionState{LastStep: f.clock - 60}); err != nil {
 				t.Fatal(err)
 			}
-			old := time.Now().Add(-runTTL - time.Hour)
-			if err := os.Chtimes(a.sessionPath("s1"), old, old); err != nil {
-				t.Fatal(err)
-			}
+			reserveFollowup(t, a, "s1", "research", "j1")
 			queueDir := filepath.Join(a.state, "followups")
-			blocked := filepath.Join(queueDir, "other.json")
-			if tc.ownQueue {
-				t.Cleanup(func() { _ = os.Chmod(queueDir, 0700) })
-			} else {
-				if err := os.Mkdir(blocked, 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("FOLLOWUP_TEST_STATE", a.state)
-			t.Setenv("FOLLOWUP_TEST_OWN_QUEUE", fmt.Sprint(tc.ownQueue))
-			t.Setenv("FOLLOWUP_TEST_REPLAY_OWN", fmt.Sprint(tc.replayOwn))
+			t.Cleanup(func() { _ = os.Chmod(queueDir, 0700) })
+			t.Setenv("FOLLOWUP_TEST_QUEUE", queueDir)
+			t.Setenv("FOLLOWUP_TEST_STATUS", status)
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
-cd "$FOLLOWUP_TEST_STATE"
-if [ "$FOLLOWUP_TEST_OWN_QUEUE" = true ]; then
-  if [ "$FOLLOWUP_TEST_REPLAY_OWN" = true ]; then
-    printf '{"offset":%s,"rows":[{"event":"followup_expired","job":"idle","session":"s1"}],"states":[{"path":"followups/s1.json","value":%s}]}\n' "$(wc -c < ledger.jsonl)" "$(cat followups/s1.json)" > contract-pending.json
-  fi
-  chmod 0500 followups
-else
-  printf '{"offset":%s,"rows":[{"event":"followup_expired","job":"idle","session":"other"}],"states":[{"path":"followups/other.json","value":null}]}\n' "$(wc -c < ledger.jsonl)" > contract-pending.json
-fi
-exit 7`))
-			var stderr bytes.Buffer
-			args := []string{"followup", run}
-			if code := a.run(args, nil, &bytes.Buffer{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "followups") {
-				t.Fatalf("expected blocked publication at worker exit, got %d: %s", code, &stderr)
-			}
-			if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Job != "j1" || pending[0].Tries != tc.tries {
-				t.Fatalf("blocked retry lost its queued work: %v, %v", pending, err)
-			}
-			hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "cleanup")}, nil)
-			if _, err := os.Stat(a.sessionPath("s1")); err != nil {
-				t.Fatalf("cleanup lost activity after a blocked retry: %v", err)
-			}
-			if tc.ownQueue {
-				if err := os.Chmod(queueDir, 0700); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				if err := os.Remove(blocked); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if got := outcomesBy(settlementCLI(t, f, false)); got["system_cost "] != nil || got["rule_cost research"] != nil {
-				t.Fatalf("settled before the retained follow-up finished: %v", got)
-			}
-			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "exit 7"))
-			wantJudges := 1
-			var launches int
-			spawn := func(string) (int, error) { return os.Getpid(), nil }
-			a.spawn, a.spawnPeriod = spawn, spawn
-			a.spawnFollowup = func(string) (int, error) {
-				launches++
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) output=$2; shift;; esac
+  shift
+done
+cat >/dev/null
+chmod 0500 "$FOLLOWUP_TEST_QUEUE"
+if [ "$FOLLOWUP_TEST_STATUS" = "final failure" ]; then exit 7; fi
+printf '%s' '{"verdict":"used","evidence":"Continued work.","reason":"Used the note."}' > "$output"`))
+			hookRun(t, a, []string{"followup", run}, nil)
+			var starts int
+			a.spawn = func(string) (int, error) {
+				starts++
 				return os.Getpid(), nil
 			}
-			if tc.tries == 0 {
-				if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Tries != 1 || pending[0].TurnsLeft != 2 {
-					t.Fatalf("recovery lost the delayed retry: %v, %v", pending, err)
-				}
-				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1"))
-				if launches != 0 {
-					t.Fatal("retry launched before the configured turn delay")
-				}
-				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1"))
-				if launches != 1 {
-					t.Fatalf("expected one delayed retry, got %d launches", launches)
-				}
-				wantJudges = 2
-			} else {
-				if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "j1"}); err != nil {
-					t.Fatal(err)
-				}
+			a.spawnPeriod = func(string) (int, error) { return os.Getpid(), nil }
+			hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("unrelated"))
+			if starts == 0 {
+				t.Fatal("unwritable follow-up queue blocked unrelated research")
 			}
-			hookRun(t, a, args, nil)
-			if tc.tries == 1 {
-				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1"))
-				if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Job != "j1" || launches != 0 {
-					t.Fatalf("orphaned claim was dropped or relaunched: %v, %v, %d launches", pending, err, launches)
-				}
-				if got := outcomesBy(settlementCLI(t, f, false)); got["system_cost "] != nil || got["rule_cost research"] != nil {
-					t.Fatalf("orphaned claim did not hold settlement: %v", got)
-				}
-				f.clock += followupIdle.Seconds() + 60
-				for range 2 {
-					hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("s1"))
-				}
-				var expired int
-				for _, row := range hookEvents(t, a.state, "followup_expired") {
-					if row["job"] == "j1" {
-						expired++
-					}
-				}
-				if expired != 1 {
-					t.Fatalf("orphaned claim expired %d times, want one", expired)
-				}
+			if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 0 {
+				t.Fatalf("completed work remained queued: %v, %v", pending, err)
+			}
+			wantVerdicts := 0
+			if status == "verdict" {
+				wantVerdicts = 1
+			}
+			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != wantVerdicts {
+				t.Fatalf("expected %d verdicts, got %v", wantVerdicts, rows)
 			}
 			var judges int
 			for _, row := range hookEvents(t, a.state, "utility_attempt_started") {
-				if row["phase"] == "judge" && row["job"] == "j1" {
+				if row["phase"] == "judge" {
 					judges++
 				}
 			}
-			if judges != wantJudges {
-				t.Fatalf("blocked disposition triggered %d judge calls, want %d", judges, wantJudges)
+			if judges != 1 {
+				t.Fatalf("expected one judge attempt, got %d", judges)
 			}
-			if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 0 {
-				t.Fatalf("paid attempt remained queued after recovery: %v, %v", pending, err)
+			got := outcomesBy(settlementCLI(t, f, false))
+			if got["system_cost "] == nil || got["rule_cost research"] == nil {
+				t.Fatalf("completed follow-up held settlement: %v", got)
 			}
 		})
 	}

@@ -224,7 +224,7 @@ func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
 		return false, err
 	}
 	defer lock.Close()
-	start, note, message, done, err := a.reviewInput(delivered.Job, true)
+	start, note, message, done, err := a.reviewInput(delivered.Job)
 	if err != nil || done || note == "" {
 		return false, err
 	}
@@ -232,16 +232,12 @@ func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
 	if err != nil || (messages < 3 && nowSeconds()-delivered.At < noteTTL.Seconds()) {
 		return false, nil
 	}
-	claimed, err := a.claimFollowupJudge(start.Session, start.Job, true)
-	if err != nil || !claimed {
-		return false, err
-	}
 	answer, err := a.judgeNote(start, note, message, excerpt)
 	if err != nil {
 		fmt.Fprintln(out, delivered.Job, "failed")
-		return true, a.resetFollowupJudge(start.Session, start.Job)
+		return true, nil
 	}
-	if err := a.saveVerdict(start, start.Session, delivered.Agent, "review", answer); err != nil {
+	if err := a.saveVerdict(start, delivered.Agent, "review", answer); err != nil {
 		return false, err
 	}
 	fmt.Fprintln(out, delivered.Job, answer.Verdict, answer.Reason)
@@ -284,7 +280,7 @@ func (a app) reviewInProgress(id string) bool {
 	return err != nil || !locked
 }
 
-func (a app) reviewInput(id string, expireQueued bool) (start ledgerRow, note, message string, done bool, err error) {
+func (a app) reviewInput(id string) (start ledgerRow, note, message string, done bool, err error) {
 	start.Job = id
 	lock, err := a.lockState()
 	if err != nil {
@@ -302,9 +298,6 @@ func (a app) reviewInput(id string, expireQueued bool) (start ledgerRow, note, m
 		if row.Job != id {
 			continue
 		}
-		if reviewTerminal(row.Event) {
-			return start, "", "", true, nil
-		}
 		switch row.Event {
 		case "started":
 			start = row
@@ -312,15 +305,21 @@ func (a app) reviewInput(id string, expireQueued bool) (start ledgerRow, note, m
 			note = row.Note
 		case "delivered":
 			message = row.Message
+		case "withheld", "reviewed", "checked", "merged", "followup_expired": // a withheld note is not judged
+			return start, "", "", true, nil
 		}
 	}
-	if expireQueued && start.Session != "" && start.Session == safeSession(start.Session) {
+	if start.Session != "" && start.Session == safeSession(start.Session) {
 		pending, err := a.readFollowups(start.Session)
 		if err != nil {
 			return start, "", "", false, err
 		}
 		if slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id }) {
-			if err := a.expireReviewFollowups(start.Session, &pending, id); err != nil {
+			state, err := a.readSession(start.Session)
+			if err != nil {
+				return start, "", "", false, err
+			}
+			if _, err := a.expireFollowups(start.Session, &pending, state.LastStep); err != nil {
 				return start, "", "", false, err
 			}
 			if !slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id }) {
@@ -347,24 +346,7 @@ func (a app) reviewInput(id string, expireQueued bool) (start ledgerRow, note, m
 	return start, note, message, false, nil
 }
 
-func reviewTerminal(event string) bool {
-	switch event {
-	case "withheld", "reviewed", "checked", "merged", "followup_expired":
-		return true
-	}
-	return false
-}
-
-func (a app) expireReviewFollowups(session string, pending *[]followup, job string) error {
-	state, err := a.readSession(session)
-	if err != nil {
-		return err
-	}
-	_, err = a.expireFollowups(session, pending, state.LastStep, job)
-	return err
-}
-
-func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verdict) error {
+func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) error {
 	lock, err := a.lockState()
 	if err != nil {
 		return err
@@ -378,7 +360,7 @@ func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verd
 	}
 	row := map[string]any{"event": "reviewed", "job": start.Job, "agent": agent, "by": by,
 		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence,
-		"retirement_check": true, "agent_version": start.Version, "at": roundSeconds(nowSeconds())}
+		"retirement_check": true, "agent_version": start.Version}
 
 	if answer.Effect != "" && start.Via != "withheld" {
 		row["effect"] = answer.Effect
@@ -386,47 +368,16 @@ func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verd
 			row["quote_cost"] = answer.quote
 		}
 	}
-	queueWrite, queueErr := a.verdictQueueWrite(session, start.Job)
 	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
-		return errors.Join(queueErr, err)
+		return err
 	}
-	if queueErr == nil && queueWrite.Path != "" {
-		queueErr = a.stageContract(contractPublication{Rows: []map[string]any{row}, States: []stateWrite{queueWrite}})
-	}
-	if queueErr != nil || queueWrite.Path == "" {
-		err = a.ledger(row)
-		if err == nil && queueErr != nil {
-			err = a.persistFollowupUpdate(session, func(pending []followup) ([]followup, bool) {
-				return removeFollowup(pending, start.Job)
-			})
-		}
-	} else {
-		err = a.recoverContract()
-	}
+	err = a.ledger(row)
 	rows, readErr := a.readLedger()
 	if readErr != nil {
-		return errors.Join(queueErr, err, readErr)
+		return errors.Join(err, readErr)
 	}
-	_, syncErr := a.syncRetirements(rows)
-	return errors.Join(queueErr, err, syncErr)
-}
-
-func (a app) verdictQueueWrite(session, job string) (stateWrite, error) {
-	if session == "" || session != safeSession(session) {
-		return stateWrite{}, nil
-	}
-	_, changed, err := a.followupsWithoutJob(session, job)
-	if err != nil || !changed {
-		return stateWrite{}, err
-	}
-	if err := a.recoverContract(); err != nil {
-		return stateWrite{}, err
-	}
-	pending, changed, err := a.followupsWithoutJob(session, job)
-	if err != nil || !changed {
-		return stateWrite{}, err
-	}
-	return followupQueueWrite(session, pending)
+	_, retirementErr := a.syncRetirements(rows)
+	return errors.Join(err, retirementErr)
 }
 
 func reviewExcerpt(path string, after float64) (reviewWindow, int, error) {

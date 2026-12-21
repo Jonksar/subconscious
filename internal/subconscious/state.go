@@ -618,16 +618,13 @@ func (a app) noteExpired(row ledgerRow) bool {
 }
 
 func (a app) pruneRuns() {
-	if err := a.recoverContract(); err != nil {
-		return
-	}
 	lockDir := filepath.Join(a.state, "running")
 	locks, err := os.ReadDir(lockDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	activeJobs, activeSessions := map[string]bool{}, map[string]bool{}
-	legacySlots := map[string]bool{}
+	ownerlessSlots := map[string]bool{}
 	for _, entry := range locks {
 		session, followup := followupLockSession(entry.Name())
 		if !followup {
@@ -641,8 +638,8 @@ func (a app) pruneRuns() {
 		}
 		if record.Job != "" {
 			activeJobs[record.Job] = true
-		} else if record.PID > 0 {
-			legacySlots[entry.Name()] = true
+		} else {
+			ownerlessSlots[entry.Name()] = true
 		}
 		activeSessions[session] = true
 	}
@@ -651,9 +648,9 @@ func (a app) pruneRuns() {
 	for _, dir := range dirs {
 		if info, err := dir.Info(); err == nil && dir.IsDir() && !activeJobs[dir.Name()] && time.Since(info.ModTime()) > runTTL {
 			path := filepath.Join(root, dir.Name())
-			if len(legacySlots) != 0 {
+			if len(ownerlessSlots) != 0 {
 				work, err := readFollowupWork(path)
-				if err == nil && legacySlots[followupLock(work.Session, work.Agent)] {
+				if err == nil && ownerlessSlots[followupLock(work.Session, work.Agent)] {
 					continue
 				}
 			}
@@ -668,22 +665,8 @@ func (a app) pruneRuns() {
 			continue
 		}
 		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > runTTL {
-			// Record expiry before removing the evidence of inactivity.
 			pending, err := a.readFollowups(id)
-			if err != nil {
-				continue
-			}
-			if len(pending) > 0 {
-				state, err := a.readSession(id)
-				if err != nil {
-					continue
-				}
-				if _, err := a.expireFollowups(id, &pending, state.LastStep, ""); err != nil || len(pending) > 0 {
-					continue
-				}
-			}
-			// Retry an interrupted expiry that published an empty queue.
-			if err := a.writeFollowups(id, nil); err != nil {
+			if err != nil || len(pending) > 0 {
 				continue
 			}
 			_ = os.Remove(filepath.Join(root, entry.Name()))

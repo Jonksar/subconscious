@@ -200,24 +200,15 @@ func rawTruthy(data json.RawMessage) bool {
 	return json.Unmarshal(data, &value) == nil && jsonTruthy(value)
 }
 
-func (a app) detachedCommand(command, runDir string) (*exec.Cmd, error) {
-	executable, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	args := []string{command, runDir}
-	cmd := exec.Command(executable, args...)
-	cmd.Dir = runDir
-	cmd.Env = append(cmd.Environ(), "SUBCONSCIOUS_STATE="+a.state)
-	detach(cmd)
-	return cmd, nil
-}
-
 func (a app) spawnDetached(command, runDir string) (int, error) {
-	cmd, err := a.detachedCommand(command, runDir)
+	executable, err := os.Executable()
 	if err != nil {
 		return 0, err
 	}
+	cmd := exec.Command(executable, command, runDir)
+	cmd.Dir = runDir
+	cmd.Env = append(cmd.Environ(), "SUBCONSCIOUS_STATE="+a.state)
+	detach(cmd)
 	// With nil streams, os/exec connects all three to the null device.
 	if err := cmd.Start(); err != nil {
 		return 0, err

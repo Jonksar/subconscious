@@ -458,9 +458,10 @@ clusters. The system outcome settles only once that spend is in. A note whose ju
 work in a context stops holding the outcome once its prompt and tool hooks have been quiet for a
 day. The next prompt or tool hook, or manual review, expires the queued follow-up before judging
 or recording new activity, so resuming the context never judges that expired note. Older session
-files without an activity timestamp use their modification time. Before deleting stale session
-state, cleanup records expiry for idle follow-ups. It keeps the file if the queue cannot be read
-or work remains. Missing or unreadable session state keeps the outcome waiting.
+files without an activity timestamp use their modification time. Cleanup keeps the session file
+and its modification time while follow-ups are queued or running, or while the queue cannot be
+read. An abandoned queue can retain that file until a hook or manual review records expiry.
+Missing or unreadable session state keeps the outcome waiting.
 That can take as long as a variant
 competition, which has no fixed end in time. Logs are kept that long.
 
