@@ -672,8 +672,18 @@ func TestWorkerRecoversFollowupExpiryBeforePruning(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = os.Chmod(queueDir, 0700) })
-				for range 2 {
-					hookRun(t, a, worker, nil)
+				hookRun(t, a, worker, nil)
+				if _, err := os.Stat(journal); err != nil {
+					t.Fatalf("expected a pending expiry publication: %v", err)
+				}
+				staleRun := filepath.Join(a.state, "runs", "unrelated")
+				contractFile(t, filepath.Join(staleRun, "job.json"), `{"job":"unrelated"}`)
+				if err := os.Chtimes(staleRun, old, old); err != nil {
+					t.Fatal(err)
+				}
+				hookRun(t, a, worker, nil)
+				if _, err := os.Stat(staleRun); !os.IsNotExist(err) {
+					t.Fatalf("blocked expiry prevented unrelated run cleanup: %v", err)
 				}
 				if info, err := os.Stat(session); err != nil || !info.ModTime().Equal(old) {
 					t.Fatalf("failed expiry changed session activity: %v, %v", info, err)

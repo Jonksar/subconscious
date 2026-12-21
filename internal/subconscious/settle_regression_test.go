@@ -390,6 +390,10 @@ func TestSettleAfterCleanupExpiresQuietFollowup(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
+	quiet := time.Unix(int64(f.clock), 0).Add(-followupIdle - time.Hour)
+	if quiet.Before(old) {
+		old = quiet
+	}
 	if err := os.Chtimes(session, old, old); err != nil {
 		t.Fatal(err)
 	}
@@ -397,8 +401,10 @@ func TestSettleAfterCleanupExpiresQuietFollowup(t *testing.T) {
 	for range 2 {
 		hookRun(t, a, worker, nil)
 	}
-	if _, err := os.Stat(session); !os.IsNotExist(err) {
-		t.Fatalf("cleanup kept a drained legacy session: %v", err)
+	for _, path := range []string{session, filepath.Join(a.state, "followups", "s1.json")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("cleanup kept %s after the queue drained: %v", path, err)
+		}
 	}
 	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" || rows[0]["session"] != "s1" {
 		t.Fatalf("expected one durable expiry before any session resumption: %v", rows)

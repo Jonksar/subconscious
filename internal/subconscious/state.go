@@ -618,9 +618,6 @@ func (a app) noteExpired(row ledgerRow) bool {
 }
 
 func (a app) pruneRuns() {
-	if err := a.recoverContract(); err != nil {
-		return
-	}
 	lockDir := filepath.Join(a.state, "running")
 	locks, err := os.ReadDir(lockDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -659,6 +656,9 @@ func (a app) pruneRuns() {
 			}
 			_ = os.RemoveAll(path)
 		}
+	}
+	if err := a.recoverContract(); err != nil {
+		return
 	}
 	root = filepath.Join(a.state, "sessions")
 	entries, _ := os.ReadDir(root)
