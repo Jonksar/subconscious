@@ -38,9 +38,9 @@ func TestSettleUnattributedStepsLeaveLaterTasksUnknown(t *testing.T) {
 	}
 }
 
-// TestTaskCoverageKnownByReason: a missing cost leaves its later-task count
-// usable only when the gap is an unpriced step; every structural gap makes the
-// count unknown.
+// TestTaskCoverageKnownByReason: a settled outcome keeps its later-task count
+// only when it has no reason or its gap is an unpriced step; every structural
+// gap makes the count unknown.
 func TestTaskCoverageKnownByReason(t *testing.T) {
 	for reason, known := range map[string]bool{
 		"": true, "unpriced step legacy-id": true,
