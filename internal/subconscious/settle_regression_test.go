@@ -375,7 +375,7 @@ func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 	}
 }
 
-func TestSettleAfterCleanupRetainsQuietFollowupUntilResume(t *testing.T) {
+func TestSettleAfterCleanupExpiresQuietFollowup(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	t.Setenv("SUBCONSCIOUS", "0")
@@ -397,11 +397,11 @@ func TestSettleAfterCleanupRetainsQuietFollowupUntilResume(t *testing.T) {
 	for range 2 {
 		hookRun(t, a, worker, nil)
 	}
-	if info, err := os.Stat(session); err != nil || !info.ModTime().Equal(old) {
-		t.Fatalf("cleanup changed legacy session activity: %v, %v", info, err)
+	if _, err := os.Stat(session); !os.IsNotExist(err) {
+		t.Fatalf("cleanup kept a drained legacy session: %v", err)
 	}
-	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 0 {
-		t.Fatalf("cleanup published expiry: %v", rows)
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" || rows[0]["session"] != "s1" {
+		t.Fatalf("expected one durable expiry before any session resumption: %v", rows)
 	}
 	got := outcomesBy(settlementCLI(t, f, false))
 	settleNear(t, "quiet spend after cleanup", got["system_cost "]["spend_usd"], .37)
@@ -418,13 +418,6 @@ func TestSettleAfterCleanupRetainsQuietFollowupUntilResume(t *testing.T) {
 	}
 	if queue, err := a.readFollowups("s1"); err != nil || len(queue) != 0 {
 		t.Fatalf("resume left work queued: %v, %v", queue, err)
-	}
-	if err := os.Chtimes(session, old, old); err != nil {
-		t.Fatal(err)
-	}
-	hookRun(t, a, worker, nil)
-	if _, err := os.Stat(session); !os.IsNotExist(err) {
-		t.Fatalf("cleanup kept a drained session: %v", err)
 	}
 }
 

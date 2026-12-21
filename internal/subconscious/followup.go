@@ -87,9 +87,12 @@ func (a app) scheduleFollowups(session string, pending *[]followup, lastStep flo
 			f.TurnsLeft--
 			changed = true
 		}
-		if f.TurnsLeft <= 0 && a.startFollowup(session, f, live) {
-			changed = true
-			continue
+		if f.TurnsLeft <= 0 {
+			if f.Job == "" || f.Job != safeSession(f.Job) || !validAgent.MatchString(f.Agent) {
+				changed = true
+				continue
+			}
+			a.startFollowup(session, f, live)
 		}
 		keep = append(keep, f)
 	}
@@ -119,9 +122,6 @@ func (a app) startFollowup(session string, pending followup, live func() map[str
 	if !a.learningEnabled() {
 		return false
 	}
-	if pending.Job == "" || pending.Job != safeSession(pending.Job) || !validAgent.MatchString(pending.Agent) {
-		return true // An invalid queue entry cannot run.
-	}
 	name := followupLock(session, pending.Agent)
 	if slots := live(); slots[name] || len(slots) >= parallelLimit() {
 		return false
@@ -141,7 +141,6 @@ func (a app) startFollowup(session string, pending followup, live func() map[str
 }
 
 func (a app) runFollowup(runDir string) error {
-	// Wait for the hook to remove this entry from the queue and publish the PID.
 	lock, err := a.lockState()
 	if err != nil {
 		return err
@@ -173,7 +172,6 @@ func (a app) runFollowup(runDir string) error {
 		lock.Close()
 		return err
 	}
-	// A hook may have stopped after spawning us but before saving the queue.
 	pending, err := a.readFollowups(work.Session)
 	if err == nil {
 		count := len(pending)
