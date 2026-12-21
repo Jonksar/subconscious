@@ -376,12 +376,14 @@ func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 }
 
 func TestSettleAfterCleanupExpiresQuietFollowup(t *testing.T) {
+	testAgentsDir(t)
 	t.Setenv(childEnv, "")
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
-	t.Setenv("SUBCONSCIOUS", "0")
+	t.Setenv("SUBCONSCIOUS", "off")
 	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
-	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
+	t.Setenv("SUBCONSCIOUS_ROUTES", "")
+	t.Setenv("SUBCONSCIOUS_TIMEOUT", "300")
 	f, _ := ruleFixtureWith(t, false)
 	a := f.a
 	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
@@ -603,6 +605,7 @@ func testSettleRetainsFollowupWithSlot(t *testing.T, slotData string, unreadable
 	t.Setenv("SUBCONSCIOUS", "off")
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	t.Setenv("SUBCONSCIOUS_TIMEOUT", "300")
 	f, _ := ruleFixtureWith(t, false)
 	const delivered = settleT + 130
 	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": delivered})

@@ -237,6 +237,8 @@ func (a app) retryFollowup(work followupWork) error {
 		}
 	}
 	queuePath := filepath.Join("followups", work.Session+".json")
+	var pending []followup
+	var target map[string]json.RawMessage
 	for _, write := range slices.Backward(states) {
 		var path string
 		if err := json.Unmarshal(write["path"], &path); err != nil {
@@ -245,28 +247,41 @@ func (a app) retryFollowup(work followupWork) error {
 		if path != queuePath {
 			continue
 		}
-		var pending []followup
 		if err := json.Unmarshal(write["value"], &pending); err != nil {
 			return err
 		}
-		write["value"], err = json.Marshal(withFollowupRetry(pending, work.followup))
-		if err != nil {
-			return err
-		}
-		publication["states"], err = json.Marshal(states)
-		if err != nil {
-			return err
-		}
-		if err := a.writeState(journal, publication); err != nil {
-			return err
-		}
-		return a.recoverContract()
+		target = write
+		break
 	}
-	pending, err := a.readFollowups(work.Session)
+	if target == nil {
+		pending, err = a.readFollowups(work.Session)
+		if err != nil {
+			return err
+		}
+	}
+	pending = withFollowupRetry(pending, work.followup)
+	var queueErr error
+	if target == nil {
+		queueErr = a.writeFollowups(work.Session, pending)
+		if queueErr == nil || publication == nil {
+			return queueErr
+		}
+		path, _ := json.Marshal(queuePath)
+		target = map[string]json.RawMessage{"path": path}
+		states = append(states, target)
+	}
+	target["value"], err = json.Marshal(pending)
 	if err != nil {
-		return err
+		return errors.Join(queueErr, err)
 	}
-	return a.writeFollowups(work.Session, withFollowupRetry(pending, work.followup))
+	publication["states"], err = json.Marshal(states)
+	if err != nil {
+		return errors.Join(queueErr, err)
+	}
+	if err := a.writeState(journal, publication); err != nil || queueErr != nil {
+		return errors.Join(queueErr, err)
+	}
+	return a.recoverContract()
 }
 
 func withFollowupRetry(pending []followup, retry followup) []followup {

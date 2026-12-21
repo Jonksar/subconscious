@@ -679,8 +679,15 @@ func TestFollowupRetrySurvivesInterruptedExpiry(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("requires a shell fixture and file write permissions")
 	}
-	for _, expirySession := range []string{"session", "other"} {
-		t.Run(expirySession, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, expirySession string
+		blockQueueDir       bool
+	}{
+		{"same session", "session", true},
+		{"shared queue directory", "other", true},
+		{"unrelated blocked queue", "other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			a := newHookHarness(t).a
 			workerEnv(t)
 			t.Setenv("SUBCONSCIOUS_LEARNING", "")
@@ -743,22 +750,22 @@ printf '%s' '{"verdict":"unclear","reason":"No usable evidence."}' > "$output"`)
 				case <-ticker.C:
 				}
 			}
-			if err := a.writeSession(expirySession, sessionState{LastStep: 1}); err != nil {
+			if err := a.writeSession(tc.expirySession, sessionState{LastStep: 1}); err != nil {
 				t.Fatal(err)
 			}
-			if err := a.writeFollowups(expirySession, []followup{{Job: "idle", Agent: "research"}}); err != nil {
+			if err := a.writeFollowups(tc.expirySession, []followup{{Job: "idle", Agent: "research"}}); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(queueDir, 0500); err != nil {
 				t.Fatal(err)
 			}
-			hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent(expirySession))
+			hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent(tc.expirySession))
 			journal := filepath.Join(a.state, "contract-pending.json")
 			if _, err := os.Stat(journal); err != nil {
 				t.Fatalf("expected a pending expiry publication: %v", err)
 			}
-			blocked := filepath.Join(queueDir, expirySession+".json")
-			if expirySession != "session" {
+			blocked := filepath.Join(queueDir, tc.expirySession+".json")
+			if !tc.blockQueueDir {
 				if err := os.Chmod(queueDir, 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -772,9 +779,9 @@ printf '%s' '{"verdict":"unclear","reason":"No usable evidence."}' > "$output"`)
 			contractFile(t, release, "")
 			select {
 			case <-finished:
-				if expirySession == "session" {
+				if tc.blockQueueDir {
 					if exit != 1 || !strings.Contains(stderr.String(), queueDir) {
-						t.Fatalf("expected blocked same-session recovery, got %d: %s", exit, &stderr)
+						t.Fatalf("expected blocked queue write, got %d: %s", exit, &stderr)
 					}
 				} else if exit != 0 {
 					t.Fatalf("follow-up exited %d: %s", exit, &stderr)
@@ -785,7 +792,7 @@ printf '%s' '{"verdict":"unclear","reason":"No usable evidence."}' > "$output"`)
 			if _, err := os.Stat(journal); err != nil {
 				t.Fatalf("retry removed the blocked publication: %v", err)
 			}
-			if expirySession == "session" {
+			if tc.blockQueueDir {
 				if err := os.Chmod(queueDir, 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -794,11 +801,16 @@ printf '%s' '{"verdict":"unclear","reason":"No usable evidence."}' > "$output"`)
 					t.Fatal(err)
 				}
 			}
-			hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "cleanup")}, nil)
+			for range 2 {
+				hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "cleanup")}, nil)
+			}
+			if _, err := os.Stat(journal); !os.IsNotExist(err) {
+				t.Fatalf("cleanup did not finish replaying the publication: %v", err)
+			}
 			if queue, err := a.readFollowups("session"); err != nil || len(queue) != 1 || queue[0].Job != entry.Job || queue[0].Tries != 1 || queue[0].TurnsLeft != 2 {
 				t.Fatalf("retry did not survive expiry recovery: %v, %v", queue, err)
 			}
-			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "idle" || rows[0]["session"] != expirySession {
+			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "idle" || rows[0]["session"] != tc.expirySession {
 				t.Fatalf("expected one expiry for the idle sibling: %v", rows)
 			}
 		})
@@ -1026,8 +1038,6 @@ func TestWorkerRetainsDequeuedFollowupUntilRetry(t *testing.T) {
 func testWorkerRetainsDequeuedFollowup(t *testing.T, unreadable bool) {
 	t.Helper()
 	h := newHookHarness(t)
-	t.Setenv("SUBCONSCIOUS_SKIP_PREFIXES", "")
-	t.Setenv("SUBCONSCIOUS_ROUTES", "")
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")

@@ -460,8 +460,9 @@ day. The next prompt or tool hook, or manual review, expires the queued follow-u
 or recording new activity, so resuming the context never judges that expired note. Older session
 files without an activity timestamp use their modification time. Before deleting stale session
 activity, cleanup records expiry for idle follow-ups and removes the drained queue. It preserves
-the activity file when work remains, a review is running, the queue or activity cannot be read,
-or expiry cannot be published. Missing or unreadable session state keeps the outcome waiting.
+the activity file when the queue cannot be read, work is running, or expiry cannot be published.
+While follow-ups remain queued, cleanup keeps the activity file if it cannot read it or the session
+is still active. Missing or unreadable session state keeps the outcome waiting while follow-ups are queued.
 That can take as long as a variant
 competition, which has no fixed end in time. Logs are kept that long.
 

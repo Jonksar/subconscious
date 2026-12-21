@@ -26,7 +26,7 @@ type hookHarness struct {
 func newHookHarness(t *testing.T) *hookHarness {
 	t.Helper()
 	testAgentsDir(t)
-	for _, name := range []string{childEnv, "SUBCONSCIOUS", "SUBCONSCIOUS_SKIP_PREFIXES", "SUBCONSCIOUS_EVERY", "SUBCONSCIOUS_FOLLOWUP"} {
+	for _, name := range []string{childEnv, "SUBCONSCIOUS", "SUBCONSCIOUS_SKIP_PREFIXES", "SUBCONSCIOUS_ROUTES", "SUBCONSCIOUS_EVERY", "SUBCONSCIOUS_FOLLOWUP"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "")
