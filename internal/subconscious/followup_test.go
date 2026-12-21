@@ -551,6 +551,130 @@ func TestFollowupClaimRecoversQueueAndDrainsMissingNote(t *testing.T) {
 	}
 }
 
+func TestFollowupStaysQueuedWhenPreflightRecoveryFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires a shell fixture and file write permissions")
+	}
+	a := newHookHarness(t).a
+	checkinJudge(t, `{"verdict":"used","evidence":"Applied the finding.","reason":"used"}`)
+	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	checkinTranscript(t, transcript, at.Add(time.Second), "after", "Applied the finding.")
+	checkinDelivered(t, a, "job", at, transcript)
+	entry := followup{Job: "job", Agent: "research", Delivered: float64(at.Unix())}
+	if err := a.writeFollowups("session", []followup{entry}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.writeSession("session", sessionState{LastStep: nowSeconds()}); err != nil {
+		t.Fatal(err)
+	}
+	run := filepath.Join(a.state, "runs", entry.Job)
+	if err := a.writeState(filepath.Join(run, "followup.json"), followupWork{entry, "session"}); err != nil {
+		t.Fatal(err)
+	}
+	slot := filepath.Join(a.state, "running", followupLock("session", entry.Agent))
+	contractFile(t, slot, fmt.Sprint(os.Getpid()))
+	if err := a.writeFollowups("quiet", []followup{{Job: "idle", Agent: "research"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.writeSession("quiet", sessionState{LastStep: 1}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-runTTL - time.Hour)
+	if err := os.Chtimes(a.sessionPath("quiet"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	queueDir := filepath.Join(a.state, "followups")
+	t.Cleanup(func() { _ = os.Chmod(queueDir, 0700) })
+	review, err := a.lockReview(entry.Job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	var exit int
+	var stderr strings.Builder
+	go func() {
+		defer close(finished)
+		exit = a.run([]string{"followup", run}, nil, io.Discard, &stderr)
+	}()
+	t.Cleanup(func() {
+		_ = review.Close()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Error("follow-up did not stop after the review lock was released")
+		}
+	})
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(5 * time.Second)
+	for {
+		if record, err := readRunningLock(slot); err == nil && record.Job == entry.Job {
+			break
+		}
+		select {
+		case <-finished:
+			t.Fatalf("follow-up exited before leasing its slot: %d, %s", exit, &stderr)
+		case <-deadline:
+			t.Fatal("follow-up did not lease its slot")
+		case <-ticker.C:
+		}
+	}
+	stateLock, err := a.lockState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.Chmod(queueDir, 0500)
+	stateLock.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "cleanup")}, nil)
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "idle" {
+		t.Fatalf("cleanup did not publish expiry for the unrelated queue: %v", rows)
+	}
+	if err := review.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+		if exit != 1 || !strings.Contains(stderr.String(), queueDir) {
+			t.Fatalf("expected preflight recovery failure, got %d: %s", exit, &stderr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("follow-up did not return after preflight")
+	}
+	if pending, err := a.readFollowups("session"); err != nil || len(pending) != 1 || pending[0] != entry {
+		t.Fatalf("failed preflight lost queued work: %v, %v", pending, err)
+	}
+	if rows := hookEvents(t, a.state, "utility_attempt_started"); len(rows) != 0 {
+		t.Fatalf("failed preflight charged for judgment: %v", rows)
+	}
+	if err := os.Chmod(queueDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var launched string
+	a.spawnFollowup = func(dir string) (int, error) {
+		launched = dir
+		return os.Getpid(), nil
+	}
+	hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("session"))
+	if launched != run {
+		t.Fatalf("recovered hook launched %q, want %q", launched, run)
+	}
+	hookRun(t, a, []string{"followup", launched}, nil)
+	if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 1 || rows[0]["job"] != entry.Job {
+		t.Fatalf("expected one verdict for the recovered job: %v", rows)
+	}
+	if rows := hookEvents(t, a.state, "utility_attempt_started"); len(rows) != 1 || rows[0]["job"] != entry.Job {
+		t.Fatalf("expected one judge attempt after recovery: %v", rows)
+	}
+	if pending, err := a.readFollowups("session"); err != nil || len(pending) != 0 {
+		t.Fatalf("successful preflight left the job queued: %v, %v", pending, err)
+	}
+}
+
 func TestPruneRunsAlsoPrunesStaleSessions(t *testing.T) {
 	h := newHookHarness(t)
 	stale := h.a.sessionPath("stale")

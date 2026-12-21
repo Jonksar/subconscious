@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
@@ -168,29 +167,14 @@ func (a app) runFollowup(runDir string) error {
 		lock.Close()
 		return nil
 	}
-	if err := a.recoverContract(); err != nil {
-		lock.Close()
-		return err
-	}
-	pending, err := a.readFollowups(work.Session)
-	if err == nil {
-		count := len(pending)
-		pending = slices.DeleteFunc(pending, func(f followup) bool { return f.Job == work.Job })
-		if len(pending) != count {
-			err = a.writeFollowups(work.Session, pending)
-		}
-	}
 	lock.Close()
-	if err != nil {
-		return err
-	}
 
 	reviewLock, err := a.lockReview(work.Job)
 	if err != nil {
 		return err
 	}
 	defer reviewLock.Close()
-	start, note, message, done, err := a.reviewInput(work.Job)
+	start, note, message, done, err := a.reviewInput(work.Job, work.Session)
 	if err != nil || done || note == "" {
 		return err
 	}
