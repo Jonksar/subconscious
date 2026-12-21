@@ -649,8 +649,8 @@ func (a app) pruneRuns() {
 		if info, err := dir.Info(); err == nil && dir.IsDir() && !activeJobs[dir.Name()] && time.Since(info.ModTime()) > runTTL {
 			path := filepath.Join(root, dir.Name())
 			if len(ownerlessSlots) != 0 {
-				work, err := readFollowupWork(path)
-				if err == nil && ownerlessSlots[followupLock(work.Session, work.Agent)] {
+				owner, unreadable := followupWorkOwner(path)
+				if unreadable || ownerlessSlots[owner] {
 					continue
 				}
 			}

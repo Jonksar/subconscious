@@ -118,6 +118,15 @@ func readFollowupWork(runDir string) (followupWork, error) {
 	return work, err
 }
 
+func followupWorkOwner(runDir string) (slot string, unreadable bool) {
+	work, err := readFollowupWork(runDir)
+	if err != nil {
+		var pathErr *os.PathError
+		return "", !errors.Is(err, os.ErrNotExist) && errors.As(err, &pathErr)
+	}
+	return followupLock(work.Session, work.Agent), false
+}
+
 func (a app) startFollowup(session string, pending followup, live func() map[string]bool) bool {
 	if !a.learningEnabled() {
 		return false
@@ -233,7 +242,7 @@ func (a app) retryFollowup(work followupWork) error {
 		if err := json.Unmarshal(write["path"], &path); err != nil {
 			return err
 		}
-		if filepath.Clean(path) != queuePath {
+		if path != queuePath {
 			continue
 		}
 		var pending []followup
@@ -261,20 +270,20 @@ func (a app) retryFollowup(work followupWork) error {
 }
 
 func withFollowupRetry(pending []followup, retry followup) []followup {
-	matches := func(entry followup) bool { return entry.Job == retry.Job }
-	i := slices.IndexFunc(pending, matches)
+	i := slices.IndexFunc(pending, func(entry followup) bool { return entry.Job == retry.Job })
 	if i < 0 {
 		return append(pending, retry)
 	}
 	pending[i] = retry
-	return append(pending[:i+1], slices.DeleteFunc(pending[i+1:], matches)...)
+	return pending
 }
 
 func (a app) runningFollowup(session, agent, job string) bool {
 	if job == "" || job != safeSession(job) {
 		return false
 	}
-	record, pending, _ := a.followupSlotStatus(filepath.Join(a.state, "running", followupLock(session, agent)))
+	slot := followupLock(session, agent)
+	record, pending, _ := a.followupSlotStatus(filepath.Join(a.state, "running", slot))
 	if !pending {
 		return false
 	}
@@ -284,8 +293,8 @@ func (a app) runningFollowup(session, agent, job string) bool {
 	if record.PID <= 0 {
 		return true
 	}
-	work, err := readFollowupWork(filepath.Join(a.state, "runs", job))
-	return err == nil && work.Session == session && work.Agent == agent
+	owner, unreadable := followupWorkOwner(filepath.Join(a.state, "runs", job))
+	return unreadable || owner == slot
 }
 
 func (a app) followupSlotStatus(path string) (owner runningLock, pending, counted bool) {
