@@ -757,11 +757,11 @@ printf '%s' '{"verdict":"unclear","reason":"No usable evidence."}' > "$output"`)
 			if _, err := os.Stat(journal); err != nil {
 				t.Fatalf("expected a pending expiry publication: %v", err)
 			}
-			if err := os.Chmod(queueDir, 0700); err != nil {
-				t.Fatal(err)
-			}
 			blocked := filepath.Join(queueDir, expirySession+".json")
 			if expirySession != "session" {
+				if err := os.Chmod(queueDir, 0700); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Remove(blocked); err != nil {
 					t.Fatal(err)
 				}
@@ -772,16 +772,24 @@ printf '%s' '{"verdict":"unclear","reason":"No usable evidence."}' > "$output"`)
 			contractFile(t, release, "")
 			select {
 			case <-finished:
-				if exit != 0 {
+				if expirySession == "session" {
+					if exit != 1 || !strings.Contains(stderr.String(), queueDir) {
+						t.Fatalf("expected blocked same-session recovery, got %d: %s", exit, &stderr)
+					}
+				} else if exit != 0 {
 					t.Fatalf("follow-up exited %d: %s", exit, &stderr)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("follow-up did not return after judgment")
 			}
-			if expirySession != "session" {
-				if _, err := os.Stat(journal); err != nil {
-					t.Fatalf("retry changed the blocked unrelated publication: %v", err)
+			if _, err := os.Stat(journal); err != nil {
+				t.Fatalf("retry removed the blocked publication: %v", err)
+			}
+			if expirySession == "session" {
+				if err := os.Chmod(queueDir, 0700); err != nil {
+					t.Fatal(err)
 				}
+			} else {
 				if err := os.Remove(blocked); err != nil {
 					t.Fatal(err)
 				}
@@ -1018,6 +1026,8 @@ func TestWorkerRetainsDequeuedFollowupUntilRetry(t *testing.T) {
 func testWorkerRetainsDequeuedFollowup(t *testing.T, unreadable bool) {
 	t.Helper()
 	h := newHookHarness(t)
+	t.Setenv("SUBCONSCIOUS_SKIP_PREFIXES", "")
+	t.Setenv("SUBCONSCIOUS_ROUTES", "")
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")

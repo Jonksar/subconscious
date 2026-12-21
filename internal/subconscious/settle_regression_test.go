@@ -638,6 +638,8 @@ func TestSettleFollowupDispositionsWithUnwritableQueue(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			t.Setenv(childEnv, "")
 			t.Setenv("SUBCONSCIOUS", "")
+			t.Setenv("SUBCONSCIOUS_SKIP_PREFIXES", "")
+			t.Setenv("SUBCONSCIOUS_ROUTES", "")
 			t.Setenv("SUBCONSCIOUS_LEARNING", "")
 			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")

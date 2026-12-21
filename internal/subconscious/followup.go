@@ -204,7 +204,7 @@ func (a app) runFollowup(runDir string) error {
 
 func (a app) retryFollowup(work followupWork) error {
 	turns := followupTurns()
-	if turns <= 0 {
+	if turns <= 0 || work.Tries != 0 {
 		return nil
 	}
 	lock, err := a.lockState()
@@ -215,28 +215,59 @@ func (a app) retryFollowup(work followupWork) error {
 	if !a.learningEnabled() {
 		return nil
 	}
-	var publication contractPublication
-	if err := readJSONOptional(filepath.Join(a.state, "contract-pending.json"), &publication); err != nil {
+	work.Tries, work.TurnsLeft = 1, turns
+	journal := filepath.Join(a.state, "contract-pending.json")
+	var publication map[string]json.RawMessage
+	if err := readJSONOptional(journal, &publication); err != nil {
 		return err
 	}
-	queuePath := filepath.Join("followups", work.Session+".json")
-	if slices.ContainsFunc(publication.States, func(write stateWrite) bool { return filepath.Clean(write.Path) == queuePath }) {
-		if err := a.recoverContract(); err != nil {
+	var states []map[string]json.RawMessage
+	if raw, ok := publication["states"]; ok {
+		if err := json.Unmarshal(raw, &states); err != nil {
 			return err
 		}
+	}
+	queuePath := filepath.Join("followups", work.Session+".json")
+	for _, write := range slices.Backward(states) {
+		var path string
+		if err := json.Unmarshal(write["path"], &path); err != nil {
+			return err
+		}
+		if filepath.Clean(path) != queuePath {
+			continue
+		}
+		var pending []followup
+		if err := json.Unmarshal(write["value"], &pending); err != nil {
+			return err
+		}
+		write["value"], err = json.Marshal(withFollowupRetry(pending, work.followup))
+		if err != nil {
+			return err
+		}
+		publication["states"], err = json.Marshal(states)
+		if err != nil {
+			return err
+		}
+		if err := a.writeState(journal, publication); err != nil {
+			return err
+		}
+		return a.recoverContract()
 	}
 	pending, err := a.readFollowups(work.Session)
 	if err != nil {
 		return err
 	}
-	work.Tries, work.TurnsLeft = 1, turns
-	for i, entry := range pending {
-		if entry.Job == work.Job {
-			pending[i] = work.followup
-			return a.writeFollowups(work.Session, pending)
-		}
+	return a.writeFollowups(work.Session, withFollowupRetry(pending, work.followup))
+}
+
+func withFollowupRetry(pending []followup, retry followup) []followup {
+	matches := func(entry followup) bool { return entry.Job == retry.Job }
+	i := slices.IndexFunc(pending, matches)
+	if i < 0 {
+		return append(pending, retry)
 	}
-	return a.writeFollowups(work.Session, append(pending, work.followup))
+	pending[i] = retry
+	return append(pending[:i+1], slices.DeleteFunc(pending[i+1:], matches)...)
 }
 
 func (a app) runningFollowup(session, agent, job string) bool {
