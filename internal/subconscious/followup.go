@@ -87,9 +87,12 @@ func (a app) scheduleFollowups(session string, pending *[]followup, lastStep flo
 			f.TurnsLeft--
 			changed = true
 		}
-		if f.TurnsLeft <= 0 && a.startFollowup(session, f, live) {
-			changed = true
-			continue
+		if f.TurnsLeft <= 0 {
+			if f.Job == "" || f.Job != safeSession(f.Job) || !validAgent.MatchString(f.Agent) {
+				changed = true
+				continue
+			}
+			a.startFollowup(session, f, live)
 		}
 		keep = append(keep, f)
 	}
@@ -101,21 +104,18 @@ func (a app) startFollowup(session string, pending followup, live func() map[str
 	if !a.learningEnabled() {
 		return false
 	}
-	if pending.Job == "" || pending.Job != safeSession(pending.Job) || !validAgent.MatchString(pending.Agent) {
-		return true // An invalid queue entry cannot run.
-	}
 	name := followupLock(session, pending.Agent)
 	if slots := live(); slots[name] || len(slots) >= parallelLimit() {
 		return false
 	}
-	if pending, _ := followupSlotStatus(filepath.Join(a.state, "running", name)); pending {
+	if _, pending, _ := a.followupSlotStatus(filepath.Join(a.state, "running", name)); pending {
 		return false
 	}
 	dir := filepath.Join(a.state, "runs", pending.Job)
 	if os.MkdirAll(dir, 0777) != nil || writeJSONAtomic(filepath.Join(dir, "followup.json"), followupWork{pending, session}) != nil {
 		return false
 	}
-	if started, _ := a.startDetached("followup", dir, name, a.spawnFollowup); !started {
+	if started, _ := a.startDetached("followup", dir, name, a.spawnFollowup, runningLock{Job: pending.Job}); !started {
 		return false
 	}
 	live()[name] = true
@@ -141,7 +141,12 @@ func readFollowupWork(runDir string) (followupWork, error) {
 }
 
 func (a app) runFollowup(runDir string) error {
-	// Wait for the hook to remove this entry from the queue and publish the PID.
+	return a.runFollowupWorker(runDir, false)
+}
+
+const followupReservationArg = "--reserved"
+
+func (a app) runFollowupWorker(runDir string, reserved bool) error {
 	lock, err := a.lockState()
 	if err != nil {
 		return err
@@ -152,7 +157,7 @@ func (a app) runFollowup(runDir string) error {
 		return err
 	}
 	slot := followupLock(work.Session, work.Agent)
-	lease, err := a.leaseFollowupSlot(slot)
+	lease, err := a.leaseFollowupSlot(runDir, slot, work.Job, reserved)
 	if err != nil {
 		lock.Close()
 		return err
@@ -169,11 +174,18 @@ func (a app) runFollowup(runDir string) error {
 		lock.Close()
 		return nil
 	}
-	// A hook may have stopped after spawning us but before saving the queue.
+	if err := a.recoverContract(); err != nil {
+		lock.Close()
+		return err
+	}
 	pending, err := a.readFollowups(work.Session)
 	if err == nil {
 		count := len(pending)
-		pending = slices.DeleteFunc(pending, func(f followup) bool { return f.Job == work.Job })
+		pending = slices.DeleteFunc(pending, func(f followup) bool { return f.Job == work.Job && f.Agent == work.Agent })
+		if reserved && len(pending) == count {
+			lock.Close()
+			return nil
+		}
 		if len(pending) != count {
 			err = a.writeFollowups(work.Session, pending)
 		}
@@ -228,6 +240,9 @@ func (a app) retryFollowup(work followupWork) error {
 	if !a.learningEnabled() {
 		return nil
 	}
+	if err := a.recoverContract(); err != nil {
+		return err
+	}
 	pending, err := a.readFollowups(work.Session)
 	if err != nil {
 		return err
@@ -243,58 +258,74 @@ func (a app) retryFollowup(work followupWork) error {
 }
 
 func (a app) runningFollowup(session, agent, job string) bool {
-	_, err := os.Lstat(filepath.Join(a.state, "runs", job, "followup.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return false
-	}
-	pending, _ := followupSlotStatus(filepath.Join(a.state, "running", followupLock(session, agent)))
-	return pending
+	owner, pending, _ := a.followupSlotStatus(filepath.Join(a.state, "running", followupLock(session, agent)))
+	return pending && owner != "" && owner == job
 }
 
-func followupSlotStatus(path string) (pending, counted bool) {
+func (a app) followupSlotStatus(path string) (job string, pending, counted bool) {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return !errors.Is(err, os.ErrNotExist), false
+		return "", !errors.Is(err, os.ErrNotExist), false
 	}
 	fresh := time.Since(info.ModTime()) <= runningLockTTL()
 	if !info.Mode().IsRegular() {
-		return fresh, false
+		return "", fresh, false
+	}
+	record, err := readRunningLock(path)
+	if err != nil {
+		return "", fresh && !errors.Is(err, os.ErrNotExist), false
 	}
 	if fresh {
-		pid, err := lockPID(path)
-		if err == nil {
-			live := pid <= 0 || !processGone(pid)
-			return live, live
-		}
+		live := record.PID <= 0 || !processGone(record.PID)
+		return record.Job, live, live
 	}
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if record.Job == "" || record.Job != safeSession(record.Job) {
+		return "", false, false
+	}
+	file, err := openFollowupWork(filepath.Join(a.state, "runs", record.Job))
 	if err != nil {
-		return fresh && !errors.Is(err, os.ErrNotExist), false
+		return record.Job, false, false
 	}
 	defer file.Close()
 	locked, err := tryLockExclusive(file)
-	if err != nil {
-		return fresh, false
-	}
-	if !locked {
-		return true, fresh
-	}
-	return fresh, false
+	return record.Job, err == nil && !locked, false
 }
 
-func (a app) leaseFollowupSlot(name string) (*os.File, error) {
+func openFollowupWork(runDir string) (*os.File, error) {
+	path := filepath.Join(runDir, "followup.json")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("invalid follow-up")
+	}
+	return os.OpenFile(path, os.O_RDWR, 0)
+}
+
+func (a app) leaseFollowupSlot(runDir, name, job string, reserved bool) (*os.File, error) {
 	path := filepath.Join(a.state, "running", name)
-	pid, err := lockPID(path)
-	if errors.Is(err, os.ErrNotExist) {
-		if err := a.writeState(path, runningLock{PID: os.Getpid()}); err != nil {
+	record, err := readRunningLock(path)
+	if reserved {
+		if err != nil {
 			return nil, err
 		}
-	} else if err != nil {
-		return nil, err
-	} else if pid != os.Getpid() {
-		return nil, errors.New("follow-up slot belongs to another worker")
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if time.Since(info.ModTime()) > runningLockTTL() || record.Job != job || record.PID != os.Getpid() {
+			return nil, errors.New("follow-up reservation is no longer owned by this worker")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return nil, err
+		}
+		if record.PID != os.Getpid() || (record.Job != "" && record.Job != job) {
+			return nil, errors.New("follow-up slot belongs to another worker")
+		}
 	}
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	file, err := openFollowupWork(runDir)
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +335,12 @@ func (a app) leaseFollowupSlot(name string) (*os.File, error) {
 			return nil, err
 		}
 		return nil, errors.New("follow-up slot is already locked")
+	}
+	if record.Job == "" {
+		if err := a.writeState(path, runningLock{PID: os.Getpid(), Job: job}); err != nil {
+			file.Close()
+			return nil, err
+		}
 	}
 	return file, nil
 }

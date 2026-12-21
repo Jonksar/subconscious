@@ -397,7 +397,7 @@ func TestSettleAfterCleanupExpiresAbandonedFollowup(t *testing.T) {
 	if err := os.Chtimes(run, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.a.writeState(lock, runningLock{PID: os.Getpid()}); err != nil {
+	if err := f.a.writeState(lock, runningLock{PID: os.Getpid(), Job: "j1"}); err != nil {
 		t.Fatal(err)
 	}
 	f.flush()
@@ -557,7 +557,7 @@ func TestSettleLiveFollowupKeepsIdleQueueUntilRetryFinishes(t *testing.T) {
 	if err := f.a.writeState(filepath.Join(dir, "followup.json"), work); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.a.writeState(filepath.Join(f.a.state, "running", followupLock("s1", "research")), runningLock{PID: os.Getpid()}); err != nil {
+	if err := f.a.writeState(filepath.Join(f.a.state, "running", followupLock("s1", "research")), runningLock{PID: os.Getpid(), Job: "j1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.a.writeSession("s1", sessionState{LastStep: settleT + week + 50}); err != nil {

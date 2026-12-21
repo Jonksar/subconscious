@@ -271,7 +271,7 @@ func (a app) liveLocks() map[string]bool {
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
 		if _, followup := followupLockSession(entry.Name()); followup {
-			pending, counted := followupSlotStatus(path)
+			_, pending, counted := a.followupSlotStatus(path)
 			if !pending {
 				_ = os.Remove(path)
 			}
@@ -626,31 +626,26 @@ func (a app) pruneRuns() {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	activeLocks, activeSessions := map[string]bool{}, map[string]bool{}
+	activeJobs, activeSessions := map[string]bool{}, map[string]bool{}
 	for _, entry := range locks {
 		session, followup := followupLockSession(entry.Name())
 		if !followup {
 			continue
 		}
 		path := filepath.Join(lockDir, entry.Name())
-		if pending, _ := followupSlotStatus(path); !pending {
+		job, pending, _ := a.followupSlotStatus(path)
+		if !pending {
 			_ = os.Remove(path)
 			continue
 		}
-		activeLocks[entry.Name()] = true
+		activeJobs[job] = true
 		activeSessions[session] = true
 	}
 	root := filepath.Join(a.state, "runs")
 	dirs, _ := os.ReadDir(root)
 	for _, dir := range dirs {
-		if info, err := dir.Info(); err == nil && dir.IsDir() && time.Since(info.ModTime()) > runTTL {
-			path := filepath.Join(root, dir.Name())
-			work, err := readFollowupWork(path)
-			if (err != nil && !errors.Is(err, os.ErrNotExist) && len(activeLocks) > 0) ||
-				(err == nil && activeLocks[followupLock(work.Session, work.Agent)]) {
-				continue
-			}
-			_ = os.RemoveAll(path)
+		if info, err := dir.Info(); err == nil && dir.IsDir() && !activeJobs[dir.Name()] && time.Since(info.ModTime()) > runTTL {
+			_ = os.RemoveAll(filepath.Join(root, dir.Name()))
 		}
 	}
 	root = filepath.Join(a.state, "sessions")
