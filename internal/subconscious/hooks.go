@@ -206,9 +206,6 @@ func (a app) detachedCommand(command, runDir string) (*exec.Cmd, error) {
 		return nil, err
 	}
 	args := []string{command, runDir}
-	if command == "followup" {
-		args = append(args, followupReservationArg)
-	}
 	cmd := exec.Command(executable, args...)
 	cmd.Dir = runDir
 	cmd.Env = append(cmd.Environ(), "SUBCONSCIOUS_STATE="+a.state)

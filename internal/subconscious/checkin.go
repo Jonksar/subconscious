@@ -232,15 +232,14 @@ func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
 	if err != nil || (messages < 3 && nowSeconds()-delivered.At < noteTTL.Seconds()) {
 		return false, nil
 	}
-	claimed, err := a.setFollowupJudgeStarted(start.Session, start.Job, true)
+	claimed, err := a.claimFollowupJudge(start.Session, start.Job, true)
 	if err != nil || !claimed {
 		return false, err
 	}
 	answer, err := a.judgeNote(start, note, message, excerpt)
 	if err != nil {
 		fmt.Fprintln(out, delivered.Job, "failed")
-		_, resetErr := a.setFollowupJudgeStarted(start.Session, start.Job, false)
-		return true, resetErr
+		return true, a.resetFollowupJudge(start.Session, start.Job)
 	}
 	if err := a.saveVerdict(start, start.Session, delivered.Agent, "review", answer); err != nil {
 		return false, err
@@ -303,6 +302,9 @@ func (a app) reviewInput(id string, expireQueued bool) (start ledgerRow, note, m
 		if row.Job != id {
 			continue
 		}
+		if reviewTerminal(row.Event) {
+			return start, "", "", true, nil
+		}
 		switch row.Event {
 		case "started":
 			start = row
@@ -310,8 +312,6 @@ func (a app) reviewInput(id string, expireQueued bool) (start ledgerRow, note, m
 			note = row.Note
 		case "delivered":
 			message = row.Message
-		case "withheld", "reviewed", "checked", "merged", "followup_expired": // a withheld note is not judged
-			return start, "", "", true, nil
 		}
 	}
 	if expireQueued && start.Session != "" && start.Session == safeSession(start.Session) {
@@ -320,11 +320,7 @@ func (a app) reviewInput(id string, expireQueued bool) (start ledgerRow, note, m
 			return start, "", "", false, err
 		}
 		if slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id }) {
-			state, err := a.readSession(start.Session)
-			if err != nil {
-				return start, "", "", false, err
-			}
-			if _, err := a.expireFollowups(start.Session, &pending, state.LastStep); err != nil {
+			if err := a.expireReviewFollowups(start.Session, &pending, id); err != nil {
 				return start, "", "", false, err
 			}
 			if !slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id }) {
@@ -349,6 +345,23 @@ func (a app) reviewInput(id string, expireQueued bool) (start ledgerRow, note, m
 		}
 	}
 	return start, note, message, false, nil
+}
+
+func reviewTerminal(event string) bool {
+	switch event {
+	case "withheld", "reviewed", "checked", "merged", "followup_expired":
+		return true
+	}
+	return false
+}
+
+func (a app) expireReviewFollowups(session string, pending *[]followup, job string) error {
+	state, err := a.readSession(session)
+	if err != nil {
+		return err
+	}
+	_, err = a.expireFollowups(session, pending, state.LastStep, job)
+	return err
 }
 
 func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verdict) error {
@@ -382,6 +395,11 @@ func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verd
 	}
 	if queueErr != nil || queueWrite.Path == "" {
 		err = a.ledger(row)
+		if err == nil && queueErr != nil {
+			err = a.persistFollowupUpdate(session, func(pending []followup) ([]followup, bool) {
+				return removeFollowup(pending, start.Job)
+			})
+		}
 	} else {
 		err = a.recoverContract()
 	}

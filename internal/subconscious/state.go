@@ -674,14 +674,11 @@ func (a app) pruneRuns() {
 				continue
 			}
 			if len(pending) > 0 {
-				if slices.ContainsFunc(pending, func(f followup) bool { return a.reviewInProgress(f.Job) }) {
-					continue
-				}
 				state, err := a.readSession(id)
 				if err != nil {
 					continue
 				}
-				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil || len(pending) > 0 {
+				if _, err := a.expireFollowups(id, &pending, state.LastStep, ""); err != nil || len(pending) > 0 {
 					continue
 				}
 			}

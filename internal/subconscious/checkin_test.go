@@ -295,6 +295,7 @@ func TestWithheldNoteIsNotJudgedAndLeavesHookResearchAvailable(t *testing.T) {
 					if err := writeJSON(filepath.Join(dir, "followup.json"), followupWork{followup: followup{Job: "held", Agent: "research", Delivered: float64(at.Unix())}, Session: "s"}); err != nil {
 						t.Fatal(err)
 					}
+					reserveFollowup(t, h.a, "s", "research", "held")
 					hookRun(t, h.a, []string{"followup", dir}, nil)
 				}
 				if checked, reviewed := hookEvents(t, h.a.state, "checked"), hookEvents(t, h.a.state, "reviewed"); len(checked) != 0 || len(reviewed) != 0 {
@@ -468,7 +469,7 @@ printf '%s' '{"verdict":"used","evidence":"Continued work.","reason":"Applied th
 					if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "job"}); err != nil {
 						t.Fatal(err)
 					}
-					args = []string{"followup", run, followupReservationArg}
+					args = []string{"followup", run}
 				}
 				wantCode = 1
 			}
@@ -512,11 +513,16 @@ printf '%s' '{"verdict":"used","evidence":"Continued work.","reason":"Applied th
 					checkinJudge(t, `{"verdict":"used","evidence":"Continued work.","reason":"Applied the note."}`)
 					hookRun(t, a, args, nil)
 					wantJudges = 2
-				} else if !tc.ownQueue {
-					if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "job"}); err != nil {
+				} else {
+					if err := a.writeSession("session", sessionState{LastStep: nowSeconds() - followupIdle.Seconds() - 60}); err != nil {
 						t.Fatal(err)
 					}
-					hookRun(t, a, args, nil)
+					hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("session"))
+					for _, row := range hookEvents(t, a.state, "followup_expired") {
+						if row["job"] == "job" {
+							t.Fatalf("recovered verdict was also expired: %v", row)
+						}
+					}
 				}
 				if pending, err := a.readFollowups("session"); err != nil || len(pending) != 0 {
 					t.Fatalf("verdict recovery left work queued: %v, %v", pending, err)
@@ -529,6 +535,92 @@ printf '%s' '{"verdict":"used","evidence":"Continued work.","reason":"Applied th
 				}
 			}
 		})
+	}
+}
+
+func TestManualReviewClaimSurvivesIdleCutoff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a shell fixture")
+	}
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	h := newHookHarness(t)
+	workerEnv(t)
+	a := h.a
+	now := nowSeconds()
+	a.now = func() float64 { return now }
+	at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	checkinTranscript(t, transcript, at.Add(time.Second), "after", "Continued work.")
+	checkinDelivered(t, a, "job", at, transcript)
+	if err := a.writeFollowups("session", []followup{{Job: "job", Agent: "research", Delivered: float64(at.Unix())}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.writeSession("session", sessionState{LastStep: now - followupIdle.Seconds() + 60}); err != nil {
+		t.Fatal(err)
+	}
+	gate := t.TempDir()
+	t.Setenv("REVIEW_TEST_GATE", gate)
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) output=$2; shift;; esac
+  shift
+done
+cat >/dev/null
+touch "$REVIEW_TEST_GATE/ready"
+until [ -f "$REVIEW_TEST_GATE/release" ]; do sleep 0.02; done
+printf '%s' '{"verdict":"used","evidence":"Continued work.","reason":"Applied the note."}' > "$output"`))
+	finished := make(chan struct{})
+	var exit int
+	var stderr bytes.Buffer
+	go func() {
+		defer close(finished)
+		exit = a.run([]string{"review"}, nil, io.Discard, &stderr)
+	}()
+	release := filepath.Join(gate, "release")
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0600)
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Error("manual review did not stop after release")
+		}
+	})
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(gate, "ready")); err == nil {
+			break
+		}
+		select {
+		case <-finished:
+			t.Fatalf("manual review exited before judging: %d, %s", exit, &stderr)
+		case <-deadline:
+			t.Fatal("manual review did not reach judgment")
+		case <-ticker.C:
+		}
+	}
+	resumed := a
+	resumed.now = func() float64 { return now + 120 }
+	hookRun(t, resumed, []string{"hook", "prompt"}, hookTestEvent("session"))
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 0 {
+		t.Fatalf("resumed session expired an in-flight manual judgment: %v", rows)
+	}
+	contractFile(t, release, "")
+	select {
+	case <-finished:
+		if exit != 0 {
+			t.Fatalf("manual review exited %d: %s", exit, &stderr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("manual review did not return after judgment")
+	}
+	if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 1 || rows[0]["job"] != "job" {
+		t.Fatalf("manual judgment lost or duplicated its verdict: %v", rows)
+	}
+	if pending, err := a.readFollowups("session"); err != nil || len(pending) != 0 {
+		t.Fatalf("manual judgment left a queued job: %v, %v", pending, err)
 	}
 }
 

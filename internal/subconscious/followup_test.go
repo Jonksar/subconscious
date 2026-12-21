@@ -13,6 +13,14 @@ import (
 	"time"
 )
 
+func reserveFollowup(t *testing.T, a app, session, agent, job string) {
+	t.Helper()
+	path := filepath.Join(a.state, "running", followupLock(session, agent))
+	if err := a.writeState(path, runningLock{PID: os.Getpid(), Job: job}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFollowupQueueLivesOutsideSessionState(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
@@ -117,6 +125,7 @@ func TestFollowupExpiredNotesCannotBeJudged(t *testing.T) {
 		t.Fatal(err)
 	}
 	hookRun(t, h.a, []string{"review"}, nil)
+	reserveFollowup(t, h.a, "session", "research", "job")
 	hookRun(t, h.a, []string{"followup", dir}, nil)
 	for _, event := range []string{"reviewed", "utility_attempt_started"} {
 		if rows := hookEvents(t, h.a.state, event); len(rows) != 0 {
@@ -313,13 +322,14 @@ func TestFollowupJudgeFailureRetriesOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			for tries := range 2 {
-				if err := h.a.writeFollowups("session", nil); err != nil {
+				work := followupWork{followup{Job: "job", Agent: "research", Delivered: float64(at.Unix()), Tries: tries}, "session"}
+				if err := h.a.writeFollowups("session", []followup{work.followup}); err != nil {
 					t.Fatal(err)
 				}
-				work := followupWork{followup{Job: "job", Agent: "research", Delivered: float64(at.Unix()), Tries: tries}, "session"}
 				if err := writeJSON(filepath.Join(dir, "followup.json"), work); err != nil {
 					t.Fatal(err)
 				}
+				reserveFollowup(t, h.a, "session", "research", "job")
 				if err := h.a.runFollowup(dir); err != nil {
 					t.Fatalf("judge failure escaped: %v", err)
 				}
@@ -446,6 +456,7 @@ func TestFollowupWorkerRemovesQueueLeftByInterruptedHook(t *testing.T) {
 	if err := writeJSON(filepath.Join(dir, "followup.json"), work); err != nil {
 		t.Fatal(err)
 	}
+	reserveFollowup(t, h.a, "session", "research", "job")
 	if err := h.a.runFollowup(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +537,7 @@ func TestFollowupClaimRecoversQueueAndDrainsMissingNote(t *testing.T) {
 	queue := filepath.Join(a.state, "followups", "s.json")
 	contractFile(t, queue, `[{"job":"job","agent":"research"},{"job":"idle","agent":"specialist"}]`)
 	contractFile(t, filepath.Join(a.state, "contract-pending.json"), `{"offset":0,"rows":[{"event":"started","job":"job","session":"s"},{"event":"delivered","job":"job","session":"s"},{"event":"followup_expired","job":"idle"}],"states":[{"path":"followups/s.json","value":[{"job":"job","agent":"research"}]}]}`)
-	hookRun(t, a, []string{"followup", run, followupReservationArg}, nil)
+	hookRun(t, a, []string{"followup", run}, nil)
 	if pending, err := a.readFollowups("s"); err != nil || len(pending) != 0 {
 		t.Fatalf("claim left work without a finished note: %v, %v", pending, err)
 	}
@@ -749,7 +760,7 @@ exit 7`))
 	var stderr strings.Builder
 	go func() {
 		defer close(finished)
-		exit = a.run([]string{"followup", run, followupReservationArg}, nil, io.Discard, &stderr)
+		exit = a.run([]string{"followup", run}, nil, io.Discard, &stderr)
 	}()
 	t.Cleanup(func() {
 		_ = os.WriteFile(release, nil, 0600)
@@ -860,7 +871,10 @@ func TestWorkerRetainsFollowupWithUncertainLiveness(t *testing.T) {
 			run := filepath.Join(a.state, "runs", "j1")
 			work := filepath.Join(run, "followup.json")
 			lock := filepath.Join(a.state, "running", "s+.followup.lock")
-			const queueData = `[{"job":"j1","agent":"research"}]`
+			queueData := `[{"job":"j1","agent":"research"}]`
+			if scenario == "active review" {
+				queueData = `[{"job":"j1","agent":"research","judge_started":true}]`
+			}
 			contractFile(t, session, `{"last_step":1}`)
 			contractFile(t, queue, queueData)
 			contractFile(t, work, `{"job":"j1","agent":"research","session":"s"}`)

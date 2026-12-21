@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -94,6 +95,7 @@ func TestFollowupJudgesOwnNoteInBoundMessage(t *testing.T) {
 		if err := writeJSON(filepath.Join(runDir, "followup.json"), work); err != nil {
 			t.Fatal(err)
 		}
+		contractFile(t, filepath.Join(a.state, "running", followupLock("session", "research")), fmt.Sprint(os.Getpid()))
 		if err := a.runFollowup(runDir); err != nil {
 			t.Fatal(err)
 		}

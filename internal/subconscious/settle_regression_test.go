@@ -697,7 +697,7 @@ else
 fi
 exit 7`))
 			var stderr bytes.Buffer
-			args := []string{"followup", run, followupReservationArg}
+			args := []string{"followup", run}
 			if code := a.run(args, nil, &bytes.Buffer{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "followups") {
 				t.Fatalf("expected blocked publication at worker exit, got %d: %s", code, &stderr)
 			}
@@ -722,16 +722,16 @@ exit 7`))
 			}
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, "exit 7"))
 			wantJudges := 1
+			var launches int
+			spawn := func(string) (int, error) { return os.Getpid(), nil }
+			a.spawn, a.spawnPeriod = spawn, spawn
+			a.spawnFollowup = func(string) (int, error) {
+				launches++
+				return os.Getpid(), nil
+			}
 			if tc.tries == 0 {
 				if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Tries != 1 || pending[0].TurnsLeft != 2 {
 					t.Fatalf("recovery lost the delayed retry: %v, %v", pending, err)
-				}
-				var launches int
-				spawn := func(string) (int, error) { return os.Getpid(), nil }
-				a.spawn, a.spawnPeriod = spawn, spawn
-				a.spawnFollowup = func(string) (int, error) {
-					launches++
-					return os.Getpid(), nil
 				}
 				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1"))
 				if launches != 0 {
@@ -748,6 +748,28 @@ exit 7`))
 				}
 			}
 			hookRun(t, a, args, nil)
+			if tc.tries == 1 {
+				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1"))
+				if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Job != "j1" || launches != 0 {
+					t.Fatalf("orphaned claim was dropped or relaunched: %v, %v, %d launches", pending, err, launches)
+				}
+				if got := outcomesBy(settlementCLI(t, f, false)); got["system_cost "] != nil || got["rule_cost research"] != nil {
+					t.Fatalf("orphaned claim did not hold settlement: %v", got)
+				}
+				f.clock += followupIdle.Seconds() + 60
+				for range 2 {
+					hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+				}
+				var expired int
+				for _, row := range hookEvents(t, a.state, "followup_expired") {
+					if row["job"] == "j1" {
+						expired++
+					}
+				}
+				if expired != 1 {
+					t.Fatalf("orphaned claim expired %d times, want one", expired)
+				}
+			}
 			var judges int
 			for _, row := range hookEvents(t, a.state, "utility_attempt_started") {
 				if row["phase"] == "judge" && row["job"] == "j1" {

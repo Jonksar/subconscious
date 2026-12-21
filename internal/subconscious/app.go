@@ -96,9 +96,6 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			if len(args) == 2 {
 				return reportError(stderr, a.runFollowup(args[1]))
 			}
-			if len(args) == 3 && args[2] == followupReservationArg {
-				return reportError(stderr, a.runFollowupWorker(args[1], true))
-			}
 		case "agents":
 			if len(args) == 1 {
 				return reportError(stderr, a.showAgents(out))
