@@ -232,10 +232,15 @@ func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
 	if err != nil || (messages < 3 && nowSeconds()-delivered.At < noteTTL.Seconds()) {
 		return false, nil
 	}
+	claimed, err := a.setFollowupJudgeStarted(start.Session, start.Job, true)
+	if err != nil || !claimed {
+		return false, err
+	}
 	answer, err := a.judgeNote(start, note, message, excerpt)
 	if err != nil {
 		fmt.Fprintln(out, delivered.Job, "failed")
-		return true, nil
+		_, resetErr := a.setFollowupJudgeStarted(start.Session, start.Job, false)
+		return true, resetErr
 	}
 	if err := a.saveVerdict(start, start.Session, delivered.Agent, "review", answer); err != nil {
 		return false, err
@@ -355,9 +360,6 @@ func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verd
 	if !a.learningEnabled() {
 		return nil
 	}
-	if err := a.recoverContract(); err != nil {
-		return err
-	}
 	if start.Agent != "" {
 		agent = start.Agent
 	}
@@ -378,6 +380,15 @@ func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verd
 			return err
 		}
 		if changed {
+			if err := a.recoverContract(); err != nil {
+				return err
+			}
+			pending, changed, err = a.followupsWithoutJob(session, start.Job)
+			if err != nil {
+				return err
+			}
+		}
+		if changed {
 			write, err := followupQueueWrite(session, pending)
 			if err != nil {
 				return err
@@ -388,15 +399,17 @@ func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verd
 	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
 		return err
 	}
-	if err := a.publishContract(publication); err != nil {
-		return err
+	if len(publication.States) == 0 {
+		err = a.ledger(row)
+	} else {
+		err = a.publishContract(publication)
 	}
-	rows, err := a.readLedger()
-	if err != nil {
-		return err
+	rows, readErr := a.readLedger()
+	if readErr != nil {
+		return errors.Join(err, readErr)
 	}
-	_, err = a.syncRetirements(rows)
-	return err
+	_, syncErr := a.syncRetirements(rows)
+	return errors.Join(err, syncErr)
 }
 
 func reviewExcerpt(path string, after float64) (reviewWindow, int, error) {

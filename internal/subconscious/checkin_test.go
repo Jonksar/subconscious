@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -400,6 +401,94 @@ func TestReviewKeepsRecentQueuedAndUnqueuedNotes(t *testing.T) {
 			}
 			if rows := hookEvents(t, h.a.state, "followup_expired"); len(rows) != 0 {
 				t.Fatalf("eligible note expired: %v", rows)
+			}
+		})
+	}
+}
+
+func TestVerdictPublicationWithBlockedQueue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a shell fixture")
+	}
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprint("queued=", queued), func(t *testing.T) {
+			if queued && os.Geteuid() == 0 {
+				t.Skip("requires file write permissions")
+			}
+			t.Setenv("SUBCONSCIOUS_LEARNING", "")
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			h := newHookHarness(t)
+			workerEnv(t)
+			a := h.a
+			at := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+			checkinTranscript(t, transcript, at.Add(time.Second), "after", "Continued work.")
+			checkinDelivered(t, a, "job", at, transcript)
+			t.Setenv("VERDICT_TEST_STATE", a.state)
+			t.Setenv("VERDICT_TEST_QUEUED", fmt.Sprint(queued))
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) output=$2; shift;; esac
+  shift
+done
+cat >/dev/null
+cd "$VERDICT_TEST_STATE"
+if [ "$VERDICT_TEST_QUEUED" = true ]; then
+  chmod 0500 followups
+else
+  mkdir -p followups/other.json
+  printf '{"offset":%s,"rows":[{"event":"followup_expired","job":"idle","session":"other"}],"states":[{"path":"followups/other.json","value":null}]}\n' "$(wc -c < ledger.jsonl)" > contract-pending.json
+fi
+printf '%s' '{"verdict":"used","evidence":"Continued work.","reason":"Applied the note."}' > "$output"`))
+			args, wantCode := []string{"review"}, 0
+			if queued {
+				work := followupWork{followup{Job: "job", Agent: "research", Delivered: float64(at.Unix())}, "session"}
+				if err := a.writeFollowups("session", []followup{work.followup}); err != nil {
+					t.Fatal(err)
+				}
+				queueDir := filepath.Join(a.state, "followups")
+				t.Cleanup(func() { _ = os.Chmod(queueDir, 0700) })
+				run := filepath.Join(a.state, "runs", "job")
+				if err := a.writeState(filepath.Join(run, "followup.json"), work); err != nil {
+					t.Fatal(err)
+				}
+				slot := filepath.Join(a.state, "running", followupLock("session", "research"))
+				if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "job"}); err != nil {
+					t.Fatal(err)
+				}
+				args, wantCode = []string{"followup", run, followupReservationArg}, 1
+				if err := os.Chmod(queueDir, 0500); err != nil {
+					t.Fatal(err)
+				}
+				var stderr bytes.Buffer
+				if code := a.run(args, nil, io.Discard, &stderr); code != 1 || len(hookEvents(t, a.state, "utility_attempt_started")) != 0 {
+					t.Fatalf("worker charged without a writable queue: exit %d: %s", code, &stderr)
+				}
+				if err := os.Chmod(queueDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "job"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var stderr bytes.Buffer
+			if code := a.run(args, nil, io.Discard, &stderr); code != wantCode {
+				t.Fatalf("exit %d, want %d: %s", code, wantCode, &stderr)
+			}
+			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 1 || rows[0]["verdict"] != "used" {
+				t.Fatalf("paid verdict missing: %v", rows)
+			}
+			if queued {
+				if err := os.Chmod(filepath.Join(a.state, "followups"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("unrelated"))
+				if len(h.calls) == 0 {
+					t.Fatal("research did not start after verdict recovery")
+				}
+				if pending, err := a.readFollowups("session"); err != nil || len(pending) != 0 {
+					t.Fatalf("verdict recovery left work queued: %v, %v", pending, err)
+				}
 			}
 		})
 	}

@@ -497,10 +497,16 @@ func TestFollowupReservationFailureLeavesWorkQueued(t *testing.T) {
 	}
 }
 
-func TestFollowupClaimRecoversQueueAndKeepsUnresolvedJob(t *testing.T) {
+func TestFollowupClaimRecoversQueueAndDrainsMissingNote(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
-	a := app{state: t.TempDir()}
+	a := newHookHarness(t).a
+	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+	var launches int
+	a.spawnFollowup = func(string) (int, error) {
+		launches++
+		return os.Getpid(), nil
+	}
 	run := filepath.Join(a.state, "runs", "job")
 	contractFile(t, filepath.Join(run, "followup.json"), `{"job":"job","agent":"research","session":"s"}`)
 	if err := a.writeState(filepath.Join(a.state, "running", "s+.followup.lock"), runningLock{PID: os.Getpid(), Job: "job"}); err != nil {
@@ -508,13 +514,17 @@ func TestFollowupClaimRecoversQueueAndKeepsUnresolvedJob(t *testing.T) {
 	}
 	queue := filepath.Join(a.state, "followups", "s.json")
 	contractFile(t, queue, `[{"job":"job","agent":"research"},{"job":"idle","agent":"specialist"}]`)
-	contractFile(t, filepath.Join(a.state, "contract-pending.json"), `{"offset":0,"rows":[{"event":"followup_expired","job":"idle"}],"states":[{"path":"followups/s.json","value":[{"job":"job","agent":"research"}]}]}`)
+	contractFile(t, filepath.Join(a.state, "contract-pending.json"), `{"offset":0,"rows":[{"event":"started","job":"job","session":"s"},{"event":"delivered","job":"job","session":"s"},{"event":"followup_expired","job":"idle"}],"states":[{"path":"followups/s.json","value":[{"job":"job","agent":"research"}]}]}`)
 	hookRun(t, a, []string{"followup", run, followupReservationArg}, nil)
-	if pending, err := a.readFollowups("s"); err != nil || len(pending) != 1 || pending[0].Job != "job" {
-		t.Fatalf("claim lost unresolved work or restored expired work: %v, %v", pending, err)
+	if pending, err := a.readFollowups("s"); err != nil || len(pending) != 0 {
+		t.Fatalf("claim left work without a finished note: %v, %v", pending, err)
 	}
 	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "idle" {
 		t.Fatalf("pending expiry was not recovered exactly once: %v", rows)
+	}
+	hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
+	if rows := hookEvents(t, a.state, "utility_attempt_started"); launches != 0 || len(rows) != 0 {
+		t.Fatalf("missing note triggered %d launches and %d judge attempts", launches, len(rows))
 	}
 }
 

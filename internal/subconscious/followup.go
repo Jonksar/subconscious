@@ -179,19 +179,7 @@ func (a app) runFollowupWorker(runDir string, reserved bool) error {
 		lock.Close()
 		return nil
 	}
-	if err := a.recoverContract(); err != nil {
-		lock.Close()
-		return err
-	}
-	pending, err := a.readFollowups(work.Session)
 	lock.Close()
-	if err != nil {
-		return err
-	}
-	if reserved && !slices.ContainsFunc(pending, func(f followup) bool { return f.Job == work.Job && f.Agent == work.Agent }) {
-		return nil
-	}
-
 	reviewLock, err := a.lockReview(work.Job)
 	if err != nil {
 		return err
@@ -201,11 +189,19 @@ func (a app) runFollowupWorker(runDir string, reserved bool) error {
 	if err != nil {
 		return err
 	}
-	if done {
+	if done || note == "" {
 		return a.dropFollowup(work)
 	}
-	if note == "" {
+	pending, err := a.readFollowups(work.Session)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(pending, func(f followup) bool { return f.Job == work.Job && f.Agent == work.Agent })
+	if reserved && i == -1 {
 		return nil
+	}
+	if i >= 0 && pending[i].JudgeStarted {
+		return a.dropFollowup(work)
 	}
 	excerpt, messages, excerptErr := reviewExcerpt(start.Transcript, work.Delivered)
 	if work.Tries == 0 && messages < 3 && nowSeconds()-work.Delivered < noteTTL.Seconds() {
@@ -216,6 +212,10 @@ func (a app) runFollowupWorker(runDir string, reserved bool) error {
 	}
 	answer := verdict{Verdict: "unclear", Reason: "The transcript after delivery is unavailable."}
 	if excerptErr == nil {
+		claimed, err := a.setFollowupJudgeStarted(work.Session, work.Job, true)
+		if err != nil || !claimed {
+			return err
+		}
 		answer, err = a.judgeNote(start, note, message, excerpt)
 		if err != nil {
 			if work.Tries == 0 {
@@ -228,6 +228,45 @@ func (a app) runFollowupWorker(runDir string, reserved bool) error {
 		return a.retryFollowup(work)
 	}
 	return a.saveVerdict(start, work.Session, work.Agent, "followup", answer)
+}
+
+func (a app) setFollowupJudgeStarted(session, job string, started bool) (bool, error) {
+	if session == "" || session != safeSession(session) {
+		return true, nil
+	}
+	lock, err := a.lockState()
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	if started && !a.learningEnabled() {
+		return false, nil
+	}
+	find := func(f followup) bool { return f.Job == job }
+	pending, err := a.readFollowups(session)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(pending, find) {
+		return true, nil
+	}
+	if err := a.recoverContract(); err != nil {
+		return false, err
+	}
+	pending, err = a.readFollowups(session)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(pending, find)
+	if i == -1 {
+		return !started, nil
+	}
+	if pending[i].JudgeStarted == started {
+		return !started, nil
+	}
+	pending[i].JudgeStarted = started
+	err = a.writeFollowups(session, pending)
+	return err == nil, err
 }
 
 func (a app) followupsWithoutJob(session, job string) ([]followup, bool, error) {
@@ -280,6 +319,7 @@ func (a app) retryFollowup(work followupWork) error {
 		return err
 	}
 	work.Tries, work.TurnsLeft = 1, turns
+	work.JudgeStarted = false
 	for i, entry := range pending {
 		if entry.Job == work.Job {
 			pending[i] = work.followup

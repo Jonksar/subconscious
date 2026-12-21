@@ -21,11 +21,12 @@ func (s sessionState) quiet(now float64) bool {
 }
 
 type followup struct {
-	Job       string  `json:"job"`
-	Agent     string  `json:"agent"`
-	Delivered float64 `json:"delivered"`
-	TurnsLeft int     `json:"turns_left"`
-	Tries     int     `json:"tries"`
+	Job          string  `json:"job"`
+	Agent        string  `json:"agent"`
+	Delivered    float64 `json:"delivered"`
+	TurnsLeft    int     `json:"turns_left"`
+	Tries        int     `json:"tries"`
+	JudgeStarted bool    `json:"judge_started,omitempty"`
 }
 
 func (a app) sessionPath(session string) string {

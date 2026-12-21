@@ -629,60 +629,81 @@ func TestSettleWaitsForFollowupAfterBlockedRetry(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
-	workerEnv(t)
-	f, _ := ruleFixtureWith(t, false)
-	a := f.a
-	const delivered = settleT + 130
-	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": delivered})
-	transcript := filepath.Join(t.TempDir(), "judge.jsonl")
-	for i := range 3 {
-		checkinTranscript(t, transcript, time.Unix(int64(delivered)+int64(i)+1, 0), fmt.Sprint(i), "Continued work.")
-	}
-	run := filepath.Join(a.state, "runs", "j1")
-	work := followupWork{followup{Job: "j1", Agent: "research", Delivered: delivered}, "s1"}
-	for name, value := range map[string]any{"job.json": job{TranscriptPath: &transcript}, "followup.json": work} {
-		if err := a.writeState(filepath.Join(run, name), value); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := a.writeFollowups("s1", []followup{work.followup}); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.writeState(filepath.Join(a.state, "running", followupLock("s1", "research")), runningLock{PID: os.Getpid(), Job: "j1"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.writeSession("s1", sessionState{LastStep: f.clock - 60}); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-runTTL - time.Hour)
-	if err := os.Chtimes(a.sessionPath("s1"), old, old); err != nil {
-		t.Fatal(err)
-	}
-	blocked := filepath.Join(a.state, "followups", "other.json")
-	if err := os.Mkdir(blocked, 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FOLLOWUP_TEST_STATE", a.state)
-	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
+	for tries := range 2 {
+		t.Run(fmt.Sprint("tries=", tries), func(t *testing.T) {
+			workerEnv(t)
+			f, _ := ruleFixtureWith(t, false)
+			a := f.a
+			const delivered = settleT + 130
+			f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": delivered})
+			transcript := filepath.Join(t.TempDir(), "judge.jsonl")
+			for i := range 3 {
+				checkinTranscript(t, transcript, time.Unix(int64(delivered)+int64(i)+1, 0), fmt.Sprint(i), "Continued work.")
+			}
+			run := filepath.Join(a.state, "runs", "j1")
+			work := followupWork{followup{Job: "j1", Agent: "research", Delivered: delivered, Tries: tries}, "s1"}
+			for name, value := range map[string]any{"job.json": job{TranscriptPath: &transcript}, "followup.json": work} {
+				if err := a.writeState(filepath.Join(run, name), value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := a.writeFollowups("s1", []followup{work.followup}); err != nil {
+				t.Fatal(err)
+			}
+			slot := filepath.Join(a.state, "running", followupLock("s1", "research"))
+			if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "j1"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.writeSession("s1", sessionState{LastStep: f.clock - 60}); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-runTTL - time.Hour)
+			if err := os.Chtimes(a.sessionPath("s1"), old, old); err != nil {
+				t.Fatal(err)
+			}
+			blocked := filepath.Join(a.state, "followups", "other.json")
+			if err := os.Mkdir(blocked, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("FOLLOWUP_TEST_STATE", a.state)
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
 cd "$FOLLOWUP_TEST_STATE"
 printf '{"offset":%s,"rows":[{"event":"followup_expired","job":"idle","session":"other"}],"states":[{"path":"followups/other.json","value":null}]}\n' "$(wc -c < ledger.jsonl)" > contract-pending.json
 exit 7`))
-	var stderr bytes.Buffer
-	if code := a.run([]string{"followup", run, followupReservationArg}, nil, &bytes.Buffer{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "other.json") {
-		t.Fatalf("expected blocked publication at worker exit, got %d: %s", code, &stderr)
-	}
-	if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0] != work.followup {
-		t.Fatalf("blocked retry lost its queued work: %v, %v", pending, err)
-	}
-	hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "cleanup")}, nil)
-	if _, err := os.Stat(a.sessionPath("s1")); err != nil {
-		t.Fatalf("cleanup lost activity after a blocked retry: %v", err)
-	}
-	if err := os.Remove(blocked); err != nil {
-		t.Fatal(err)
-	}
-	if got := outcomesBy(settlementCLI(t, f, false)); got["system_cost "] != nil || got["rule_cost research"] != nil {
-		t.Fatalf("settled before the retained follow-up finished: %v", got)
+			var stderr bytes.Buffer
+			if code := a.run([]string{"followup", run, followupReservationArg}, nil, &bytes.Buffer{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "other.json") {
+				t.Fatalf("expected blocked publication at worker exit, got %d: %s", code, &stderr)
+			}
+			if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0].Job != "j1" || pending[0].Tries != tries {
+				t.Fatalf("blocked retry lost its queued work: %v, %v", pending, err)
+			}
+			hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "cleanup")}, nil)
+			if _, err := os.Stat(a.sessionPath("s1")); err != nil {
+				t.Fatalf("cleanup lost activity after a blocked retry: %v", err)
+			}
+			if err := os.Remove(blocked); err != nil {
+				t.Fatal(err)
+			}
+			if got := outcomesBy(settlementCLI(t, f, false)); got["system_cost "] != nil || got["rule_cost research"] != nil {
+				t.Fatalf("settled before the retained follow-up finished: %v", got)
+			}
+			if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "j1"}); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, a, []string{"followup", run, followupReservationArg}, nil)
+			var judges int
+			for _, row := range hookEvents(t, a.state, "utility_attempt_started") {
+				if row["phase"] == "judge" && row["job"] == "j1" {
+					judges++
+				}
+			}
+			if judges != 1 {
+				t.Fatalf("blocked disposition triggered %d judge calls, want 1", judges)
+			}
+			if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 0 {
+				t.Fatalf("paid attempt remained queued after recovery: %v, %v", pending, err)
+			}
+		})
 	}
 }
 
