@@ -959,6 +959,7 @@ func TestWorkerRecoversFollowupExpiryBeforePruning(t *testing.T) {
 			queueDir := filepath.Join(a.state, "followups")
 			queue := filepath.Join(queueDir, "s.json")
 			journal := filepath.Join(a.state, "contract-pending.json")
+			retrySession := a.sessionPath("retry")
 			contractFile(t, session, `{"last_step":1}`)
 			contractFile(t, queue, `[{"job":"j1","agent":"research"}]`)
 			old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
@@ -976,16 +977,38 @@ func TestWorkerRecoversFollowupExpiryBeforePruning(t *testing.T) {
 					t.Fatalf("expected a pending expiry publication: %v", err)
 				}
 				staleRun := filepath.Join(a.state, "runs", "unrelated")
+				drainedSession := a.sessionPath("drained")
 				contractFile(t, filepath.Join(staleRun, "job.json"), `{"job":"unrelated"}`)
-				if err := os.Chtimes(staleRun, old, old); err != nil {
+				contractFile(t, drainedSession, `{"last_step":1}`)
+				if err := a.writeSession("retry", sessionState{LastStep: nowSeconds()}); err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range []string{staleRun, drainedSession, retrySession} {
+					if err := os.Chtimes(path, old, old); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var publication contractPublication
+				if err := readJSON(journal, &publication); err != nil {
+					t.Fatal(err)
+				}
+				publication.States = append(publication.States, stateWrite{
+					Path:  filepath.Join("followups", "retry.json"),
+					Value: json.RawMessage(`[{"job":"j2","agent":"research","tries":1}]`),
+				})
+				if err := a.writeState(journal, publication); err != nil {
 					t.Fatal(err)
 				}
 				hookRun(t, a, worker, nil)
-				if _, err := os.Stat(staleRun); !os.IsNotExist(err) {
-					t.Fatalf("blocked expiry prevented unrelated run cleanup: %v", err)
+				for _, path := range []string{staleRun, drainedSession} {
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Fatalf("blocked expiry prevented unrelated cleanup of %s: %v", path, err)
+					}
 				}
-				if info, err := os.Stat(session); err != nil || !info.ModTime().Equal(old) {
-					t.Fatalf("failed expiry changed session activity: %v, %v", info, err)
+				for _, path := range []string{session, retrySession} {
+					if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(old) {
+						t.Fatalf("blocked publication changed session activity at %s: %v, %v", path, info, err)
+					}
 				}
 				if pending, err := a.readFollowups("s"); err != nil || len(pending) != 1 || pending[0].Job != "j1" {
 					t.Fatalf("failed expiry lost queued work: %v, %v", pending, err)
@@ -1015,7 +1038,41 @@ func TestWorkerRecoversFollowupExpiryBeforePruning(t *testing.T) {
 					t.Fatalf("cleanup kept %s after the queue drained: %v", path, err)
 				}
 			}
+			if blocked {
+				if pending, err := a.readFollowups("retry"); err != nil || len(pending) != 1 || pending[0].Job != "j2" || pending[0].Tries != 1 {
+					t.Fatalf("cleanup lost the replayed retry: %+v, %v", pending, err)
+				}
+				if _, err := os.Stat(retrySession); err != nil {
+					t.Fatalf("cleanup lost activity for the replayed retry: %v", err)
+				}
+			}
 		})
+	}
+}
+
+func TestWorkerKeepsSessionWhenPendingPublicationIsUnreadable(t *testing.T) {
+	a := newHookHarness(t).a
+	session := a.sessionPath("s")
+	journal := filepath.Join(a.state, "contract-pending.json")
+	run := filepath.Join(a.state, "runs", "worker")
+	contractFile(t, session, `{"last_step":1}`)
+	contractFile(t, journal, "{")
+	contractFile(t, filepath.Join(run, "job.json"), "{}")
+	old := time.Now().Add(-runTTL - time.Hour)
+	for _, path := range []string{session, run} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stderr strings.Builder
+	if code := a.run([]string{"worker", run}, nil, io.Discard, &stderr); code != 1 {
+		t.Fatalf("worker with an unreadable publication exited %d: %s", code, &stderr)
+	}
+	if _, err := os.Stat(run); !os.IsNotExist(err) {
+		t.Fatalf("worker did not prune the stale run: %v", err)
+	}
+	if _, err := os.Stat(session); err != nil {
+		t.Fatalf("cleanup lost activity with unknown pending writes: %v", err)
 	}
 }
 
@@ -1262,17 +1319,15 @@ func TestWorkerRetainsFollowupWithUncertainLiveness(t *testing.T) {
 					hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("other"))
 				}
 				hookRun(t, a, worker, nil)
-				for _, path := range []string{run, lock} {
-					if _, err := os.Stat(path); !os.IsNotExist(err) {
-						t.Fatalf("cleanup kept %s after the slot cleared: %v", path, err)
-					}
+				if _, err := os.Stat(run); !os.IsNotExist(err) {
+					t.Fatalf("cleanup kept the run after the slot aged out: %v", err)
 				}
 				if scenario == "lock record" {
 					if _, err := os.Stat(session); err != nil {
 						t.Fatalf("cleanup lost activity for the recently resumed session: %v", err)
 					}
 				} else if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
-					t.Fatalf("expected expiry after the stale slot was reclaimed: %v", rows)
+					t.Fatalf("expected expiry after the stale slot aged out: %v", rows)
 				}
 			}
 		})
@@ -1315,7 +1370,7 @@ func TestWorkerReclaimsDeadFollowupWithUnreadableLease(t *testing.T) {
 	for range 2 {
 		hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "cleanup")}, nil)
 	}
-	for _, path := range []string{run, slot, session, queue} {
+	for _, path := range []string{run, session, queue} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("dead worker pinned %s: %v", path, err)
 		}

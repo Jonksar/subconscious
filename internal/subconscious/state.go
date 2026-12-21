@@ -623,7 +623,7 @@ func (a app) pruneRuns() {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	activeJobs, activeSessions := map[string]bool{}, map[string]bool{}
+	activeJobs, protectedSessions := map[string]bool{}, map[string]bool{}
 	ownerlessSlots := map[string]bool{}
 	for _, entry := range locks {
 		session, followup := followupLockSession(entry.Name())
@@ -633,7 +633,6 @@ func (a app) pruneRuns() {
 		path := filepath.Join(lockDir, entry.Name())
 		record, pending, _ := a.followupSlotStatus(path)
 		if !pending {
-			_ = os.Remove(path)
 			continue
 		}
 		if record.Job != "" {
@@ -641,7 +640,7 @@ func (a app) pruneRuns() {
 		} else {
 			ownerlessSlots[entry.Name()] = true
 		}
-		activeSessions[session] = true
+		protectedSessions[session] = true
 	}
 	root := filepath.Join(a.state, "runs")
 	dirs, _ := os.ReadDir(root)
@@ -657,14 +656,27 @@ func (a app) pruneRuns() {
 			_ = os.RemoveAll(path)
 		}
 	}
-	if err := a.recoverContract(); err != nil {
-		return
+	recoveryBlocked := a.recoverContract() != nil
+	if recoveryBlocked {
+		var publication *contractPublication
+		if err := readJSON(filepath.Join(a.state, "contract-pending.json"), &publication); err != nil || publication == nil {
+			return
+		}
+		for _, write := range publication.States {
+			if !filepath.IsLocal(write.Path) {
+				return
+			}
+			path := filepath.Clean(write.Path)
+			if id, ok := strings.CutSuffix(filepath.Base(path), ".json"); ok && filepath.Dir(path) == "followups" {
+				protectedSessions[id] = true
+			}
+		}
 	}
 	root = filepath.Join(a.state, "sessions")
 	entries, _ := os.ReadDir(root)
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) || activeSessions[id] {
+		if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) || protectedSessions[id] {
 			continue
 		}
 		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > runTTL {
@@ -673,14 +685,18 @@ func (a app) pruneRuns() {
 				continue
 			}
 			if len(pending) > 0 {
-				if slices.ContainsFunc(pending, func(f followup) bool { return a.reviewInProgress(f.Job) }) {
+				if recoveryBlocked || slices.ContainsFunc(pending, func(f followup) bool { return a.reviewInProgress(f.Job) }) {
 					continue
 				}
 				state, err := a.readSession(id)
 				if err != nil {
 					continue
 				}
-				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil || len(pending) > 0 {
+				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil {
+					recoveryBlocked = true
+					continue
+				}
+				if len(pending) > 0 {
 					continue
 				}
 			}
