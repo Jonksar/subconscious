@@ -384,9 +384,12 @@ func TestFollowupSchedulesAfterLaterToolCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	call()
-	call()
 	if got := queued(); len(got) != 1 || got[0].Job != "job" || got[0].TurnsLeft != 0 || len(started) != 1 || started[0] != "job" {
-		t.Fatalf("queue after spawn = %+v, started = %v", got, started)
+		t.Fatalf("queue after the first eligible call = %+v, started = %v", got, started)
+	}
+	call()
+	if len(started) != 1 {
+		t.Fatalf("next tool call duplicated the follow-up: %v", started)
 	}
 }
 
@@ -1109,6 +1112,69 @@ func TestWorkerDefersFollowupExpiryDuringManualReview(t *testing.T) {
 	hookRun(t, a, worker, nil)
 	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
 		t.Fatalf("expected expiry after review ended: %v", rows)
+	}
+}
+
+func TestWorkerRetainsAgedLegacyFollowupDuringReview(t *testing.T) {
+	h := newHookHarness(t)
+	a := h.a
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	work := followupWork{followup{Job: "legacy", Agent: "research"}, "s"}
+	run := filepath.Join(a.state, "runs", work.Job)
+	session := a.sessionPath(work.Session)
+	slot := filepath.Join(a.state, "running", followupLock(work.Session, work.Agent))
+	if err := a.writeState(filepath.Join(run, "followup.json"), work); err != nil {
+		t.Fatal(err)
+	}
+	contractFile(t, session, `{"last_step":1}`)
+	contractFile(t, slot, fmt.Sprint(os.Getpid()))
+	old := time.Now().Add(-runTTL - runningLockTTL() - time.Hour).Truncate(time.Second)
+	for _, path := range []string{run, session, slot} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	review, err := a.lockReview(work.Job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = review.Close() })
+	cleanup := []string{"worker", filepath.Join(a.state, "runs", "cleanup")}
+	assertRetained := func() {
+		t.Helper()
+		hookRun(t, a, cleanup, nil)
+		for _, path := range []string{run, session} {
+			if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(old) {
+				t.Fatalf("cleanup changed %s during legacy review: %v, %v", path, info, err)
+			}
+		}
+	}
+	assertRetained()
+	hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("unrelated"))
+	if _, err := os.Stat(slot); !os.IsNotExist(err) {
+		t.Fatalf("prompt hook did not sweep the aged PID-only slot: %v", err)
+	}
+	assertRetained()
+	if err := a.retryFollowup(work); err != nil {
+		t.Fatal(err)
+	}
+	if queue, err := a.readFollowups(work.Session); err != nil || len(queue) != 1 || queue[0].Job != work.Job || queue[0].Tries != 1 {
+		t.Fatalf("legacy review did not queue its retry: %+v, %v", queue, err)
+	}
+	if err := review.Close(); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, a, cleanup, nil)
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != work.Job {
+		t.Fatalf("cleanup did not expire the idle retry after review: %v", rows)
+	}
+	for _, path := range []string{run, session} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("cleanup kept %s after legacy review finished: %v", path, err)
+		}
 	}
 }
 

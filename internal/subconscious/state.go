@@ -647,11 +647,17 @@ func (a app) pruneRuns() {
 	for _, dir := range dirs {
 		if info, err := dir.Info(); err == nil && dir.IsDir() && !activeJobs[dir.Name()] && time.Since(info.ModTime()) > runTTL {
 			path := filepath.Join(root, dir.Name())
-			if len(ownerlessSlots) != 0 {
-				owner, unreadable := followupWorkOwner(path)
-				if unreadable || ownerlessSlots[owner] {
+			work, unreadable := probeFollowupWork(path)
+			if work.Job != "" {
+				if held, _ := a.reviewLockHeld(work.Job); held {
+					protectedSessions[work.Session] = true
 					continue
 				}
+				if ownerlessSlots[followupLock(work.Session, work.Agent)] {
+					continue
+				}
+			} else if unreadable && len(ownerlessSlots) != 0 {
+				continue
 			}
 			_ = os.RemoveAll(path)
 		}

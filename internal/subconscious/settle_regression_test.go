@@ -622,15 +622,22 @@ func testSettleRetainsFollowupWithSlot(t *testing.T, slotData string, unreadable
 	}
 	other := filepath.Join(a.state, "runs", "other")
 	contractFile(t, filepath.Join(other, "followup.json"), `{"job":"other","agent":"specialist","session":"s1"}`)
-	contractFile(t, a.sessionPath("s1"), `{"last_step":1}`)
-	old := time.Now().Add(-runTTL - time.Hour)
-	for _, path := range []string{run, other, a.sessionPath("s1")} {
+	session := a.sessionPath("s1")
+	contractFile(t, session, `{"last_step":1}`)
+	old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
+	for _, path := range []string{run, other, session} {
 		if err := os.Chtimes(path, old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
 	cleanup := []string{"worker", filepath.Join(a.state, "runs", "cleanup")}
 	hookRun(t, a, cleanup, nil)
+	if info, err := os.Stat(session); err != nil || !info.ModTime().Equal(old) {
+		t.Fatalf("cleanup changed activity for the pending follow-up: %v, %v", info, err)
+	}
+	if state, err := a.readSession("s1"); err != nil || state.LastStep != 1 {
+		t.Fatalf("cleanup changed the last step for the pending follow-up: %+v, %v", state, err)
+	}
 	if _, err := os.Stat(run); err != nil {
 		t.Fatalf("cleanup lost pending follow-up work: %v", err)
 	}
@@ -655,8 +662,8 @@ func testSettleRetainsFollowupWithSlot(t *testing.T, slotData string, unreadable
 		if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0] != entry {
 			t.Fatalf("prompt hook changed the pending follow-up: %+v, %v", pending, err)
 		}
-		contractFile(t, a.sessionPath("s1"), `{"last_step":1}`)
-		if err := os.Chtimes(a.sessionPath("s1"), old, old); err != nil {
+		contractFile(t, session, `{"last_step":1}`)
+		if err := os.Chtimes(session, old, old); err != nil {
 			t.Fatal(err)
 		}
 	}

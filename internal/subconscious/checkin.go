@@ -268,16 +268,24 @@ func (a app) lockReview(id string) (*os.File, error) {
 }
 
 func (a app) reviewInProgress(id string) bool {
+	held, err := a.reviewLockHeld(id)
+	return held || err != nil
+}
+
+func (a app) reviewLockHeld(id string) (bool, error) {
 	if id == "" || id != safeSession(id) {
-		return false
+		return false, nil
 	}
 	lock, err := os.OpenFile(filepath.Join(a.state, "review-locks", id+".lock"), os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return !errors.Is(err, os.ErrNotExist)
+		return false, err
 	}
 	defer lock.Close()
 	locked, err := tryLockExclusive(lock)
-	return err != nil || !locked
+	return err == nil && !locked, err
 }
 
 func (a app) reviewInput(id, dequeueSession string) (start ledgerRow, note, message string, done bool, err error) {

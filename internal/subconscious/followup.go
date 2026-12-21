@@ -118,13 +118,13 @@ func readFollowupWork(runDir string) (followupWork, error) {
 	return work, err
 }
 
-func followupWorkOwner(runDir string) (slot string, unreadable bool) {
+func probeFollowupWork(runDir string) (work followupWork, unreadable bool) {
 	work, err := readFollowupWork(runDir)
 	if err != nil {
 		var pathErr *os.PathError
-		return "", !errors.Is(err, os.ErrNotExist) && errors.As(err, &pathErr)
+		return followupWork{}, !errors.Is(err, os.ErrNotExist) && errors.As(err, &pathErr)
 	}
-	return followupLock(work.Session, work.Agent), false
+	return work, false
 }
 
 func (a app) startFollowup(session string, pending followup, live func() map[string]bool) bool {
@@ -312,8 +312,8 @@ func (a app) runningFollowup(session, agent, job string) bool {
 	if record.PID <= 0 {
 		return true
 	}
-	owner, unreadable := followupWorkOwner(filepath.Join(a.state, "runs", job))
-	return unreadable || owner == slot
+	work, unreadable := probeFollowupWork(filepath.Join(a.state, "runs", job))
+	return unreadable || work.Job != "" && followupLock(work.Session, work.Agent) == slot
 }
 
 func (a app) followupSlotStatus(path string) (owner runningLock, pending, counted bool) {
