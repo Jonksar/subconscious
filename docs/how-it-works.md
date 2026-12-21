@@ -15,8 +15,9 @@
 4. After delivery, the sub-mind follows up on its note using the main agent's later transcript. The
    verdict goes into the ledger for the sub-mind's record.
 
-Hooks return without waiting for research, binding or follow-up. Each research job keeps its task, Codex log and
-answer in `runs/<job>/` under the state directory for three days.
+Hooks return without waiting for research, binding or follow-up. Each research job stores its task,
+Codex log and answer in `runs/<job>/` under the state directory. Run directories become eligible for
+cleanup after three days. Cleanup keeps directories still needed by a reserved or running follow-up.
 
 ## Sessions, segments and tasks
 
@@ -288,7 +289,9 @@ Word jobs started by a prompt hook get that prompt as the request and retain the
 conversation. Tool-hook word and turns jobs get the most recent 15 main-agent assistant messages as
 the request, up to 6,000 characters.
 Gate worktrees and the researcher's own thread are skipped. Each session can run one job per sub-mind
-at a time. Four jobs can run across sessions by default. Follow-ups share those slots.
+at a time. Research and follow-ups share the parallel limit in [Settings](#settings). An aged
+follow-up reservation can still block another follow-up for the same session and sub-mind after
+it stops counting toward that limit.
 
 `subconscious off` stops new research and session/task observation.
 `subconscious on` enables them again. Ready notes can still be delivered and followed up while off.
@@ -296,11 +299,21 @@ at a time. Four jobs can run across sessions by default. Follow-ups share those 
 ## Checking that it earns its cost
 
 - A follow-up runs after 10 subsequent main-agent tool calls in the delivery session by default.
-  Pending entries live in `followups/<session>.json`. Quiet
-  sessions wait for more tool calls for up to a day. After a day without prompt or tool activity,
-  queued follow-ups expire before resumed hooks or manual review can judge them. Older session
-  files use their modification time when no activity timestamp was recorded. A follow-up can
-  retry once when the transcript is short or the verdict is unclear.
+  Launching the worker leaves the entry in `followups/<session>.json` until the worker takes it for
+  review. A follow-up can retry once when the transcript is short or the verdict is unclear.
+
+  A session is quiet after more than a day without prompt or tool activity. Older session files
+  without an activity timestamp use their modification time. A resumed prompt or tool hook checks
+  for expiry before recording new activity. Manual review checks before judging a queued note.
+  While learning is enabled, a queued follow-up can hold settlement until it resolves or the
+  session is known to be quiet. Missing or unreadable activity leaves that wait in place.
+
+  Worker cleanup checks the follow-up queue before removing a session activity file older than
+  three days. If readable activity confirms the session is quiet, cleanup uses the state journal
+  to publish `followup_expired` and the queue update for eligible entries. It removes the activity
+  file only after the queue is empty and any drained queue file has been removed. Cleanup keeps
+  the activity file if a follow-up is reserved or running, the queue is unreadable, or expiry
+  cannot be published.
 - `subconscious review` manually judges up to 20 delivered notes from the past seven days against what
   the main agent did next. Both judges record a verdict and reason. A used verdict needs a quote from
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.
@@ -345,7 +358,7 @@ price cards, evidence JSON, replay and budget settings.
 | `SUBCONSCIOUS_ROUTES` | unset | Absolute JSON path for opt-in [specialist routing and replay](#try-a-specialist-without-adding-a-second-investigation) |
 | `SUBCONSCIOUS_TIMEOUT` | `300` | Default timeout in seconds for Codex jobs; binding uses 90 seconds |
 | `SUBCONSCIOUS_BIND_WAIT` | `45` | Maximum seconds from the first saved note to wait for the other jobs and the binder. Zero disables waiting. |
-| `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Research and follow-up jobs at once across all sessions |
+| `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Shared scheduling limit for research and follow-up slots across sessions |
 | `SUBCONSCIOUS_EVERY` | `50` | Fixed periodic interval in main-agent tool calls, clamped to 25–1000. |
 | `SUBCONSCIOUS_FOLLOWUP` | `10` | Tool calls after delivery before follow-up. Zero or less disables it. |
 | `SUBCONSCIOUS_LEARNING` | | Exact `0` turns the [experiment](#assignment) off: no holdouts or arms, every note delivered. `SUBCONSCIOUS_WITHHOLD=0` is read the same way for one release. |

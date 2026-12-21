@@ -347,7 +347,7 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 		path := filepath.Join(a.state, "running", agentLock(s, agent[job]))
 		lock, err := readRunningLock(path)
 		info, statErr := os.Stat(path)
-		if !j.finished && err == nil && statErr == nil && time.Since(info.ModTime()) <= researchTimeout()+120*time.Second && (lock.Job == "" || lock.Job == job) && (lock.PID <= 0 || !processGone(lock.PID)) {
+		if !j.finished && err == nil && statErr == nil && time.Since(info.ModTime()) <= runningLockTTL() && (lock.Job == "" || lock.Job == job) && (lock.PID <= 0 || !processGone(lock.PID)) {
 			pending[job] = "research"
 		}
 		if !terminal[job] {
@@ -374,18 +374,9 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 		if s == "" {
 			continue
 		}
-		if learning || slices.ContainsFunc(x.attempts, func(at settleAttempt) bool { return at.job == job && at.phase == "judge" && !at.finished }) {
-			if lock, err := os.OpenFile(filepath.Join(a.state, "review-locks", job+".lock"), os.O_RDWR, 0); err == nil {
-				if locked, err := tryLockExclusive(lock); err != nil || !locked {
-					pending[job] = "judging"
-				}
-				lock.Close()
-			} else if !errors.Is(err, os.ErrNotExist) {
-				pending[job] = "judging"
-			}
-			if pending[job] == "judging" {
-				continue
-			}
+		if (learning || slices.ContainsFunc(x.attempts, func(at settleAttempt) bool { return at.job == job && at.phase == "judge" && !at.finished })) && a.reviewInProgress(job) {
+			pending[job] = "judging"
+			continue
 		}
 		if a.runningFollowup(s, agent[job], job) {
 			if learning {

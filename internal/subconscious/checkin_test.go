@@ -294,6 +294,7 @@ func TestWithheldNoteIsNotJudgedAndLeavesHookResearchAvailable(t *testing.T) {
 					if err := writeJSON(filepath.Join(dir, "followup.json"), followupWork{followup: followup{Job: "held", Agent: "research", Delivered: float64(at.Unix())}, Session: "s"}); err != nil {
 						t.Fatal(err)
 					}
+					reserveFollowup(t, h.a, "s", "research", "held")
 					hookRun(t, h.a, []string{"followup", dir}, nil)
 				}
 				if checked, reviewed := hookEvents(t, h.a.state, "checked"), hookEvents(t, h.a.state, "reviewed"); len(checked) != 0 || len(reviewed) != 0 {

@@ -291,6 +291,7 @@ func TestSettleIdleFollowupCannotJudgeAfterSessionResumes(t *testing.T) {
 			if err := f.a.writeSession("s1", sessionState{LastStep: settleT + week + 50}); err != nil {
 				t.Fatal(err)
 			}
+
 			if learning == "off" {
 				t.Setenv("SUBCONSCIOUS_LEARNING", "0")
 			}
@@ -371,6 +372,63 @@ func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSettleAfterCleanupExpiresQuietFollowup(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv(childEnv, "")
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	t.Setenv("SUBCONSCIOUS", "off")
+	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+	t.Setenv("SUBCONSCIOUS_ROUTES", "")
+	t.Setenv("SUBCONSCIOUS_TIMEOUT", "300")
+	f, _ := ruleFixtureWith(t, false)
+	a := f.a
+	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
+	if err := a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", TurnsLeft: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	session := a.sessionPath("s1")
+	if err := a.writeSession("s1", sessionState{}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
+	quiet := time.Unix(int64(f.clock), 0).Add(-followupIdle - time.Hour)
+	if quiet.Before(old) {
+		old = quiet
+	}
+	if err := os.Chtimes(session, old, old); err != nil {
+		t.Fatal(err)
+	}
+	worker := []string{"worker", filepath.Join(a.state, "runs", "cleanup")}
+	for range 2 {
+		hookRun(t, a, worker, nil)
+	}
+	for _, path := range []string{session, filepath.Join(a.state, "followups", "s1.json")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("cleanup kept %s after the queue drained: %v", path, err)
+		}
+	}
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" || rows[0]["session"] != "s1" {
+		t.Fatalf("expected one durable expiry before any session resumption: %v", rows)
+	}
+	got := outcomesBy(settlementCLI(t, f, false))
+	settleNear(t, "quiet spend after cleanup", got["system_cost "]["spend_usd"], .37)
+	var launches int
+	a.spawnFollowup = func(string) (int, error) {
+		launches++
+		return os.Getpid(), nil
+	}
+	for range 2 {
+		hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s1"))
+	}
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" || launches != 0 {
+		t.Fatalf("resume produced %v and launched %d follow-ups", rows, launches)
+	}
+	if queue, err := a.readFollowups("s1"); err != nil || len(queue) != 0 {
+		t.Fatalf("resume left work queued: %v, %v", queue, err)
 	}
 }
 
@@ -500,7 +558,7 @@ func TestSettleLiveFollowupKeepsIdleQueueUntilRetryFinishes(t *testing.T) {
 	if err := f.a.writeState(filepath.Join(dir, "followup.json"), work); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.a.writeState(filepath.Join(f.a.state, "running", followupLock("s1", "research")), runningLock{PID: os.Getpid()}); err != nil {
+	if err := f.a.writeState(filepath.Join(f.a.state, "running", followupLock("s1", "research")), runningLock{PID: os.Getpid(), Job: "j1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.a.writeSession("s1", sessionState{LastStep: settleT + week + 50}); err != nil {
@@ -521,6 +579,193 @@ func TestSettleLiveFollowupKeepsIdleQueueUntilRetryFinishes(t *testing.T) {
 	settleNear(t, "spend after idle retry", got["system_cost "]["spend_usd"], .37)
 	if pending, err := f.a.readFollowups("s1"); err != nil || len(pending) != 2 {
 		t.Fatalf("settlement changed the retry queue: %+v, %v", pending, err)
+	}
+}
+
+func TestSettleRetainsLegacyPIDOnlyFollowup(t *testing.T) {
+	slot := fmt.Sprint(os.Getpid())
+	t.Run("readable work", func(t *testing.T) {
+		testSettleRetainsFollowupWithSlot(t, slot, false)
+	})
+	t.Run("unreadable work", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("requires file read permissions")
+		}
+		testSettleRetainsFollowupWithSlot(t, slot, true)
+	})
+}
+
+func TestSettleRetainsFollowupWithUnknownSlotOwner(t *testing.T) {
+	testSettleRetainsFollowupWithSlot(t, "{", false)
+}
+
+func testSettleRetainsFollowupWithSlot(t *testing.T, slotData string, unreadable bool) {
+	t.Helper()
+	t.Setenv(childEnv, "")
+	t.Setenv("SUBCONSCIOUS", "off")
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	t.Setenv("SUBCONSCIOUS_TIMEOUT", "300")
+	f, _ := ruleFixtureWith(t, false)
+	const delivered = settleT + 130
+	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": delivered})
+	a := f.a
+	slot := filepath.Join(a.state, "running", followupLock("s1", "research"))
+	contractFile(t, slot, slotData)
+	run := filepath.Join(a.state, "runs", "j1")
+	work := filepath.Join(run, "followup.json")
+	contractFile(t, work, `{"job":"j1","agent":"research","session":"s1"}`)
+	if unreadable {
+		if err := os.Chmod(work, 0000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := filepath.Join(a.state, "runs", "other")
+	contractFile(t, filepath.Join(other, "followup.json"), `{"job":"other","agent":"specialist","session":"s1"}`)
+	session := a.sessionPath("s1")
+	contractFile(t, session, `{"last_step":1}`)
+	old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
+	for _, path := range []string{run, other, session} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cleanup := []string{"worker", filepath.Join(a.state, "runs", "cleanup")}
+	hookRun(t, a, cleanup, nil)
+	if info, err := os.Stat(session); err != nil || !info.ModTime().Equal(old) {
+		t.Fatalf("cleanup changed activity for the pending follow-up: %v, %v", info, err)
+	}
+	if state, err := a.readSession("s1"); err != nil || state.LastStep != 1 {
+		t.Fatalf("cleanup changed the last step for the pending follow-up: %+v, %v", state, err)
+	}
+	if _, err := os.Stat(run); err != nil {
+		t.Fatalf("cleanup lost pending follow-up work: %v", err)
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Fatalf("slot kept another agent's run: %v", err)
+	}
+	if got := outcomesBy(settlementCLI(t, f, false)); got["system_cost "] != nil || got["rule_cost research"] != nil {
+		t.Fatalf("settled with a pending follow-up slot: %v", got)
+	}
+	if unreadable {
+		entry := followup{Job: "j1", Agent: "research", Delivered: delivered}
+		if err := a.writeFollowups("s1", []followup{entry}); err != nil {
+			t.Fatal(err)
+		}
+		hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+		if state, err := a.readSession("s1"); err != nil || state.LastStep != f.clock {
+			t.Fatalf("prompt hook did not record activity: %+v, %v", state, err)
+		}
+		if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 0 {
+			t.Fatalf("prompt hook expired work with unknown ownership: %v", rows)
+		}
+		if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 1 || pending[0] != entry {
+			t.Fatalf("prompt hook changed the pending follow-up: %+v, %v", pending, err)
+		}
+		contractFile(t, session, `{"last_step":1}`)
+		if err := os.Chtimes(session, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(slot, old, old); err != nil {
+		t.Fatal(err)
+	}
+	hookRun(t, a, cleanup, nil)
+	if _, err := os.Stat(run); !os.IsNotExist(err) {
+		t.Fatalf("cleanup retained the run after the slot aged out: %v", err)
+	}
+	if unreadable {
+		if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
+			t.Fatalf("cleanup did not expire the follow-up after the slot aged out: %v", rows)
+		}
+	}
+	got := outcomesBy(settlementCLI(t, f, false))
+	settleNear(t, "spend after the slot aged out", got["system_cost "]["spend_usd"], .37)
+}
+
+func TestSettleFollowupDispositionsWithUnwritableQueue(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires a shell fixture and file write permissions")
+	}
+	for _, status := range []string{"verdict", "final failure"} {
+		t.Run(status, func(t *testing.T) {
+			t.Setenv(childEnv, "")
+			t.Setenv("SUBCONSCIOUS", "")
+			t.Setenv("SUBCONSCIOUS_SKIP_PREFIXES", "")
+			t.Setenv("SUBCONSCIOUS_ROUTES", "")
+			t.Setenv("SUBCONSCIOUS_LEARNING", "")
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+			t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
+			workerEnv(t)
+			f, _ := ruleFixtureWith(t, false)
+			a := f.a
+			const delivered = settleT + 130
+			f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": delivered})
+			transcript := filepath.Join(t.TempDir(), "judge.jsonl")
+			checkinTranscript(t, transcript, time.Unix(int64(delivered)+1, 0), "after", "Continued work.")
+			run := filepath.Join(a.state, "runs", "j1")
+			work := followupWork{followup{Job: "j1", Agent: "research", Delivered: delivered, Tries: 1}, "s1"}
+			for name, value := range map[string]any{"job.json": job{TranscriptPath: &transcript}, "followup.json": work} {
+				if err := a.writeState(filepath.Join(run, name), value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := a.writeFollowups("s1", []followup{work.followup}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.writeSession("s1", sessionState{LastStep: f.clock - 60}); err != nil {
+				t.Fatal(err)
+			}
+			reserveFollowup(t, a, "s1", "research", "j1")
+			queueDir := filepath.Join(a.state, "followups")
+			t.Cleanup(func() { _ = os.Chmod(queueDir, 0700) })
+			t.Setenv("FOLLOWUP_TEST_QUEUE", queueDir)
+			t.Setenv("FOLLOWUP_TEST_STATUS", status)
+			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) output=$2; shift;; esac
+  shift
+done
+cat >/dev/null
+chmod 0500 "$FOLLOWUP_TEST_QUEUE"
+if [ "$FOLLOWUP_TEST_STATUS" = "final failure" ]; then exit 7; fi
+printf '%s' '{"verdict":"used","evidence":"Continued work.","reason":"Used the note."}' > "$output"`))
+			hookRun(t, a, []string{"followup", run}, nil)
+			var starts int
+			a.spawn = func(string) (int, error) {
+				starts++
+				return os.Getpid(), nil
+			}
+			a.spawnPeriod = func(string) (int, error) { return os.Getpid(), nil }
+			hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("unrelated"))
+			if starts == 0 {
+				t.Fatal("unwritable follow-up queue blocked unrelated research")
+			}
+			if pending, err := a.readFollowups("s1"); err != nil || len(pending) != 0 {
+				t.Fatalf("completed work remained queued: %v, %v", pending, err)
+			}
+			wantVerdicts := 0
+			if status == "verdict" {
+				wantVerdicts = 1
+			}
+			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != wantVerdicts {
+				t.Fatalf("expected %d verdicts, got %v", wantVerdicts, rows)
+			}
+			var judges int
+			for _, row := range hookEvents(t, a.state, "utility_attempt_started") {
+				if row["phase"] == "judge" {
+					judges++
+				}
+			}
+			if judges != 1 {
+				t.Fatalf("expected one judge attempt, got %d", judges)
+			}
+			got := outcomesBy(settlementCLI(t, f, false))
+			if got["system_cost "] == nil || got["rule_cost research"] == nil {
+				t.Fatalf("completed follow-up held settlement: %v", got)
+			}
+		})
 	}
 }
 

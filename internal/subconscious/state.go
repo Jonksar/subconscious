@@ -262,22 +262,35 @@ func lockPID(path string) (int, error) {
 
 func parallelLimit() int { return envInt("SUBCONSCIOUS_MAX_PARALLEL", 4) }
 
+func runningLockTTL() time.Duration { return researchTimeout() + 120*time.Second }
+
 func (a app) liveLocks() map[string]bool {
 	dir := filepath.Join(a.state, "running")
 	entries, _ := os.ReadDir(dir)
 	live := make(map[string]bool)
-	ttl := researchTimeout() + 120*time.Second
 	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if _, followup := followupLockSession(entry.Name()); followup {
+			_, pending, counted := a.followupSlotStatus(path)
+			if !pending {
+				_ = os.Remove(path)
+			}
+			if counted {
+				live[entry.Name()] = true
+			}
+			continue
+		}
 		if !strings.HasSuffix(entry.Name(), ".lock") || !entry.Type().IsRegular() {
 			continue
 		}
-		path := filepath.Join(dir, entry.Name())
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
 		pid, pidErr := lockPID(path)
-		if time.Since(info.ModTime()) > ttl || (pidErr == nil && pid > 0 && processGone(pid)) {
+		old := time.Since(info.ModTime()) > runningLockTTL()
+		gone := pidErr == nil && pid > 0 && processGone(pid)
+		if old || gone {
 			if os.Remove(path) == nil {
 				continue
 			}
@@ -605,21 +618,107 @@ func (a app) noteExpired(row ledgerRow) bool {
 }
 
 func (a app) pruneRuns() {
+	lockDir := filepath.Join(a.state, "running")
+	locks, err := os.ReadDir(lockDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	activeJobs, protectedSessions := map[string]bool{}, map[string]bool{}
+	ownerlessSlots := map[string]bool{}
+	for _, entry := range locks {
+		session, followup := followupLockSession(entry.Name())
+		if !followup {
+			continue
+		}
+		path := filepath.Join(lockDir, entry.Name())
+		record, pending, _ := a.followupSlotStatus(path)
+		if !pending {
+			continue
+		}
+		if record.Job != "" {
+			activeJobs[record.Job] = true
+		} else {
+			ownerlessSlots[entry.Name()] = true
+		}
+		protectedSessions[session] = true
+	}
 	root := filepath.Join(a.state, "runs")
 	dirs, _ := os.ReadDir(root)
+	unknownReviewSession := false
 	for _, dir := range dirs {
-		if info, err := dir.Info(); err == nil && dir.IsDir() && time.Since(info.ModTime()) > runTTL {
-			_ = os.RemoveAll(filepath.Join(root, dir.Name()))
+		if info, err := dir.Info(); err == nil && dir.IsDir() && !activeJobs[dir.Name()] && time.Since(info.ModTime()) > runTTL {
+			path := filepath.Join(root, dir.Name())
+			work, unreadable := probeFollowupWork(path)
+			if work.Job != "" {
+				if a.reviewInProgress(work.Job) {
+					protectedSessions[work.Session] = true
+					continue
+				}
+				if ownerlessSlots[followupLock(work.Session, work.Agent)] {
+					continue
+				}
+			} else if unreadable {
+				if a.reviewInProgress(dir.Name()) {
+					unknownReviewSession = true
+					continue
+				}
+				if len(ownerlessSlots) != 0 {
+					continue
+				}
+			}
+			_ = os.RemoveAll(path)
+		}
+	}
+	recoveryBlocked := a.recoverContract() != nil
+	if unknownReviewSession {
+		return
+	}
+	if recoveryBlocked {
+		var publication *contractPublication
+		if err := readJSON(filepath.Join(a.state, "contract-pending.json"), &publication); err != nil || publication == nil {
+			return
+		}
+		for _, write := range publication.States {
+			if !filepath.IsLocal(write.Path) {
+				return
+			}
+			path := filepath.Clean(write.Path)
+			if id, ok := strings.CutSuffix(filepath.Base(path), ".json"); ok && filepath.Dir(path) == "followups" {
+				protectedSessions[id] = true
+			}
 		}
 	}
 	root = filepath.Join(a.state, "sessions")
 	entries, _ := os.ReadDir(root)
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) {
+		if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) || protectedSessions[id] {
 			continue
 		}
 		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > runTTL {
+			pending, err := a.readFollowups(id)
+			if err != nil {
+				continue
+			}
+			if len(pending) > 0 {
+				if recoveryBlocked || slices.ContainsFunc(pending, func(f followup) bool { return a.reviewInProgress(f.Job) }) {
+					continue
+				}
+				state, err := a.readSession(id)
+				if err != nil || !state.quiet(roundSeconds(a.clock())) || !a.canReplaceFollowupQueue() {
+					continue
+				}
+				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil {
+					recoveryBlocked = true
+					continue
+				}
+				if len(pending) > 0 {
+					continue
+				}
+			}
+			if err := a.writeFollowups(id, nil); err != nil {
+				continue
+			}
 			_ = os.Remove(filepath.Join(root, entry.Name()))
 		}
 	}

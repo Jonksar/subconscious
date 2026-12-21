@@ -119,6 +119,7 @@ func TestFollowupRetriesWhenJudgeAndMeteringFail(t *testing.T) {
 			if err := writeJSON(filepath.Join(dir, "followup.json"), work); err != nil {
 				t.Fatal(err)
 			}
+			reserveFollowup(t, h.a, "session", "research", "job")
 			ledger := filepath.Join(h.a.state, "ledger.jsonl")
 			t.Cleanup(func() { _ = os.Chmod(ledger, 0600) })
 			t.Setenv("METER_LEDGER", ledger)

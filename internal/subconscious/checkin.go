@@ -224,7 +224,7 @@ func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
 		return false, err
 	}
 	defer lock.Close()
-	start, note, message, done, err := a.reviewInput(delivered.Job)
+	start, note, message, done, err := a.reviewInput(delivered.Job, "")
 	if err != nil || done || note == "" {
 		return false, err
 	}
@@ -267,13 +267,29 @@ func (a app) lockReview(id string) (*os.File, error) {
 	return file, nil
 }
 
-func (a app) reviewInput(id string) (start ledgerRow, note, message string, done bool, err error) {
+func (a app) reviewInProgress(id string) bool {
+	if id == "" || id != safeSession(id) {
+		return false
+	}
+	lock, err := os.OpenFile(filepath.Join(a.state, "review-locks", id+".lock"), os.O_RDWR, 0)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	defer lock.Close()
+	locked, err := tryLockExclusive(lock)
+	return err != nil || !locked
+}
+
+func (a app) reviewInput(id, dequeueSession string) (start ledgerRow, note, message string, done bool, err error) {
 	start.Job = id
 	lock, err := a.lockState()
 	if err != nil {
 		return start, "", "", false, err
 	}
 	defer lock.Close()
+	if dequeueSession != "" && !a.learningEnabled() {
+		return start, "", "", true, nil
+	}
 	if err := a.recoverContract(); err != nil {
 		return start, "", "", false, err
 	}
@@ -293,10 +309,13 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 		case "delivered":
 			message = row.Message
 		case "withheld", "reviewed", "checked", "merged", "followup_expired": // a withheld note is not judged
-			return start, "", "", true, nil
+			done = true
+		}
+		if done {
+			break
 		}
 	}
-	if start.Session != "" && start.Session == safeSession(start.Session) {
+	if !done && start.Session != "" && start.Session != dequeueSession && start.Session == safeSession(start.Session) {
 		pending, err := a.readFollowups(start.Session)
 		if err != nil {
 			return start, "", "", false, err
@@ -309,26 +328,42 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 			if _, err := a.expireFollowups(start.Session, &pending, state.LastStep); err != nil {
 				return start, "", "", false, err
 			}
-			if !slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id }) {
-				return start, "", "", true, nil
+			done = !slices.ContainsFunc(pending, func(f followup) bool { return f.Job == id })
+		}
+	}
+	if !done {
+		// Older rows held only a prompt summary and no transcript path.
+		var saved job
+		if readJSON(filepath.Join(a.state, "runs", id, "job.json"), &saved) == nil {
+			if start.Transcript == "" && saved.TranscriptPath != nil {
+				start.Transcript = *saved.TranscriptPath
+			}
+			if saved.Prompt != "" {
+				start.Prompt = saved.Prompt
+			}
+			if start.When == "" {
+				start.When = saved.When
+			}
+			if start.Stimulus == "" {
+				start.Stimulus, start.Word, start.Steps = saved.Stimulus, saved.Word, saved.Steps
 			}
 		}
 	}
-	// Older rows held only a prompt summary and no transcript path.
-	var saved job
-	if readJSON(filepath.Join(a.state, "runs", id, "job.json"), &saved) == nil {
-		if start.Transcript == "" && saved.TranscriptPath != nil {
-			start.Transcript = *saved.TranscriptPath
+	if dequeueSession != "" {
+		pending, err := a.readFollowups(dequeueSession)
+		if err != nil {
+			return start, "", "", done, err
 		}
-		if saved.Prompt != "" {
-			start.Prompt = saved.Prompt
+		count := len(pending)
+		pending = slices.DeleteFunc(pending, func(f followup) bool { return f.Job == id })
+		if len(pending) != count {
+			if err := a.writeFollowups(dequeueSession, pending); err != nil {
+				return start, "", "", done, err
+			}
 		}
-		if start.When == "" {
-			start.When = saved.When
-		}
-		if start.Stimulus == "" {
-			start.Stimulus, start.Word, start.Steps = saved.Stimulus, saved.Word, saved.Steps
-		}
+	}
+	if done {
+		return start, "", "", true, nil
 	}
 	return start, note, message, false, nil
 }

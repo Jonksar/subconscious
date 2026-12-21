@@ -91,6 +91,7 @@ func TestLearningOffStopsDetachedAndManualJudging(t *testing.T) {
 			if err := writeJSON(filepath.Join(runDir, "followup.json"), work); err != nil {
 				t.Fatal(err)
 			}
+			reserveFollowup(t, h.a, "session", "research", "job")
 			hookRun(t, h.a, []string{"followup", runDir}, nil)
 			if got, err := h.a.readFollowups("session"); err != nil || len(got) != 1 || got[0].TurnsLeft != 1 || got[0].Tries != 0 {
 				t.Fatalf("learning-off execution changed queue: %+v, %v", got, err)
