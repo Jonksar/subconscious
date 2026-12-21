@@ -38,9 +38,26 @@ func TestSettleUnattributedStepsLeaveLaterTasksUnknown(t *testing.T) {
 	}
 }
 
+// TestTaskCoverageKnownByReason: a settled outcome keeps its later-task count
+// only when it has no reason or its gap is an unpriced step; every structural
+// gap makes the count unknown.
+func TestTaskCoverageKnownByReason(t *testing.T) {
+	for reason, known := range map[string]bool{
+		"": true, "unpriced step legacy-id": true,
+		"unknown task start": false, "unattributed step legacy-id": false, "unparsed transcript call": false,
+		"untimed transcript call": false, "unreadable transcript": false, "unreadable transcript directory": false,
+		"missing session transcript": false,
+	} {
+		if got := taskCoverageKnown(reason); got != known {
+			t.Errorf("taskCoverageKnown(%q) = %v, want %v", reason, got, known)
+		}
+	}
+}
+
+// TestChecksCLIStructuralGapsDoNotPowerLaterWork runs the checks end to end
+// once per behaviour; TestTaskCoverageKnownByReason classifies every reason.
 func TestChecksCLIStructuralGapsDoNotPowerLaterWork(t *testing.T) {
-	for _, reason := range []string{"unknown task start", "unattributed step legacy-id", "unparsed transcript call", "untimed transcript call",
-		"unreadable transcript", "unreadable transcript directory", "missing session transcript", "", "unpriced step legacy-id"} {
+	for _, reason := range []string{"unknown task start", "", "unpriced step legacy-id"} {
 		t.Run(reason, func(t *testing.T) {
 			f := newSettleFixture(t)
 			for arm := range 2 {
