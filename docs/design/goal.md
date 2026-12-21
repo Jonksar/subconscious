@@ -454,17 +454,10 @@ has two parts. The first is everything spent in the cluster within its window: w
 binding and withheld research. The second is the learning spend the cluster caused, wherever and
 whenever that happens: judging its notes, and variant writing spread over the clusters started while
 that variant competes. Holdouts count with zero spend, so savings and spend come from the same
-clusters. The system outcome settles only once that spend is in. A note whose judging waits on more
-work in a context stops holding the outcome once its prompt and tool hooks have been quiet for a
-day. The next prompt or tool hook, or manual review, expires the queued follow-up before judging
-or recording new activity, so resuming the context never judges that expired note. Older session
-files without an activity timestamp use their modification time. Before deleting stale session
-activity, cleanup records expiry for idle follow-ups and removes the drained queue. It preserves
-the activity file when the queue cannot be read, work is running, or expiry cannot be published.
-While follow-ups remain queued, cleanup keeps the activity file if it cannot read it or the session
-is still active. Missing or unreadable session state keeps the outcome waiting while follow-ups are queued.
-That can take as long as a variant
-competition, which has no fixed end in time. Logs are kept that long.
+clusters. The system outcome settles only once that spend is in. See
+[follow-up expiry and cleanup](../how-it-works.md#checking-that-it-earns-its-cost) for when an
+unjudged note holds settlement. Settlement can take as long as a variant competition, which has no
+fixed end in time. Logs are kept that long.
 
 $N$ is an **assignment effect**. It is what a cluster saves by being run rather than held out, under
 the experiment's mix, measured afresh for each period's clusters. Leakage outside the context
