@@ -224,7 +224,7 @@ func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
 		return false, err
 	}
 	defer lock.Close()
-	start, note, message, done, err := a.reviewInput(delivered.Job)
+	start, note, message, done, err := a.reviewInput(delivered.Job, true)
 	if err != nil || done || note == "" {
 		return false, err
 	}
@@ -237,7 +237,7 @@ func (a app) reviewDelivered(out io.Writer, delivered ledgerRow) (bool, error) {
 		fmt.Fprintln(out, delivered.Job, "failed")
 		return true, nil
 	}
-	if err := a.saveVerdict(start, delivered.Agent, "review", answer); err != nil {
+	if err := a.saveVerdict(start, start.Session, delivered.Agent, "review", answer); err != nil {
 		return false, err
 	}
 	fmt.Fprintln(out, delivered.Job, answer.Verdict, answer.Reason)
@@ -280,7 +280,7 @@ func (a app) reviewInProgress(id string) bool {
 	return err != nil || !locked
 }
 
-func (a app) reviewInput(id string) (start ledgerRow, note, message string, done bool, err error) {
+func (a app) reviewInput(id string, expireQueued bool) (start ledgerRow, note, message string, done bool, err error) {
 	start.Job = id
 	lock, err := a.lockState()
 	if err != nil {
@@ -309,7 +309,7 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 			return start, "", "", true, nil
 		}
 	}
-	if start.Session != "" && start.Session == safeSession(start.Session) {
+	if expireQueued && start.Session != "" && start.Session == safeSession(start.Session) {
 		pending, err := a.readFollowups(start.Session)
 		if err != nil {
 			return start, "", "", false, err
@@ -346,7 +346,7 @@ func (a app) reviewInput(id string) (start ledgerRow, note, message string, done
 	return start, note, message, false, nil
 }
 
-func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) error {
+func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verdict) error {
 	lock, err := a.lockState()
 	if err != nil {
 		return err
@@ -355,12 +355,15 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 	if !a.learningEnabled() {
 		return nil
 	}
+	if err := a.recoverContract(); err != nil {
+		return err
+	}
 	if start.Agent != "" {
 		agent = start.Agent
 	}
 	row := map[string]any{"event": "reviewed", "job": start.Job, "agent": agent, "by": by,
 		"verdict": answer.Verdict, "reason": answer.Reason, "cause": answer.Cause, "evidence": answer.Evidence,
-		"retirement_check": true, "agent_version": start.Version}
+		"retirement_check": true, "agent_version": start.Version, "at": roundSeconds(nowSeconds())}
 
 	if answer.Effect != "" && start.Via != "withheld" {
 		row["effect"] = answer.Effect
@@ -368,16 +371,32 @@ func (a app) saveVerdict(start ledgerRow, agent, by string, answer verdict) erro
 			row["quote_cost"] = answer.quote
 		}
 	}
+	publication := contractPublication{Rows: []map[string]any{row}}
+	if session != "" && session == safeSession(session) {
+		pending, changed, err := a.followupsWithoutJob(session, start.Job)
+		if err != nil {
+			return err
+		}
+		if changed {
+			write, err := followupQueueWrite(session, pending)
+			if err != nil {
+				return err
+			}
+			publication.States = []stateWrite{write}
+		}
+	}
 	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
 		return err
 	}
-	err = a.ledger(row)
-	rows, readErr := a.readLedger()
-	if readErr != nil {
-		return errors.Join(err, readErr)
+	if err := a.publishContract(publication); err != nil {
+		return err
 	}
-	_, retirementErr := a.syncRetirements(rows)
-	return errors.Join(err, retirementErr)
+	rows, err := a.readLedger()
+	if err != nil {
+		return err
+	}
+	_, err = a.syncRetirements(rows)
+	return err
 }
 
 func reviewExcerpt(path string, after float64) (reviewWindow, int, error) {

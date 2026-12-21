@@ -627,25 +627,37 @@ func (a app) pruneRuns() {
 		return
 	}
 	activeJobs, activeSessions := map[string]bool{}, map[string]bool{}
+	legacySlots := map[string]bool{}
 	for _, entry := range locks {
 		session, followup := followupLockSession(entry.Name())
 		if !followup {
 			continue
 		}
 		path := filepath.Join(lockDir, entry.Name())
-		job, pending, _ := a.followupSlotStatus(path)
+		record, pending, _ := a.followupSlotStatus(path)
 		if !pending {
 			_ = os.Remove(path)
 			continue
 		}
-		activeJobs[job] = true
+		if record.Job != "" {
+			activeJobs[record.Job] = true
+		} else if record.PID > 0 {
+			legacySlots[entry.Name()] = true
+		}
 		activeSessions[session] = true
 	}
 	root := filepath.Join(a.state, "runs")
 	dirs, _ := os.ReadDir(root)
 	for _, dir := range dirs {
 		if info, err := dir.Info(); err == nil && dir.IsDir() && !activeJobs[dir.Name()] && time.Since(info.ModTime()) > runTTL {
-			_ = os.RemoveAll(filepath.Join(root, dir.Name()))
+			path := filepath.Join(root, dir.Name())
+			if len(legacySlots) != 0 {
+				work, err := readFollowupWork(path)
+				if err == nil && legacySlots[followupLock(work.Session, work.Agent)] {
+					continue
+				}
+			}
+			_ = os.RemoveAll(path)
 		}
 	}
 	root = filepath.Join(a.state, "sessions")

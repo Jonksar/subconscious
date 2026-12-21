@@ -110,7 +110,7 @@ func TestLearningOffStopsDetachedAndManualJudging(t *testing.T) {
 			if _, err := h.a.judgeNote(ledgerRow{Job: "job"}, "note", "", reviewWindow{text: "Applied the finding."}); err == nil {
 				t.Fatal("learning-off judge accepted work")
 			}
-			if err := h.a.saveVerdict(ledgerRow{Job: "job"}, "research", "review", verdict{Verdict: "used"}); err != nil {
+			if err := h.a.saveVerdict(ledgerRow{Job: "job"}, "session", "research", "review", verdict{Verdict: "used"}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := os.Stat(filepath.Join(judgeDir, "args")); !os.IsNotExist(err) {

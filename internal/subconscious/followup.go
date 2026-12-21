@@ -42,6 +42,11 @@ func (a app) writeFollowups(session string, pending []followup) error {
 	return writeJSONAtomic(path, pending)
 }
 
+func followupQueueWrite(session string, pending []followup) (stateWrite, error) {
+	raw, err := json.Marshal(pending)
+	return stateWrite{Path: filepath.Join("followups", session+".json"), Value: raw}, err
+}
+
 func (a app) expireFollowups(session string, pending *[]followup, lastStep float64) (bool, error) {
 	if pending == nil {
 		return false, nil
@@ -60,11 +65,11 @@ func (a app) expireFollowups(session string, pending *[]followup, lastStep float
 		if len(rows) == 0 {
 			return false, nil
 		}
-		raw, err := json.Marshal(keep)
+		write, err := followupQueueWrite(session, keep)
 		if err != nil {
 			return false, err
 		}
-		if err := a.publishContract(contractPublication{Rows: rows, States: []stateWrite{{Path: filepath.Join("followups", session+".json"), Value: raw}}}); err != nil {
+		if err := a.publishContract(contractPublication{Rows: rows, States: []stateWrite{write}}); err != nil {
 			return false, err
 		}
 		*pending = keep
@@ -179,20 +184,12 @@ func (a app) runFollowupWorker(runDir string, reserved bool) error {
 		return err
 	}
 	pending, err := a.readFollowups(work.Session)
-	if err == nil {
-		count := len(pending)
-		pending = slices.DeleteFunc(pending, func(f followup) bool { return f.Job == work.Job && f.Agent == work.Agent })
-		if reserved && len(pending) == count {
-			lock.Close()
-			return nil
-		}
-		if len(pending) != count {
-			err = a.writeFollowups(work.Session, pending)
-		}
-	}
 	lock.Close()
 	if err != nil {
 		return err
+	}
+	if reserved && !slices.ContainsFunc(pending, func(f followup) bool { return f.Job == work.Job && f.Agent == work.Agent }) {
+		return nil
 	}
 
 	reviewLock, err := a.lockReview(work.Job)
@@ -200,9 +197,15 @@ func (a app) runFollowupWorker(runDir string, reserved bool) error {
 		return err
 	}
 	defer reviewLock.Close()
-	start, note, message, done, err := a.reviewInput(work.Job)
-	if err != nil || done || note == "" {
+	start, note, message, done, err := a.reviewInput(work.Job, false)
+	if err != nil {
 		return err
+	}
+	if done {
+		return a.dropFollowup(work)
+	}
+	if note == "" {
+		return nil
 	}
 	excerpt, messages, excerptErr := reviewExcerpt(start.Transcript, work.Delivered)
 	if work.Tries == 0 && messages < 3 && nowSeconds()-work.Delivered < noteTTL.Seconds() {
@@ -218,19 +221,48 @@ func (a app) runFollowupWorker(runDir string, reserved bool) error {
 			if work.Tries == 0 {
 				return a.retryFollowup(work)
 			}
-			return nil
+			return a.dropFollowup(work)
 		}
 	}
 	if answer.Verdict == "unclear" && work.Tries == 0 {
 		return a.retryFollowup(work)
 	}
-	return a.saveVerdict(start, work.Agent, "followup", answer)
+	return a.saveVerdict(start, work.Session, work.Agent, "followup", answer)
+}
+
+func (a app) followupsWithoutJob(session, job string) ([]followup, bool, error) {
+	pending, err := a.readFollowups(session)
+	if err != nil {
+		return nil, false, err
+	}
+	count := len(pending)
+	pending = slices.DeleteFunc(pending, func(f followup) bool { return f.Job == job })
+	return pending, len(pending) != count, nil
+}
+
+func (a app) dropFollowup(work followupWork) error {
+	lock, err := a.lockState()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if !a.learningEnabled() {
+		return nil
+	}
+	if err := a.recoverContract(); err != nil {
+		return err
+	}
+	pending, changed, err := a.followupsWithoutJob(work.Session, work.Job)
+	if err != nil || !changed {
+		return err
+	}
+	return a.writeFollowups(work.Session, pending)
 }
 
 func (a app) retryFollowup(work followupWork) error {
 	turns := followupTurns()
 	if turns <= 0 {
-		return nil
+		return a.dropFollowup(work)
 	}
 	lock, err := a.lockState()
 	if err != nil {
@@ -258,37 +290,50 @@ func (a app) retryFollowup(work followupWork) error {
 }
 
 func (a app) runningFollowup(session, agent, job string) bool {
-	owner, pending, _ := a.followupSlotStatus(filepath.Join(a.state, "running", followupLock(session, agent)))
-	return pending && owner != "" && owner == job
+	if job == "" || job != safeSession(job) {
+		return false
+	}
+	record, pending, _ := a.followupSlotStatus(filepath.Join(a.state, "running", followupLock(session, agent)))
+	if !pending {
+		return false
+	}
+	if record.Job != "" {
+		return record.Job == job
+	}
+	if record.PID <= 0 {
+		return false
+	}
+	work, err := readFollowupWork(filepath.Join(a.state, "runs", job))
+	return err == nil && work.Session == session && work.Agent == agent
 }
 
-func (a app) followupSlotStatus(path string) (job string, pending, counted bool) {
+func (a app) followupSlotStatus(path string) (owner runningLock, pending, counted bool) {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return "", !errors.Is(err, os.ErrNotExist), false
+		return runningLock{}, !errors.Is(err, os.ErrNotExist), false
 	}
 	fresh := time.Since(info.ModTime()) <= runningLockTTL()
 	if !info.Mode().IsRegular() {
-		return "", fresh, false
+		return runningLock{}, fresh, false
 	}
 	record, err := readRunningLock(path)
 	if err != nil {
-		return "", fresh && !errors.Is(err, os.ErrNotExist), false
+		return runningLock{}, fresh && !errors.Is(err, os.ErrNotExist), false
 	}
 	if fresh {
 		live := record.PID <= 0 || !processGone(record.PID)
-		return record.Job, live, live
+		return record, live, live
 	}
 	if record.Job == "" || record.Job != safeSession(record.Job) {
-		return "", false, false
+		return runningLock{}, false, false
 	}
 	file, err := openFollowupWork(filepath.Join(a.state, "runs", record.Job))
 	if err != nil {
-		return record.Job, false, false
+		return record, !errors.Is(err, os.ErrNotExist), false
 	}
 	defer file.Close()
 	locked, err := tryLockExclusive(file)
-	return record.Job, err == nil && !locked, false
+	return record, err != nil || !locked, false
 }
 
 func openFollowupWork(runDir string) (*os.File, error) {

@@ -497,7 +497,7 @@ func TestFollowupReservationFailureLeavesWorkQueued(t *testing.T) {
 	}
 }
 
-func TestFollowupClaimRecoversQueueBeforeDequeue(t *testing.T) {
+func TestFollowupClaimRecoversQueueAndKeepsUnresolvedJob(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	a := app{state: t.TempDir()}
@@ -510,8 +510,8 @@ func TestFollowupClaimRecoversQueueBeforeDequeue(t *testing.T) {
 	contractFile(t, queue, `[{"job":"job","agent":"research"},{"job":"idle","agent":"specialist"}]`)
 	contractFile(t, filepath.Join(a.state, "contract-pending.json"), `{"offset":0,"rows":[{"event":"followup_expired","job":"idle"}],"states":[{"path":"followups/s.json","value":[{"job":"job","agent":"research"}]}]}`)
 	hookRun(t, a, []string{"followup", run, followupReservationArg}, nil)
-	if _, err := os.Stat(queue); !os.IsNotExist(err) {
-		t.Fatalf("expiry replay restored dequeued work: %v", err)
+	if pending, err := a.readFollowups("s"); err != nil || len(pending) != 1 || pending[0].Job != "job" {
+		t.Fatalf("claim lost unresolved work or restored expired work: %v, %v", pending, err)
 	}
 	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "idle" {
 		t.Fatalf("pending expiry was not recovered exactly once: %v", rows)
@@ -688,7 +688,7 @@ func TestWorkerKeepsFollowupStateWhenExpiryWriteFails(t *testing.T) {
 	}
 }
 
-func TestWorkerRetainsDequeuedFollowupUntilRetry(t *testing.T) {
+func TestWorkerRetainsClaimedFollowupUntilRetry(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("requires shell fixture and file write permissions")
 	}
@@ -758,6 +758,10 @@ exit 7`))
 			t.Fatal(err)
 		}
 	}
+	if err := os.Chmod(work, 0400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(work, 0600) })
 	hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("other"))
 	if len(h.calls) == 0 {
 		t.Fatalf("expected the unrelated hook to start research: %v", h.calls)
@@ -772,7 +776,7 @@ exit 7`))
 			t.Fatalf("live follow-up lost %s: %v", path, err)
 		}
 	}
-	if queue, err := a.readFollowups("session"); err != nil || len(queue) != 1 || queue[0].Job != "idle" {
+	if queue, err := a.readFollowups("session"); err != nil || len(queue) != 2 || queue[0].Job != "idle" || queue[1].Job != "j1" {
 		t.Fatalf("worker changed the active session's queue: %v, %v", queue, err)
 	}
 	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 0 {
@@ -795,6 +799,9 @@ exit 7`))
 		t.Fatalf("failed queue write did not leave its journal: %v", err)
 	}
 	if err := os.Chmod(queueDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(work, 0600); err != nil {
 		t.Fatal(err)
 	}
 	contractFile(t, release, "")
@@ -1001,6 +1008,9 @@ func TestFollowupRetriesAtMostOnceAndWritesVerdict(t *testing.T) {
 			if len(rows) != 1 || rows[0]["by"] != "followup" {
 				t.Fatalf("review rows = %v", rows)
 			}
+			if pending, err := h.a.readFollowups("session"); err != nil || len(pending) != 0 {
+				t.Fatalf("verdict left work queued: %v, %v", pending, err)
+			}
 		})
 	}
 }
@@ -1061,5 +1071,8 @@ func TestFollowupAndReviewPublishOneVerdict(t *testing.T) {
 	rows := hookEvents(t, h.a.state, "reviewed")
 	if len(rows) != 1 || rows[0]["evidence"] != "Applied the finding." {
 		t.Fatalf("review rows = %v", rows)
+	}
+	if pending, err := h.a.readFollowups("session"); err != nil || len(pending) != 0 {
+		t.Fatalf("completed review left work queued: %v, %v", pending, err)
 	}
 }
