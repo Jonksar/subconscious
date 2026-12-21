@@ -262,26 +262,34 @@ func lockPID(path string) (int, error) {
 
 func parallelLimit() int { return envInt("SUBCONSCIOUS_MAX_PARALLEL", 4) }
 
+func runningLockTTL() time.Duration { return researchTimeout() + 120*time.Second }
+
 func (a app) liveLocks() map[string]bool {
 	dir := filepath.Join(a.state, "running")
 	entries, _ := os.ReadDir(dir)
 	live := make(map[string]bool)
-	ttl := researchTimeout() + 120*time.Second
 	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if _, followup := followupLockSession(entry.Name()); followup {
+			pending, counted := followupSlotStatus(path)
+			if !pending {
+				_ = os.Remove(path)
+			}
+			if counted {
+				live[entry.Name()] = true
+			}
+			continue
+		}
 		if !strings.HasSuffix(entry.Name(), ".lock") || !entry.Type().IsRegular() {
 			continue
 		}
-		path := filepath.Join(dir, entry.Name())
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
 		pid, pidErr := lockPID(path)
-		old := time.Since(info.ModTime()) > ttl
+		old := time.Since(info.ModTime()) > runningLockTTL()
 		gone := pidErr == nil && pid > 0 && processGone(pid)
-		if _, followup := followupLockSession(entry.Name()); old && followup && !gone && (pidErr != nil || pid > 0) {
-			continue
-		}
 		if old || gone {
 			if os.Remove(path) == nil {
 				continue
@@ -610,6 +618,9 @@ func (a app) noteExpired(row ledgerRow) bool {
 }
 
 func (a app) pruneRuns() {
+	if err := a.recoverContract(); err != nil {
+		return
+	}
 	lockDir := filepath.Join(a.state, "running")
 	locks, err := os.ReadDir(lockDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -618,10 +629,16 @@ func (a app) pruneRuns() {
 	activeLocks, activeSessions := map[string]bool{}, map[string]bool{}
 	for _, entry := range locks {
 		session, followup := followupLockSession(entry.Name())
-		if followup && followupLockPending(filepath.Join(lockDir, entry.Name())) {
-			activeLocks[entry.Name()] = true
-			activeSessions[session] = true
+		if !followup {
+			continue
 		}
+		path := filepath.Join(lockDir, entry.Name())
+		if pending, _ := followupSlotStatus(path); !pending {
+			_ = os.Remove(path)
+			continue
+		}
+		activeLocks[entry.Name()] = true
+		activeSessions[session] = true
 	}
 	root := filepath.Join(a.state, "runs")
 	dirs, _ := os.ReadDir(root)
@@ -635,9 +652,6 @@ func (a app) pruneRuns() {
 			}
 			_ = os.RemoveAll(path)
 		}
-	}
-	if err := a.recoverContract(); err != nil {
-		return
 	}
 	root = filepath.Join(a.state, "sessions")
 	entries, _ := os.ReadDir(root)

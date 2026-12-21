@@ -400,23 +400,29 @@ func TestSettleAfterCleanupExpiresAbandonedFollowup(t *testing.T) {
 	if err := f.a.writeState(lock, runningLock{PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
-	f.a.pruneRuns()
+	f.flush()
+	delete(f.files, filepath.Join(f.a.state, "ledger.jsonl"))
+	worker := []string{"worker", filepath.Join(f.a.state, "runs", "cleanup")}
+	hookRun(t, f.a, worker, nil)
 	if _, err := os.Stat(f.a.sessionPath("s1")); err != nil || len(hookEvents(t, f.a.state, "followup_expired")) != 0 {
 		t.Fatalf("cleanup expired a running follow-up: %v", err)
 	}
 	if _, err := os.Stat(run); err != nil {
 		t.Fatalf("cleanup removed a running follow-up directory: %v", err)
 	}
-	if err := os.Remove(lock); err != nil {
+	if err := os.Chtimes(lock, old, old); err != nil {
 		t.Fatal(err)
 	}
-	f.a.pruneRuns()
-	f.a.pruneRuns()
+	for range 2 {
+		hookRun(t, f.a, worker, nil)
+	}
 	if rows := hookEvents(t, f.a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
 		t.Fatalf("expected one expiry before cleanup: %v", rows)
 	}
-	if _, err := os.Stat(f.a.sessionPath("s1")); !os.IsNotExist(err) {
-		t.Fatalf("abandoned session remains: %v", err)
+	for _, path := range []string{lock, run, f.a.sessionPath("s1")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("abandoned follow-up kept %s: %v", path, err)
+		}
 	}
 	if queue, err := f.a.readFollowups("s1"); err != nil || len(queue) != 0 {
 		t.Fatalf("abandoned queue: %v, %v", queue, err)
