@@ -1178,6 +1178,71 @@ func TestWorkerRetainsAgedLegacyFollowupDuringReview(t *testing.T) {
 	}
 }
 
+func TestWorkerRetainsAgedFollowupWithFailedReviewProbe(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires file permission checks")
+	}
+	for _, file := range []string{"review lock", "work record"} {
+		t.Run(file, func(t *testing.T) {
+			a := newHookHarness(t).a
+			run := filepath.Join(a.state, "runs", "legacy")
+			work := filepath.Join(run, "followup.json")
+			session := a.sessionPath("s")
+			otherRun := filepath.Join(a.state, "runs", "other")
+			otherSession := a.sessionPath("other")
+			contractFile(t, work, `{"job":"legacy","agent":"research","session":"s"}`)
+			contractFile(t, session, `{"last_step":1}`)
+			contractFile(t, filepath.Join(otherRun, "job.json"), "{}")
+			contractFile(t, otherSession, `{"last_step":1}`)
+			old := time.Now().Add(-runTTL - time.Hour).Truncate(time.Second)
+			for _, path := range []string{run, session, otherRun, otherSession} {
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			review, err := a.lockReview("legacy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = review.Close() })
+			blocked := review.Name()
+			if file == "work record" {
+				blocked = work
+			}
+			if err := os.Chmod(blocked, 0000); err != nil {
+				t.Fatal(err)
+			}
+			cleanup := []string{"worker", filepath.Join(a.state, "runs", "cleanup")}
+			hookRun(t, a, cleanup, nil)
+			for _, path := range []string{run, session} {
+				if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(old) {
+					t.Fatalf("cleanup changed %s with an unreadable %s: %v, %v", path, file, info, err)
+				}
+			}
+			if _, err := os.Stat(otherRun); !os.IsNotExist(err) {
+				t.Fatalf("cleanup kept an unrelated run: %v", err)
+			}
+			if _, err := os.Stat(otherSession); file == "work record" && err != nil {
+				t.Fatalf("cleanup pruned activity without knowing the review's session: %v", err)
+			} else if file == "review lock" && !os.IsNotExist(err) {
+				t.Fatalf("cleanup kept unrelated activity with a known review session: %v", err)
+			}
+			if err := os.Chmod(blocked, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := review.Close(); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, a, cleanup, nil)
+			for _, path := range []string{run, session, otherSession} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("cleanup kept %s after the review ended: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
 func TestWorkerRetainsDequeuedFollowupUntilRetry(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires shell fixture")

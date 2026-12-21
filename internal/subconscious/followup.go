@@ -213,7 +213,7 @@ func (a app) runFollowup(runDir string) error {
 
 func (a app) retryFollowup(work followupWork) error {
 	turns := followupTurns()
-	if turns <= 0 || work.Tries != 0 {
+	if turns <= 0 {
 		return nil
 	}
 	lock, err := a.lockState()

@@ -644,25 +644,35 @@ func (a app) pruneRuns() {
 	}
 	root := filepath.Join(a.state, "runs")
 	dirs, _ := os.ReadDir(root)
+	unknownReviewSession := false
 	for _, dir := range dirs {
 		if info, err := dir.Info(); err == nil && dir.IsDir() && !activeJobs[dir.Name()] && time.Since(info.ModTime()) > runTTL {
 			path := filepath.Join(root, dir.Name())
 			work, unreadable := probeFollowupWork(path)
 			if work.Job != "" {
-				if held, _ := a.reviewLockHeld(work.Job); held {
+				if a.reviewInProgress(work.Job) {
 					protectedSessions[work.Session] = true
 					continue
 				}
 				if ownerlessSlots[followupLock(work.Session, work.Agent)] {
 					continue
 				}
-			} else if unreadable && len(ownerlessSlots) != 0 {
-				continue
+			} else if unreadable {
+				if a.reviewInProgress(dir.Name()) {
+					unknownReviewSession = true
+					continue
+				}
+				if len(ownerlessSlots) != 0 {
+					continue
+				}
 			}
 			_ = os.RemoveAll(path)
 		}
 	}
 	recoveryBlocked := a.recoverContract() != nil
+	if unknownReviewSession {
+		return
+	}
 	if recoveryBlocked {
 		var publication *contractPublication
 		if err := readJSON(filepath.Join(a.state, "contract-pending.json"), &publication); err != nil || publication == nil {
