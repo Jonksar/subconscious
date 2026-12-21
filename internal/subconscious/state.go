@@ -705,7 +705,7 @@ func (a app) pruneRuns() {
 					continue
 				}
 				state, err := a.readSession(id)
-				if err != nil {
+				if err != nil || !state.quiet(roundSeconds(a.clock())) || !a.canReplaceFollowupQueue() {
 					continue
 				}
 				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil {

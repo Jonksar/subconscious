@@ -42,6 +42,19 @@ func (a app) writeFollowups(session string, pending []followup) error {
 	return writeJSONAtomic(path, pending)
 }
 
+func (a app) canReplaceFollowupQueue() bool {
+	probe, err := os.CreateTemp(filepath.Join(a.state, "followups"), ".expiry-probe-*")
+	if err != nil {
+		return false
+	}
+	path := probe.Name()
+	err = probe.Close()
+	if err == nil {
+		err = writeFileAtomic(path, []byte("null\n"), keepTempPermissions)
+	}
+	return errors.Join(err, os.Remove(path)) == nil
+}
+
 func (a app) expireFollowups(session string, pending *[]followup, lastStep float64) (bool, error) {
 	if pending == nil {
 		return false, nil
@@ -327,7 +340,8 @@ func (a app) followupSlotStatus(path string) (owner runningLock, pending, counte
 	}
 	record, err := readRunningLock(path)
 	if err != nil {
-		return runningLock{}, fresh && !errors.Is(err, os.ErrNotExist), false
+		var pathErr *os.PathError
+		return runningLock{}, !errors.Is(err, os.ErrNotExist) && (fresh || errors.As(err, &pathErr)), false
 	}
 	if record.PID > 0 && processGone(record.PID) {
 		return record, false, false
