@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -213,6 +214,16 @@ func (a app) retryFollowup(work followupWork) error {
 	defer lock.Close()
 	if !a.learningEnabled() {
 		return nil
+	}
+	var publication contractPublication
+	if err := readJSONOptional(filepath.Join(a.state, "contract-pending.json"), &publication); err != nil {
+		return err
+	}
+	queuePath := filepath.Join("followups", work.Session+".json")
+	if slices.ContainsFunc(publication.States, func(write stateWrite) bool { return filepath.Clean(write.Path) == queuePath }) {
+		if err := a.recoverContract(); err != nil {
+			return err
+		}
 	}
 	pending, err := a.readFollowups(work.Session)
 	if err != nil {

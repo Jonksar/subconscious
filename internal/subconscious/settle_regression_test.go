@@ -376,9 +376,12 @@ func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 }
 
 func TestSettleAfterCleanupExpiresQuietFollowup(t *testing.T) {
+	t.Setenv(childEnv, "")
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
 	t.Setenv("SUBCONSCIOUS", "0")
+	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+	t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
 	f, _ := ruleFixtureWith(t, false)
 	a := f.a
 	f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
@@ -633,8 +636,12 @@ func TestSettleFollowupDispositionsWithUnwritableQueue(t *testing.T) {
 	}
 	for _, status := range []string{"verdict", "final failure"} {
 		t.Run(status, func(t *testing.T) {
+			t.Setenv(childEnv, "")
+			t.Setenv("SUBCONSCIOUS", "")
 			t.Setenv("SUBCONSCIOUS_LEARNING", "")
 			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+			t.Setenv("SUBCONSCIOUS_MAX_PARALLEL", "4")
 			workerEnv(t)
 			f, _ := ruleFixtureWith(t, false)
 			a := f.a
