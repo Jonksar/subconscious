@@ -373,43 +373,42 @@ func (a app) saveVerdict(start ledgerRow, session, agent, by string, answer verd
 			row["quote_cost"] = answer.quote
 		}
 	}
-	publication := contractPublication{Rows: []map[string]any{row}}
-	if session != "" && session == safeSession(session) {
-		pending, changed, err := a.followupsWithoutJob(session, start.Job)
-		if err != nil {
-			return err
-		}
-		if changed {
-			if err := a.recoverContract(); err != nil {
-				return err
-			}
-			pending, changed, err = a.followupsWithoutJob(session, start.Job)
-			if err != nil {
-				return err
-			}
-		}
-		if changed {
-			write, err := followupQueueWrite(session, pending)
-			if err != nil {
-				return err
-			}
-			publication.States = []stateWrite{write}
-		}
-	}
+	queueWrite, queueErr := a.verdictQueueWrite(session, start.Job)
 	if err := writeJSONAtomic(filepath.Join(a.state, retiredReadyFile), false); err != nil {
-		return err
+		return errors.Join(queueErr, err)
 	}
-	if len(publication.States) == 0 {
+	if queueErr == nil && queueWrite.Path != "" {
+		queueErr = a.stageContract(contractPublication{Rows: []map[string]any{row}, States: []stateWrite{queueWrite}})
+	}
+	if queueErr != nil || queueWrite.Path == "" {
 		err = a.ledger(row)
 	} else {
-		err = a.publishContract(publication)
+		err = a.recoverContract()
 	}
 	rows, readErr := a.readLedger()
 	if readErr != nil {
-		return errors.Join(err, readErr)
+		return errors.Join(queueErr, err, readErr)
 	}
 	_, syncErr := a.syncRetirements(rows)
-	return errors.Join(err, syncErr)
+	return errors.Join(queueErr, err, syncErr)
+}
+
+func (a app) verdictQueueWrite(session, job string) (stateWrite, error) {
+	if session == "" || session != safeSession(session) {
+		return stateWrite{}, nil
+	}
+	_, changed, err := a.followupsWithoutJob(session, job)
+	if err != nil || !changed {
+		return stateWrite{}, err
+	}
+	if err := a.recoverContract(); err != nil {
+		return stateWrite{}, err
+	}
+	pending, changed, err := a.followupsWithoutJob(session, job)
+	if err != nil || !changed {
+		return stateWrite{}, err
+	}
+	return followupQueueWrite(session, pending)
 }
 
 func reviewExcerpt(path string, after float64) (reviewWindow, int, error) {

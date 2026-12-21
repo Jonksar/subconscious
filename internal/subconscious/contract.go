@@ -243,6 +243,13 @@ type stateWrite struct {
 }
 
 func (a app) publishContract(publication contractPublication) error {
+	if err := a.stageContract(publication); err != nil {
+		return err
+	}
+	return a.recoverContract()
+}
+
+func (a app) stageContract(publication contractPublication) error {
 	if err := a.recoverContract(); err != nil {
 		return err
 	}
@@ -260,10 +267,7 @@ func (a app) publishContract(publication contractPublication) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := a.writeState(filepath.Join(a.state, "contract-pending.json"), publication); err != nil {
-		return err
-	}
-	return a.recoverContract()
+	return a.writeState(filepath.Join(a.state, "contract-pending.json"), publication)
 }
 
 func (a app) recoverContract() error {

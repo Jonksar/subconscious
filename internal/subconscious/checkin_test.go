@@ -410,9 +410,17 @@ func TestVerdictPublicationWithBlockedQueue(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a shell fixture")
 	}
-	for _, queued := range []bool{false, true} {
-		t.Run(fmt.Sprint("queued=", queued), func(t *testing.T) {
-			if queued && os.Geteuid() == 0 {
+	for _, tc := range []struct {
+		name                     string
+		queued, ownQueue, failed bool
+	}{
+		{name: "unqueued manual verdict"},
+		{name: "queued verdict with blocked dequeue", queued: true, ownQueue: true},
+		{name: "queued verdict with blocked unrelated publication", queued: true},
+		{name: "manual failure with blocked reset", queued: true, failed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.ownQueue && os.Geteuid() == 0 {
 				t.Skip("requires file write permissions")
 			}
 			t.Setenv("SUBCONSCIOUS_LEARNING", "")
@@ -425,7 +433,8 @@ func TestVerdictPublicationWithBlockedQueue(t *testing.T) {
 			checkinTranscript(t, transcript, at.Add(time.Second), "after", "Continued work.")
 			checkinDelivered(t, a, "job", at, transcript)
 			t.Setenv("VERDICT_TEST_STATE", a.state)
-			t.Setenv("VERDICT_TEST_QUEUED", fmt.Sprint(queued))
+			t.Setenv("VERDICT_TEST_OWN_QUEUE", fmt.Sprint(tc.ownQueue))
+			t.Setenv("VERDICT_TEST_FAILED", fmt.Sprint(tc.failed))
 			t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, `set -eu
 while [ "$#" -gt 0 ]; do
   case "$1" in -o) output=$2; shift;; esac
@@ -433,30 +442,38 @@ while [ "$#" -gt 0 ]; do
 done
 cat >/dev/null
 cd "$VERDICT_TEST_STATE"
-if [ "$VERDICT_TEST_QUEUED" = true ]; then
+if [ "$VERDICT_TEST_OWN_QUEUE" = true ]; then
   chmod 0500 followups
 else
   mkdir -p followups/other.json
   printf '{"offset":%s,"rows":[{"event":"followup_expired","job":"idle","session":"other"}],"states":[{"path":"followups/other.json","value":null}]}\n' "$(wc -c < ledger.jsonl)" > contract-pending.json
 fi
+if [ "$VERDICT_TEST_FAILED" = true ]; then
+  exit 7
+fi
 printf '%s' '{"verdict":"used","evidence":"Continued work.","reason":"Applied the note."}' > "$output"`))
 			args, wantCode := []string{"review"}, 0
-			if queued {
+			queueDir := filepath.Join(a.state, "followups")
+			slot := filepath.Join(a.state, "running", followupLock("session", "research"))
+			if tc.queued {
 				work := followupWork{followup{Job: "job", Agent: "research", Delivered: float64(at.Unix())}, "session"}
 				if err := a.writeFollowups("session", []followup{work.followup}); err != nil {
 					t.Fatal(err)
 				}
-				queueDir := filepath.Join(a.state, "followups")
+				if !tc.failed {
+					run := filepath.Join(a.state, "runs", "job")
+					if err := a.writeState(filepath.Join(run, "followup.json"), work); err != nil {
+						t.Fatal(err)
+					}
+					if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "job"}); err != nil {
+						t.Fatal(err)
+					}
+					args = []string{"followup", run, followupReservationArg}
+				}
+				wantCode = 1
+			}
+			if tc.ownQueue {
 				t.Cleanup(func() { _ = os.Chmod(queueDir, 0700) })
-				run := filepath.Join(a.state, "runs", "job")
-				if err := a.writeState(filepath.Join(run, "followup.json"), work); err != nil {
-					t.Fatal(err)
-				}
-				slot := filepath.Join(a.state, "running", followupLock("session", "research"))
-				if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "job"}); err != nil {
-					t.Fatal(err)
-				}
-				args, wantCode = []string{"followup", run, followupReservationArg}, 1
 				if err := os.Chmod(queueDir, 0500); err != nil {
 					t.Fatal(err)
 				}
@@ -475,19 +492,40 @@ printf '%s' '{"verdict":"used","evidence":"Continued work.","reason":"Applied th
 			if code := a.run(args, nil, io.Discard, &stderr); code != wantCode {
 				t.Fatalf("exit %d, want %d: %s", code, wantCode, &stderr)
 			}
-			if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 1 || rows[0]["verdict"] != "used" {
-				t.Fatalf("paid verdict missing: %v", rows)
+			if rows := hookEvents(t, a.state, "reviewed"); !tc.failed && (len(rows) != 1 || rows[0]["verdict"] != "used") {
+				t.Fatalf("paid verdict missing or duplicated: %v", rows)
 			}
-			if queued {
-				if err := os.Chmod(filepath.Join(a.state, "followups"), 0700); err != nil {
+			if tc.ownQueue {
+				if err := os.Chmod(queueDir, 0700); err != nil {
 					t.Fatal(err)
 				}
+			} else if err := os.Remove(filepath.Join(queueDir, "other.json")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.queued {
 				hookRun(t, a, []string{"hook", "prompt"}, hookTestEvent("unrelated"))
 				if len(h.calls) == 0 {
 					t.Fatal("research did not start after verdict recovery")
 				}
+				wantJudges := 1
+				if tc.failed {
+					checkinJudge(t, `{"verdict":"used","evidence":"Continued work.","reason":"Applied the note."}`)
+					hookRun(t, a, args, nil)
+					wantJudges = 2
+				} else if !tc.ownQueue {
+					if err := a.writeState(slot, runningLock{PID: os.Getpid(), Job: "job"}); err != nil {
+						t.Fatal(err)
+					}
+					hookRun(t, a, args, nil)
+				}
 				if pending, err := a.readFollowups("session"); err != nil || len(pending) != 0 {
 					t.Fatalf("verdict recovery left work queued: %v, %v", pending, err)
+				}
+				if rows := hookEvents(t, a.state, "utility_attempt_started"); len(rows) != wantJudges {
+					t.Fatalf("got %d judge attempts, want %d", len(rows), wantJudges)
+				}
+				if rows := hookEvents(t, a.state, "reviewed"); len(rows) != 1 || rows[0]["verdict"] != "used" {
+					t.Fatalf("recovery lost or duplicated the verdict: %v", rows)
 				}
 			}
 		})

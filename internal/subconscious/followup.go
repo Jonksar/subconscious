@@ -239,10 +239,21 @@ func (a app) setFollowupJudgeStarted(session, job string, started bool) (bool, e
 		return false, err
 	}
 	defer lock.Close()
-	if started && !a.learningEnabled() {
+	find := func(f followup) bool { return f.Job == job }
+	if !started {
+		err := a.persistFollowupUpdate(session, func(pending []followup) ([]followup, bool) {
+			i := slices.IndexFunc(pending, find)
+			if i == -1 || !pending[i].JudgeStarted {
+				return pending, false
+			}
+			pending[i].JudgeStarted = false
+			return pending, true
+		})
+		return err == nil, err
+	}
+	if !a.learningEnabled() {
 		return false, nil
 	}
-	find := func(f followup) bool { return f.Job == job }
 	pending, err := a.readFollowups(session)
 	if err != nil {
 		return false, err
@@ -258,13 +269,10 @@ func (a app) setFollowupJudgeStarted(session, job string, started bool) (bool, e
 		return false, err
 	}
 	i := slices.IndexFunc(pending, find)
-	if i == -1 {
-		return !started, nil
+	if i == -1 || pending[i].JudgeStarted {
+		return false, nil
 	}
-	if pending[i].JudgeStarted == started {
-		return !started, nil
-	}
-	pending[i].JudgeStarted = started
+	pending[i].JudgeStarted = true
 	err = a.writeFollowups(session, pending)
 	return err == nil, err
 }
@@ -311,22 +319,62 @@ func (a app) retryFollowup(work followupWork) error {
 	if !a.learningEnabled() {
 		return nil
 	}
-	if err := a.recoverContract(); err != nil {
-		return err
-	}
-	pending, err := a.readFollowups(work.Session)
-	if err != nil {
-		return err
-	}
 	work.Tries, work.TurnsLeft = 1, turns
 	work.JudgeStarted = false
-	for i, entry := range pending {
-		if entry.Job == work.Job {
+	return a.persistFollowupUpdate(work.Session, func(pending []followup) ([]followup, bool) {
+		i := slices.IndexFunc(pending, func(f followup) bool { return f.Job == work.Job })
+		if i >= 0 {
 			pending[i] = work.followup
-			return a.writeFollowups(work.Session, pending)
+			return pending, true
+		}
+		return append(pending, work.followup), true
+	})
+}
+
+func (a app) persistFollowupUpdate(session string, update func([]followup) ([]followup, bool)) error {
+	journal := filepath.Join(a.state, "contract-pending.json")
+	recoveryErr := a.recoverContract()
+	var publication contractPublication
+	if recoveryErr != nil {
+		if err := readJSON(journal, &publication); err != nil {
+			return errors.Join(recoveryErr, err)
 		}
 	}
-	return a.writeFollowups(work.Session, append(pending, work.followup))
+
+	path := filepath.Join("followups", session+".json")
+	i := slices.IndexFunc(publication.States, func(write stateWrite) bool { return write.Path == path })
+	var pending []followup
+	var err error
+	if i >= 0 {
+		err = json.Unmarshal(publication.States[i].Value, &pending)
+	} else {
+		pending, err = a.readFollowups(session)
+	}
+	if err != nil {
+		return errors.Join(recoveryErr, err)
+	}
+	pending, changed := update(pending)
+	if !changed {
+		return nil
+	}
+	if recoveryErr == nil {
+		if err = a.writeFollowups(session, pending); err == nil {
+			return nil
+		}
+	}
+	write, encodeErr := followupQueueWrite(session, pending)
+	if encodeErr != nil {
+		return errors.Join(recoveryErr, err, encodeErr)
+	}
+	if recoveryErr == nil {
+		return errors.Join(err, a.stageContract(contractPublication{States: []stateWrite{write}}))
+	}
+	if i >= 0 {
+		publication.States[i] = write
+	} else {
+		publication.States = append(publication.States, write)
+	}
+	return errors.Join(recoveryErr, a.writeState(journal, publication))
 }
 
 func (a app) runningFollowup(session, agent, job string) bool {
@@ -360,9 +408,11 @@ func (a app) followupSlotStatus(path string) (owner runningLock, pending, counte
 	if err != nil {
 		return runningLock{}, fresh && !errors.Is(err, os.ErrNotExist), false
 	}
+	if record.PID > 0 && processGone(record.PID) {
+		return record, false, false
+	}
 	if fresh {
-		live := record.PID <= 0 || !processGone(record.PID)
-		return record, live, live
+		return record, true, true
 	}
 	if record.Job == "" || record.Job != safeSession(record.Job) {
 		return runningLock{}, false, false
