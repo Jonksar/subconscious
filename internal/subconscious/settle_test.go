@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -152,7 +153,8 @@ func restPullRequests(call, metadata string) []byte {
 		MergedAt   json.RawMessage `json:"mergedAt"`
 		HeadRefOID string          `json:"headRefOid"`
 		Commits    []struct {
-			OID string `json:"oid"`
+			OID    string         `json:"oid"`
+			Author map[string]any `json:"author"`
 		} `json:"commits"`
 	}
 	if json.Unmarshal([]byte(metadata), &prs) != nil {
@@ -162,7 +164,7 @@ func restPullRequests(call, metadata string) []byte {
 	for i, pr := range prs {
 		if strings.Contains(call, fmt.Sprintf("/pulls/%d/commits ", i+1)) {
 			for _, commit := range pr.Commits {
-				answer = append(answer, map[string]any{"sha": commit.OID})
+				answer = append(answer, map[string]any{"sha": commit.OID, "commit": map[string]any{"author": commit.Author}})
 			}
 		} else if !strings.Contains(call, "/commits ") {
 			answer = append(answer, map[string]any{"number": i + 1, "created_at": pr.CreatedAt, "merged_at": pr.MergedAt, "head": map[string]any{"sha": pr.HeadRefOID}})
@@ -927,6 +929,7 @@ func TestSettleHoldsSpendOutcomesUntilJudged(t *testing.T) {
 // recordingGH answers checkAcceptance's commands and records the gh calls.
 type recordingGH struct {
 	metadata    string
+	author      string // what git reports for the recorded commit
 	ancestor    bool
 	failCommits bool
 	gh          []string
@@ -945,6 +948,8 @@ func (r *recordingGH) run(_ string, _ time.Duration, name string, args ...string
 		return []byte("git@github.com:o/r.git\n"), 0, nil
 	case strings.Contains(call, "merge-base --is-ancestor") && r.ancestor:
 		return nil, 0, nil
+	case strings.HasSuffix(call, " h0") && strings.Contains(call, "show -s ") && r.author != "":
+		return []byte(r.author + "\n"), 0, nil
 	}
 	return nil, 1, nil
 }
@@ -957,6 +962,12 @@ func TestAcceptanceCheckUsesOnlyGitHubREST(t *testing.T) {
 	pr := func(created float64, head, commit string) string {
 		return fmt.Sprintf(`[{"createdAt":%q,"mergedAt":%q,"headRefOid":%q,"commits":[{"oid":%q}]}]`, stamp(created), stamp(settleT+day), head, commit)
 	}
+	// A rebase or an amend gives the commit a new hash and keeps its author.
+	rewritten := func(at float64, email string) string {
+		return fmt.Sprintf(`[{"createdAt":%q,"mergedAt":%q,"headRefOid":"final","commits":[{"oid":"other","author":{"date":%q,"email":%q}}]}]`,
+			stamp(settleT+20), stamp(settleT+day), stamp(at), email)
+	}
+	author := fmt.Sprintf("%d a@example.com", int64(settleT+5))
 	list := "api -X GET repos/o/r/pulls -f head=o:feat/a -f base=main -f state=all -f per_page=100"
 	commits := "api -X GET repos/o/r/pulls/1/commits -f per_page=100"
 	for _, tc := range []struct {
@@ -971,6 +982,11 @@ func TestAcceptanceCheckUsesOnlyGitHubREST(t *testing.T) {
 		{"listed commit matches", recordingGH{metadata: pr(settleT+20, "final", "h0")}, []string{list, commits}, true, ""},
 		{"older pull request with the commit", recordingGH{metadata: pr(settleT-day, "final", "h0"), ancestor: true}, []string{list, commits}, true, ""},
 		{"nothing matches", recordingGH{metadata: pr(settleT+20, "final", "other")}, []string{list, commits}, false, "no pull request matches the task history"},
+		{"rewritten commit matches", recordingGH{metadata: rewritten(settleT+5, "a@example.com"), author: author}, []string{list, commits}, true, ""},
+		{"another author", recordingGH{metadata: rewritten(settleT+5, "b@example.com"), author: author}, []string{list, commits}, false, "no pull request matches the task history"},
+		{"another commit by the author", recordingGH{metadata: rewritten(settleT+6, "a@example.com"), author: author}, []string{list, commits}, false, "no pull request matches the task history"},
+		{"recorded commit gone", recordingGH{metadata: rewritten(settleT+5, "a@example.com")}, []string{list, commits}, false, "no pull request matches the task history"},
+		{"no email on either side", recordingGH{metadata: rewritten(settleT+5, ""), author: fmt.Sprintf("%d ", int64(settleT+5))}, []string{list, commits}, false, "no pull request matches the task history"},
 		{"commits unavailable", recordingGH{metadata: pr(settleT+20, "final", "h0"), failCommits: true}, []string{list, commits}, false, "pull request metadata unavailable"},
 		{"no pull request", recordingGH{metadata: `[]`}, []string{list}, false, "no pull request matches the task history"},
 	} {
@@ -987,6 +1003,123 @@ func TestAcceptanceCheckUsesOnlyGitHubREST(t *testing.T) {
 			}
 			if err != nil || result.accepted != tc.accepted || result.at == nil || *result.at != settleT+day {
 				t.Fatalf("result = %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+// gitShowGH reads commits with real git and fakes everything else.
+type gitShowGH struct{ recordingGH }
+
+func (r *gitShowGH) run(dir string, timeout time.Duration, name string, args ...string) ([]byte, int, error) {
+	if name == "git" && slices.Contains(args, "show") {
+		return execRunner{}.run(dir, timeout, name, args...)
+	}
+	return r.recordingGH.run(dir, timeout, name, args...)
+}
+
+// A rewrite keeps a commit's author but not its committer, so only the author
+// that git recorded may link a pull request's commit to the task.
+func TestAcceptanceMatchesTheAuthorGitRecorded(t *testing.T) {
+	authored, committed := int64(settleT+5), int64(settleT+9)
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"--git-dir=" + repo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=A", "GIT_AUTHOR_EMAIL=author@example.com", fmt.Sprintf("GIT_AUTHOR_DATE=%d +0200", authored),
+			"GIT_COMMITTER_NAME=C", "GIT_COMMITTER_EMAIL=committer@example.com", fmt.Sprintf("GIT_COMMITTER_DATE=%d +0200", committed))
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--bare", "--quiet")
+	head := git("commit-tree", git("hash-object", "-t", "tree", "-w", os.DevNull), "-m", "work")
+	stamp := func(at int64) string { return time.Unix(at, 0).UTC().Format(time.RFC3339) }
+	for _, tc := range []struct {
+		name  string
+		at    int64
+		email string
+		err   string
+	}{
+		{"author", authored, "author@example.com", ""},
+		{"committer", committed, "committer@example.com", "no pull request matches the task history"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &gitShowGH{recordingGH{metadata: fmt.Sprintf(
+				`[{"createdAt":%q,"mergedAt":%q,"headRefOid":"final","commits":[{"oid":"other","author":{"date":%q,"email":%q}}]}]`,
+				stamp(int64(settleT+20)), stamp(int64(settleT+day)), stamp(tc.at), tc.email)}}
+			result, err := checkAcceptance(runner, repo, "feat/a", "main", head, settleT+10)
+			if tc.err != "" {
+				if err == nil || err.Error() != tc.err {
+					t.Fatalf("err = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil || !result.accepted {
+				t.Fatalf("result = %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+// Logic 5 can match pull requests logic 4 could not. Only acceptance outcomes
+// with unreported tasks are asked again: a cost settled under logic 4 stands,
+// since its transcript may be gone.
+func TestSettleReopensOnlyUnreportedAcceptance(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		missing int
+		runner  commandRunner
+		status  string // of the rewritten row; "" when the old row stands
+	}{
+		{"unreported, now matched", 1, &fakeRunner{}, statusComplete},
+		{"unreported, still unmatched", 1, settlementMetadataRunner{metadata: "[]"}, statusMissing},
+		{"reported", 0, &fakeRunner{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSettleFixture(t)
+			c := clusterID("s1", 1, settleT+10)
+			status := statusComplete
+			if tc.missing > 0 {
+				status = statusMissing
+			}
+			// No transcript: settling the cost again would lose it.
+			f.rows(segmentStarted("s1", 1, settleT), taskStarted(taskA, "feat/a", settleT+10, "s1"), taskSeen(taskA, "s1", 1, settleT+10),
+				eligible(c, "research", "prompt", false, settleT+100),
+				map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": c, "logic": 4,
+					"status": statusComplete, "usd": 99, "at": settleT + week + 10},
+				map[string]any{"event": "outcome_settled", "kind": "system_acceptance", "cluster": c, "logic": 4,
+					"status": status, "accepted": 0, "tasks": 1, "missing_tasks": tc.missing, "at": settleT + week + 10},
+				map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": c, "agent": "research", "stimulus": "prompt", "logic": 4,
+					"status": statusComplete, "usd": 98, "at": settleT + week + 100},
+				map[string]any{"event": "outcome_settled", "kind": "rule_acceptance", "cluster": c, "agent": "research", "stimulus": "prompt", "logic": 4,
+					"status": status, "accepted": 0, "tasks": 1, "missing_tasks": tc.missing, "at": settleT + week + 100})
+			if err := f.a.writeState(f.a.clusterPath(c), cluster{ID: c, Closed: "complete", Settled: true, SettleLogic: 4}); err != nil {
+				t.Fatal(err)
+			}
+			run, _ := f.settle(false, tc.runner)
+			got := outcomesBy(run.rows)
+			if got["system_cost "] != nil || got["rule_cost research"] != nil {
+				t.Fatalf("a settled cost was settled again: %v", got)
+			}
+			for _, kind := range []string{"system_acceptance ", "rule_acceptance research"} {
+				row := got[kind]
+				if tc.status == "" && row != nil || tc.status != "" && row["status"] != tc.status {
+					t.Fatalf("%s = %v, want status %q", kind, row, tc.status)
+				}
+				if tc.status == statusComplete && row["accepted"] != 1 {
+					t.Fatalf("%s = %v, want the merge counted", kind, row)
+				}
+			}
+			var state cluster
+			if err := readJSON(f.a.clusterPath(c), &state); err != nil || !state.Settled || state.SettleLogic != settleLogic {
+				t.Fatalf("cluster state = %+v, %v", state, err)
+			}
+			if again, _ := f.settle(false, tc.runner); len(again.rows) != 0 {
+				t.Fatalf("settled twice under one logic: %v", again.rows)
 			}
 		})
 	}

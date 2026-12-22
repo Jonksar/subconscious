@@ -252,7 +252,10 @@ ends.
   reading notes and fix-up work after acceptance included. Tasks that start later in the
   window count too, since a note can save work on them. The rule's spend on them is charged as well.
 - **Acceptance outcome.** The share of its tasks accepted in the window. Host events that cover the
-  whole window and show no acceptance mean not accepted. Incomplete reporting means missing.
+  whole window and show no acceptance mean not accepted. Incomplete reporting means missing. On a
+  coding host, a pull request reports on a task when it comes from the task's branch and contains
+  the commit first seen there, matched by hash or, once a rebase or an amend has rewritten it, by
+  its author and author time.
 - **Horizon** $H$. Set from the observed time to acceptance so that nearly all tasks are accepted
   within it. Changing $H$ changes every outcome definition, so it starts a new evidence series, like
   a change of wake policy.
