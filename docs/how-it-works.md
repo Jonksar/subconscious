@@ -364,7 +364,8 @@ not start, the same task goes to `claude -p` with Claude Sonnet 5.6, inside the 
   it is read from `mcpServers` in `~/.claude.json`, so add it there if you have it only in Codex.
 - Sonnet costs far more per run than `gpt-6-luna` and draws on your Claude plan. Each `finished` ledger row
   names its model and the reason for a fallback. The cost is the one Claude Code reports, so Claude calls
-  need no price card row. A call without a reported cost stays unknown.
+  need no price card row. A call without a reported cost, or whose cost
+  Claude Code marks as `unknown`, stays unknown.
 - `subconscious eval` never falls back, because it measures the configured model.
 
 ## Settings

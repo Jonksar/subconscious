@@ -39,7 +39,8 @@ retention there. Claude reports disjoint categories. Reasoning tokens already in
 charged once. Use a price card only when the reported categories support its rates.
 
 Fallback, tuning and inventor calls run on Claude Code and record the cost it reports for each model,
-with basis `api`. They need no rate row, and a call without a reported cost stays unknown. The inventor
+with basis `api`. They need no rate row, and a call without a reported cost, or whose
+cost Claude Code marks as `unknown`, stays unknown. The inventor
 still needs an `api` row for its model before it reserves budget. A state directory with inventor calls
 recorded under `quota_estimate` stays paused, because its budget cannot change basis.
 

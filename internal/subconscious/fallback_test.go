@@ -374,6 +374,7 @@ func TestClaudeCallWithoutACostStaysUnknown(t *testing.T) {
 		"missing":  `{"` + defaultFallbackModel + `":{` + tokens + `}}`,
 		"null":     `{"` + defaultFallbackModel + `":{` + tokens + `,"costUSD":null}}`,
 		"negative": `{"` + defaultFallbackModel + `":{` + tokens + `,"costUSD":-1}}`,
+		"no basis": `{"` + defaultFallbackModel + `":{` + tokens + `,"costUSD":0.05122,"costBasis":"unknown"}}`,
 		"no usage": `{}`,
 	} {
 		var used claudeUsed

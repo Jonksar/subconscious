@@ -242,6 +242,7 @@ type claudeUsage struct {
 	CacheWrite *int64   `json:"cacheCreationInputTokens"`
 	Output     *int64   `json:"outputTokens"`
 	CostUSD    *float64 `json:"costUSD"`
+	CostBasis  string   `json:"costBasis"`
 }
 
 func (u claudeUsage) tokens() *tokenUsage {
@@ -263,7 +264,8 @@ func (used claudeUsed) bills(at time.Time, requested string) []pricedCall {
 	var bills []pricedCall
 	for model, u := range used {
 		bill := pricedCall{Model: model, Requested: requested, Identity: "rejected", PricedAt: at, Usage: u.tokens()}
-		if u.CostUSD != nil && money(*u.CostUSD) {
+		// A cost with an unknown basis has been seen at twice the list price.
+		if u.CostUSD != nil && money(*u.CostUSD) && u.CostBasis != "unknown" {
 			bill.Identity, bill.USD = "reported", u.CostUSD
 			bill.Rate = &priceRate{Model: model, Version: claudeCostVersion, Basis: "api"}
 		}
