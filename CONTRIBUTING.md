@@ -62,8 +62,11 @@ change.
   and 2 slow cores, and a smaller or busy machine can miss the limit. If "want under 8 minutes" is the only failure
   on such a machine, paste the result with the fit time, core count and load; it does not block the change.
   The target leaves out `TestCalibrationWithTheModel`, which does not pass at its current chain settings: on
-  2026-12-22, 2 replicates per case had 12 of 21 fits rejected in 13 minutes, and its default is 100. Run it
-  directly with `SUBCONSCIOUS_SLOW_TESTS=1 go test -timeout=24h -run '^TestCalibrationWithTheModel$' ./internal/subconscious`.
+  2026-12-22, 2 replicates per case had 12 of 21 fits rejected in 13 minutes, and its default is 100. So
+  `make test-slow` does not measure wrong-keep and wrong-retire rates with the real model. Running the test
+  directly is optional, is expected to fail, and does not block a change:
+  `SUBCONSCIOUS_SLOW_TESTS=1 go test -timeout=24h -run '^TestCalibrationWithTheModel$' ./internal/subconscious`.
+  A change that makes it pass also removes the `-skip` from the Makefile.
 
 ## Changes to research instructions or the task template need evals
 

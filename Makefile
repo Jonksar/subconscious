@@ -21,7 +21,8 @@ test: lint
 	go test -timeout=90m -parallel=1 ./...
 
 # Full-size statistical checks, simulation-based calibration included (hours).
-# Run after any change to the model, sampler or calibration (CONTRIBUTING.md).
+# Run after any change to the model, sampler or calibration (CONTRIBUTING.md,
+# which also says why TestCalibrationWithTheModel is left out).
 test-slow: lint
 	SUBCONSCIOUS_SLOW_TESTS=1 go test -timeout=12h -parallel=1 -skip '^TestCalibrationWithTheModel$$' ./...
 
