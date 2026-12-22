@@ -7,7 +7,8 @@
    stimulus wakes a sub-mind. Subagent tool calls only record a task sighting for the parent session;
    they do not research or deliver notes. `SessionStart` calls `subconscious hook session` to record a
    new context segment. Notes older than two hours expire.
-2. Each research job uses Codex with `gpt-6-luna`, medium effort, a read-only sandbox and web search. The
+2. Each research job uses Codex with `gpt-6-luna`, medium effort, a read-only sandbox and web search, or
+   [Claude when Codex cannot answer](#when-codex-cannot-answer). The
    sub-mind sees the request or recent work. If it has a trigger, it decides whether to research before
    using tools. Only prompt wakes get an initial `hs recall` lookup.
 3. A sub-mind sends a note when it finds a sourced fact that could change the main agent's next action.
@@ -348,16 +349,34 @@ explicitly to admit it. See the [utility and inventor runbook](inventor-utility.
 price cards, evidence JSON, replay and budget settings.
 
 
+## When Codex cannot answer
+
+Research, binding and judging run on Codex. If Codex reports a usage limit, exits with an error or does
+not start, the same task goes to `claude -p` with Claude Sonnet 5.6, inside the same time limit.
+
+- A usage limit is acted on as soon as Codex reports it, not after its retries. For the next ten minutes
+  calls go straight to Claude; then one tries Codex again.
+- A timeout, a stopped run or an unusable answer does not start Claude.
+- Claude uses your own Claude login, not the session that started the hook. It loads no settings, hooks,
+  memory files or other MCP servers. Writes are refused, and the `hindsight` server is limited to `recall`;
+  it is read from `mcpServers` in `~/.claude.json`, so add it there if you have it only in Codex.
+- Sonnet costs far more per run than `gpt-6-luna` and draws on your Claude plan. `subconscious stats` shows
+  how many runs fell back, and each `finished` ledger row names its model and the reason. Add the fallback
+  model to your price card, or its runs stay unpriced.
+- `subconscious eval` never falls back, because it measures the configured model.
+
 ## Settings
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `SUBCONSCIOUS_MODEL` | `gpt-6-luna` | Codex model of the researcher |
-| `SUBCONSCIOUS_EFFORT` | `medium` | Reasoning effort |
+| `SUBCONSCIOUS_FALLBACK_MODEL` | `claude-sonnet-5-6` | Claude model that takes over when [Codex cannot answer](#when-codex-cannot-answer); `off` disables it |
+| `SUBCONSCIOUS_CLAUDE_BIN` | `claude` | Executable for every Claude call. Point it at a wrapper to send them through your own gateway |
+| `SUBCONSCIOUS_EFFORT` | `medium` | Reasoning effort, for Codex and the fallback |
 | `SUBCONSCIOUS_AGENTS` | `~/.config/subconscious/agents` | Directory of sub-mind Markdown files |
 | `SUBCONSCIOUS_MAX_AGENTS` | `8` | Roster limit, clamped to 8–10; does not change the parallel limit |
 | `SUBCONSCIOUS_ROUTES` | unset | Absolute JSON path for opt-in [specialist routing and replay](#try-a-specialist-without-adding-a-second-investigation) |
-| `SUBCONSCIOUS_TIMEOUT` | `300` | Default timeout in seconds for Codex jobs; binding uses 90 seconds |
+| `SUBCONSCIOUS_TIMEOUT` | `300` | Default timeout in seconds for a job, fallback included; binding uses 90 seconds |
 | `SUBCONSCIOUS_BIND_WAIT` | `45` | Maximum seconds from the first saved note to wait for the other jobs and the binder. Zero disables waiting. |
 | `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Shared scheduling limit for research and follow-up slots across sessions |
 | `SUBCONSCIOUS_EVERY` | `50` | Fixed periodic interval in main-agent tool calls, clamped to 25–1000. |

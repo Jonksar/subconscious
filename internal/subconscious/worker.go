@@ -36,6 +36,7 @@ type job struct {
 	Arm            *bool         `json:"arm,omitempty"` // true: the withheld arm; nil: the rule drew no arm
 	record         string
 	awareness      string
+	state          string
 	Agent          string  `json:"agent"`
 	Instructions   string  `json:"instructions"`
 	ID             string  `json:"id"`
@@ -48,6 +49,8 @@ type job struct {
 
 type outcome struct {
 	answered bool
+	call     modelCall
+	Fallback string   `json:"fallback,omitempty"`
 	Woke     bool     `json:"woke"`
 	Model    string   `json:"model"`
 	Exit     any      `json:"exit"`
@@ -310,8 +313,9 @@ func decodeAnswer(text string) parsedAnswer {
 }
 
 type codexOptions struct {
-	timeout time.Duration
-	noTools bool
+	timeout  time.Duration
+	noTools  bool
+	failFast bool // stop at the first usage-limit event instead of waiting out the retries
 }
 
 var safeMCPName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -382,8 +386,10 @@ func runCodex(runDir, task, schema string, allowSearch bool, cwd string, options
 			limit = option.timeout
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	timed, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
+	ctx, stop := context.WithCancelCause(timed)
+	defer stop(nil)
 	command := codexCommand(runDir, allowSearch, cwd)
 	if option.noTools {
 		command, err = withoutCodexTools(ctx, command, filepath.Join(runDir, "cwd"))
@@ -398,11 +404,17 @@ func runCodex(runDir, task, schema string, allowSearch bool, cwd string, options
 	cmd.Stdin = strings.NewReader(task)
 	cmd.Stdout = log
 	cmd.Stderr = log
+	if option.failFast {
+		go watchCodexLimit(ctx, log.Name(), stop)
+	}
 	err = cmd.Run()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	if err != nil {
+		if option.failFast && codexLimited(log.Name()) {
+			return nil, errCodexLimited
+		}
 		return nil, err
 	}
 	return os.ReadFile(filepath.Join(runDir, "answer.json"))
@@ -416,6 +428,7 @@ func (a app) research(j job, runDir string) outcome {
 	}
 	j.record = researchRecord(rows, agentName(j.Agent), cwd)
 	j.awareness = sharedAwareness(rows, j.Session, cwd, j.ID, nowSeconds(), a.slotExpired)
+	j.state = a.state
 	return research(j, runDir)
 }
 
@@ -436,7 +449,8 @@ func research(j job, runDir string) (result outcome) {
 	if j.When != "" {
 		schema = triggerAnswerSchema
 	}
-	answer, err := runCodex(runDir, task, schema, true, cwd)
+	answer, call, err := runModel(j.state, runDir, task, schema, true, cwd, codexOptions{})
+	result.call, result.Model, result.Fallback = call, call.Model, call.Fallback
 	switch exit := err.(type) {
 	case nil:
 		result.Exit = 0
@@ -534,15 +548,8 @@ func (a app) runWorker(runDir string) error {
 		j.Instructions = taskWhere
 	}
 	var result outcome
-	var usage map[string]json.RawMessage
-	var calls []pricedCall
 	if jobErr == nil {
-		book, _ := readPrices()
-		at := time.Now()
 		result = a.research(j, runDir)
-		path := filepath.Join(runDir, "codex.log")
-		usage = lastUsage(path)
-		calls = []pricedCall{codexBill(path, result.Model, usage, book, at)}
 	} else {
 		result = outcome{Model: researchModel(), Exit: "error: " + jobErr.Error(), Woke: true, Sources: []string{}}
 	}
@@ -560,12 +567,15 @@ func (a app) runWorker(runDir string) error {
 	row := map[string]any{
 		"event": "finished", "job": j.ID, "session": j.Session, "agent": j.Agent, "model": result.Model, "exit": result.Exit,
 		"woke": result.Woke, "useful": result.Useful, "note": result.Note, "sources": result.Sources, "seconds": result.Seconds,
-		"agent_version": j.Version, "priced_calls": calls,
+		"agent_version": j.Version, "priced_calls": result.call.Bills,
 		"kind": result.Kind, "claim": result.Claim, "action": result.Action,
+	}
+	if result.Fallback != "" {
+		row["fallback"] = result.Fallback
 	}
 	for _, key := range []string{"input_tokens", "cached_input_tokens", "output_tokens"} {
 		var tokens *int64
-		if json.Unmarshal(usage[key], &tokens) == nil && tokens != nil {
+		if json.Unmarshal(result.call.Usage[key], &tokens) == nil && tokens != nil {
 			row[key] = *tokens
 		}
 	}

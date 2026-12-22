@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type app struct {
@@ -122,12 +121,8 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 				v := selected.version()
 				j.Version = &v
 				attempt := a.beginMetered("manual_research", j.Agent, "", j.Version)
-				at := time.Now()
-				book, _ := readPrices()
 				result := a.research(j, runDir)
-				path := filepath.Join(runDir, "codex.log")
-				bill := codexBill(path, result.Model, lastUsage(path), book, at)
-				a.endMetered(attempt, []pricedCall{bill})
+				a.endMetered(attempt, result.call.Bills)
 				return reportError(stderr, printJSON(out, result, " "))
 			}
 		case "dashboard":

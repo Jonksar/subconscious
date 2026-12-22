@@ -721,7 +721,7 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswer
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "claude", args...)
+	cmd := exec.CommandContext(ctx, claudeBin(), args...)
 	hideWindow(cmd)
 	if isolated {
 		dir, err := os.MkdirTemp("", "subconscious-inventor-")
@@ -731,7 +731,7 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswer
 		defer os.RemoveAll(dir)
 		cmd.Dir = dir
 	}
-	cmd.Env = append(os.Environ(), "SUBCONSCIOUS=off", childEnv+"=1")
+	cmd.Env = claudeEnv(os.Environ())
 	if isolated {
 		cmd.Env = append(cmd.Env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS=2048")
 		if token != "" {
