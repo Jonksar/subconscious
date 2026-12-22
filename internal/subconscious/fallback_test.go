@@ -169,6 +169,9 @@ func TestBindingFallsBackWithoutCodex(t *testing.T) {
 	if err != nil || call.Model != defaultFallbackModel || call.Fallback != "codex did not start" {
 		t.Fatalf("call = %#v (%v)", call, err)
 	}
+	if len(call.Bills) != 1 || call.Bills[0].Model != defaultFallbackModel {
+		t.Fatalf("a Codex that never started was billed, or Claude was not: %#v", call.Bills)
+	}
 }
 
 func TestClaudeBillsCanBePricedLater(t *testing.T) {
@@ -188,8 +191,25 @@ func TestClaudeBillsCanBePricedLater(t *testing.T) {
 func TestMissingCodexFallsBack(t *testing.T) {
 	state, runDir, _ := fallbackEnv(t, "", claudeSuccess)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", filepath.Join(t.TempDir(), "missing"))
-	if got := research(job{state: state}, runDir); !got.Useful || got.Fallback != "codex did not start" {
+	got := research(job{state: state}, runDir)
+	if !got.Useful || got.Fallback != "codex did not start" {
 		t.Fatalf("outcome = %#v", got)
+	}
+	if len(got.call.Bills) != 1 || got.call.Bills[0].Model != defaultFallbackModel {
+		t.Fatalf("a Codex that never started was billed, or Claude was not: %#v", got.call.Bills)
+	}
+}
+
+func TestMissingClaudeKeepsOnlyTheCodexBill(t *testing.T) {
+	state, runDir, _ := fallbackEnv(t, `echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5}}'
+exit 3`, claudeSuccess)
+	t.Setenv("SUBCONSCIOUS_CLAUDE_BIN", filepath.Join(t.TempDir(), "missing"))
+	got := research(job{state: state}, runDir)
+	if exit, ok := got.Exit.(string); !ok || !strings.HasPrefix(exit, "error: claude did not start") || got.Useful {
+		t.Fatalf("outcome = %#v", got)
+	}
+	if len(got.call.Bills) != 1 || got.call.Bills[0].Requested != defaultModel || got.call.Bills[0].Usage == nil {
+		t.Fatalf("a Claude that never started was billed, or Codex was not: %#v", got.call.Bills)
 	}
 }
 

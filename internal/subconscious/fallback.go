@@ -29,6 +29,7 @@ const (
 var (
 	errCodexLimited = errors.New("codex usage limit")
 	errCodexStart   = errors.New("codex did not start")
+	errClaudeStart  = errors.New("claude did not start")
 )
 
 // fallbackModel is the Claude model that stands in for Codex, or "" when off.
@@ -73,9 +74,10 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 		call.Fallback = fallbackReason(codexErr)
 		if errors.Is(codexErr, errCodexLimited) {
 			noteCodexOut(state)
-			if call.Usage == nil && !readCodexLog(path).worked {
-				call.Bills = nil // refused before any tokens were used
-			}
+		}
+		if errors.Is(codexErr, errCodexStart) ||
+			errors.Is(codexErr, errCodexLimited) && call.Usage == nil && !readCodexLog(path).worked {
+			call.Bills = nil // refused before any tokens were used
 		}
 	}
 	left := option.timeout - time.Since(started)
@@ -86,7 +88,9 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 	at := time.Now()
 	answer, used, err := runClaude(runDir, task, schema, fallback, allowSearch, cwd, left)
 	call.Model = fallback
-	call.Bills = append(call.Bills, used.bills(book, at, fallback)...)
+	if !errors.Is(err, errClaudeStart) {
+		call.Bills = append(call.Bills, used.bills(book, at, fallback)...)
+	}
 	call.Usage = used.usage()
 	return answer, call, err
 }
@@ -357,6 +361,9 @@ func runClaude(runDir, task, schema, model string, allowSearch bool, cwd string,
 	_ = os.WriteFile(filepath.Join(runDir, "claude.json"), data, 0o600)
 	if ctx.Err() != nil {
 		return nil, nil, ctx.Err()
+	}
+	if cmd.Process == nil {
+		return nil, nil, fmt.Errorf("%w: %w", errClaudeStart, runErr)
 	}
 	var response struct {
 		Type    string          `json:"type"`
