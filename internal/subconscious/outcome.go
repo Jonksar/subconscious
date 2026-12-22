@@ -45,6 +45,7 @@ type settleExtra struct {
 	USD          *float64        `json:"usd"`
 	SpendUSD     *float64        `json:"spend_usd"`
 	OperatingUSD *float64        `json:"operating_usd"`
+	LearningUSD  *float64        `json:"learning_usd"`
 	WatchingUSD  *float64        `json:"watching_usd"`
 	MissingTasks int             `json:"missing_tasks"`
 	Logic        int             `json:"logic"` // outcome_settled: the settleLogic that wrote it
@@ -1236,7 +1237,7 @@ func splitOutcomes(rows []settleRow) (kept, unanswered []clusterOutcome) {
 			if r.Kind == "system_cost" {
 				o.Spend = cost(r.extra.SpendUSD)
 			} else {
-				o.Operating = cost(r.extra.OperatingUSD)
+				o.Operating, o.Learning = cost(r.extra.OperatingUSD), cost(r.extra.LearningUSD)
 				if r.extra.WatchingUSD != nil {
 					watching := cost(r.extra.WatchingUSD)
 					o.Watching = &watching

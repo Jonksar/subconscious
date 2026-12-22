@@ -889,7 +889,7 @@ func (d *checkData) unansweredBalance(sc checkScope, ev map[string]float64) part
 	}
 	// Leaving an outcome out leaves its sub-mind spend out of the estimates too.
 	for _, o := range all.outcomes[kept:] {
-		spend := o.Operating
+		spend := sumCosts(o.Operating, o.Learning)
 		if sc.system {
 			spend = o.Spend
 		}

@@ -3,6 +3,7 @@ package subconscious
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -228,7 +229,7 @@ func TestArmBalanceReportsAndTestsTheUnansweredShare(t *testing.T) {
 		for arm, n := range left {
 			for i := range n {
 				o := clusterOutcome{Cluster: fmt.Sprintf("left %d/%d", arm, i), Agent: "m", Stimulus: "s", Arm: armWithheld, Status: statusComplete,
-					Operating: apiCost{usd: 0.5, known: i > 0}}
+					Operating: apiCost{usd: 0.5, known: i > 0}, Learning: apiCost{known: true}}
 				if arm == 1 {
 					o.Arm = armDelivered
 				}
@@ -260,7 +261,7 @@ func TestArmBalanceReportsAndTestsTheUnansweredShare(t *testing.T) {
 func TestArmBalanceCountsPeriodsWithNoAnsweredOutcome(t *testing.T) {
 	left := func(period int, arm string) clusterOutcome {
 		return clusterOutcome{Cluster: fmt.Sprintf("left %d %s", period, arm), Agent: "m", Stimulus: "s", Period: period, Arm: arm,
-			Status: statusComplete, Operating: apiCost{usd: 0.5, known: true}}
+			Status: statusComplete, Operating: apiCost{usd: 0.5, known: true}, Learning: apiCost{known: true}}
 	}
 	for _, tc := range []struct {
 		name                            string
@@ -295,5 +296,34 @@ func TestArmBalanceOmitsUnansweredCountsWithoutAnsweredOutcomes(t *testing.T) {
 	got := d.armBalance(d.scopes[0])
 	if got.Status != checkNotShown || len(got.Evidence) != 0 {
 		t.Errorf("counts claimed without an answered outcome: %+v", got)
+	}
+}
+
+func TestArmBalanceReportsLearningSpendOfUnansweredRuleOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		arm                 string
+		operating, learning any
+		want                map[string]float64
+	}{
+		{"withheld", armWithheld, 0.0, 0.4, map[string]float64{"unanswered spend": 0.4}},
+		{"delivered", armDelivered, 0.3, 0.1, map[string]float64{"unanswered spend": 0.4}},
+		{"unknown learning", armWithheld, 0.0, nil, map[string]float64{"unanswered with unknown spend": 1}},
+		{"unknown operating", armDelivered, nil, 0.1, map[string]float64{"unanswered with unknown spend": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := map[string]any{"event": "outcome_settled", "kind": "rule_cost", "cluster": "left", "agent": "m", "stimulus": "s", "arm": tc.arm,
+				"status": statusComplete, "usd": 0, "window": []float64{2, 9}, "operating_usd": tc.operating, "learning_usd": tc.learning}
+			proof := map[string]any{"event": unansweredEvent, "kind": "rule_cost", "cluster": "left", "agent": "m", "stimulus": "s", "window": []float64{1, 9}}
+			d := balanceFixture(t, 30, nil, nil)
+			_, d.left = splitOutcomes(featureLedger(t, row, proof))
+			got := d.armBalance(d.scopes[1]).Evidence
+			for _, label := range []string{"unanswered spend", "unanswered with unknown spend"} {
+				value, reported := got[label]
+				if want, expected := tc.want[label]; reported != expected || math.Abs(value-want) > 1e-12 {
+					t.Errorf("%s = %v (reported %v), want %v (reported %v)", label, value, reported, want, expected)
+				}
+			}
+		})
 	}
 }

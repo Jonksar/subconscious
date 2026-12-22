@@ -36,7 +36,7 @@ const (
 	itemOK           = "ok"
 	itemGap          = "gap"
 	itemNotMeasured  = "not yet measurable"
-	reasonNoSettled  = "no settled clusters yet"
+	reasonNoSettled  = "no answered settled clusters yet"
 	reasonNoFit      = "no model fit"
 	reasonNoRowsSeen = "no ledger rows"
 )
