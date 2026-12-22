@@ -188,7 +188,7 @@ type settleOptions struct {
 }
 
 type settleRun struct {
-	rows    []map[string]any // acceptance_checked then outcome_settled, in order
+	rows    []map[string]any // acceptance_checked, then outcome_settled and outcome_unanswered, in order
 	waiting []map[string]any // ended outcomes held for late spend; never written
 	settled []string         // clusters with every outcome written after this run
 	input   settleInput
@@ -216,7 +216,8 @@ func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
 }
 
 // settle checks acceptance for open tasks of unsettled clusters and writes the
-// outcomes whose windows have ended, each once under the current settlement logic.
+// outcomes whose windows have ended, each once under the current settlement logic,
+// and the proofs of unanswered ones.
 func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 	var run settleRun
 	rows, err := a.settleLedger()
@@ -306,8 +307,18 @@ func (run *settleRun) collect(x *settleIndex) {
 				run.waiting = append(run.waiting, map[string]any{"waiting": o.waiting, "kind": parts[0],
 					"cluster": parts[1], "agent": parts[2], "stimulus": parts[3]})
 			default:
-				run.rows = append(run.rows, o.row())
+				row := o.row()
+				run.rows = append(run.rows, row)
 				x.written[o.key] = true
+				if row["usd"] == 0.0 && row["status"] == statusComplete {
+					x.free[o.key] = row["window"].([]float64)[1]
+				}
+			}
+			if to, ok := x.free[o.key]; ok {
+				if row := x.unanswered(c, o.key, to); row != nil {
+					run.rows = append(run.rows, row)
+					delete(x.free, o.key)
+				}
 			}
 		}
 		if x.settledCluster(c) {
@@ -932,10 +943,10 @@ func (a app) settleCLI(args []string, out io.Writer) error {
 }
 
 // refreshAfterSettle rewrites the estimate cache when settlement wrote an
-// outcome. It runs in the detached settle process, never in a hook.
+// outcome or an unanswered proof. It runs in the detached settle process, never in a hook.
 func (a app) refreshAfterSettle(run settleRun, opts reportOptions) error {
 	for _, row := range run.rows {
-		if row["event"] == "outcome_settled" {
+		if row["event"] == "outcome_settled" || row["event"] == unansweredEvent {
 			_, err := a.refreshEstimate(opts)
 			return err
 		}

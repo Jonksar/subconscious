@@ -979,12 +979,14 @@ func TestSettleRefreshesTheCacheAfterOutcomes(t *testing.T) {
 	if _, err := os.Stat(a.estimatePath()); !os.IsNotExist(err) {
 		t.Fatalf("cache written without an outcome: %v", err)
 	}
-	outcome := settleRun{rows: []map[string]any{{"event": "outcome_settled"}}}
-	if err := a.refreshAfterSettle(outcome, quickReportOptions()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(a.estimatePath()); err != nil {
-		t.Fatalf("cache not written after an outcome: %v", err)
+	for _, event := range []string{"outcome_settled", unansweredEvent} {
+		_ = os.Remove(a.estimatePath())
+		if err := a.refreshAfterSettle(settleRun{rows: []map[string]any{{"event": event}}}, quickReportOptions()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(a.estimatePath()); err != nil {
+			t.Fatalf("cache not written after %s: %v", event, err)
+		}
 	}
 }
 

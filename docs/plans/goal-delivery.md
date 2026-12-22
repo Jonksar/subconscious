@@ -95,6 +95,7 @@ Fixed here so slices S5 to S8 can be built against fixtures while S2 to S4 ship.
 | `learning_switched` | `on` | hook |
 | `acceptance_checked` | `task`, `accepted`, `accepted_at`, `covered_from`, `covered_to`, `source` | settlement |
 | `outcome_settled` | `kind`, `cluster`, `agent`, `stimulus`, `logic`, `window`, `status` (`complete`, `censored`, `missing`), `usd`, `cohort_usd`, `pre_usd`, `later_tasks`, `accepted`, `tasks`, `operating_usd`, `learning_usd`, `spend_usd`, `reason`, `inputs` | settlement |
+| `outcome_unanswered` | `kind`, `cluster`, `agent`, `stimulus`, `window` | settlement |
 
 For branch tasks, `task_started.repo` is the canonical git common directory used in the task key;
 `workspace` is the dependence group and may span several repositories.
@@ -246,7 +247,7 @@ measured closed clusters, and three are checked by hand against the transcripts.
 ### S6. The model
 
 - `settledOutcomes` in `outcome.go` joins cost and acceptance rows into one `clusterOutcome`
-  per system or rule outcome. `clusterOutcome` is defined in `internal/subconscious/estimate.go`,
+  per system or rule outcome, without the unanswered ones. `clusterOutcome` is defined in `internal/subconscious/estimate.go`,
   where `newModelDesign` maps it to the domain-neutral `obsRow` in `design.go`. A rule's acceptance
   row can settle while its cost still waits; the adapter excludes that rule outcome until its
   `rule_cost` row supplies the arm.
@@ -332,8 +333,8 @@ the detached worker, never in a hook.
 ### S7. Checks observed directly
 
 Assignment audit per period, placebo, cluster size and unmeasured share, censored and missing
-shares, arm balance of truncation and missingness, workspace count. Each returns pass, fail or not
-yet shown, and the decisions it blocks.
+shares, arm balance of truncation, missingness and unanswered outcomes, workspace count. Each
+returns pass, fail or not yet shown, and the decisions it blocks.
 
 Live check: `subconscious estimate --checks` on the live state after the first period.
 

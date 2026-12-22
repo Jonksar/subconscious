@@ -69,8 +69,8 @@ flowchart TB
 ## The stage-1 estimate
 
 The predictive estimate and [adaptive exploration](inventor-utility.md#adaptive-exploration) follow
-the [rule-value runbook](inventor-utility.md#rule-value). The learning-cost report has a seeded Bayesian-bootstrap
-90% interval over settled eligible clusters; an unknown cluster cost keeps the quantity unknown.
+the [rule-value runbook](inventor-utility.md#rule-value). The learning-cost interval follows
+[Persistence](how-it-works.md#persistence).
 The dashboard reads the cached report and never fits a model in an HTTP request.
 
 Baseline features come only from each cluster's `cluster_started` record. Exact model names are

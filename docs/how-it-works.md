@@ -232,11 +232,11 @@ sub-mind.
 A rule is one sub-mind under one stimulus: `prompt`, `turns`, or one trigger word (`word:deprecated`).
 A rule's value comes from the [experiment](#assignment): settlement writes each measured closed cluster's
 outcomes, and `subconscious estimate` fits them into the system saving N and each rule's G, C and U
-with 90% intervals. Learning cost also has a seeded Bayesian-bootstrap 90% interval over settled
-rule clusters; an unknown cluster value keeps it unknown. A number is labelled trusted only when every
-check that blocks it has passed; otherwise it is unknown and the report names the blocking check. The detached settle run rewrites the
-cache, `estimate.json`, after it writes an outcome, and `subconscious estimate --refresh` does so on
-demand. The dashboard's Estimate tab shows that cache and its age; it never fits a model itself.
+with 90% intervals. Learning cost also has a seeded Bayesian-bootstrap 90% interval over
+answered settled rule clusters; an unknown cluster value keeps it unknown. A number is labelled trusted only when every
+check that blocks it has passed; otherwise it is unknown and the report names the blocking check. The report is
+cached as described in [Refreshing estimates](inventor-utility.md#refreshing-estimates). The
+dashboard's Estimate tab shows that cache and its age; it never fits a model itself.
 
 The old estimator, which valued rules from discarded work in the 30 minutes after a note and wrote
 `value.json` and `value-history.jsonl`, is removed with `subconscious value`. Watch allocation follows
@@ -334,7 +334,8 @@ it stops counting toward that limit.
   file under `tuned/` and write the new one.
 - `subconscious eval FILE` runs the decision bar in a closed run with search, memory, shell and hooks
   disabled. It uses no sub-mind files or record.
-- `subconscious settle` writes outcomes whose windows have ended. `--dry-run` prints the proposed
+- `subconscious settle` writes outcomes whose windows have ended, and proofs of
+  [unanswered outcomes](design/goal.md#missing-data). `--dry-run` prints the proposed
   rows and any waiting reasons without publishing them. `--reconcile DAYS` prints JSON coverage
   buckets for main-agent steps and sub-mind spend over that many days, with unknown costs counted
   separately, without writing outcomes. See [acceptance lookup and fork limitations](plans/tasks/s5-settlement.md#acceptance).

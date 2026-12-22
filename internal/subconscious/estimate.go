@@ -68,6 +68,7 @@ type clusterOutcome struct {
 	Status             string  // "complete", "censored", "missing"
 	USD                float64 // main-agent cost in the window
 	Operating, Spend   apiCost // a rule's operating cost; a system outcome's sub-mind spend
+	Learning           apiCost // a rule's learning cost; reported, not a model input
 	Watching           *apiCost
 	Accepted, Tasks    int // acceptance outcome; Tasks 0 = missing
 	Features           []float64

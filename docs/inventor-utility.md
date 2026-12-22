@@ -193,9 +193,12 @@ never zero.
 Cost fitting waits for [uncensored support](plans/goal-delivery.md#s6-the-model). Without it,
 the affected cost quantities stay unknown with a support reason rather than a model error.
 
+Outcomes proven [unanswered](design/goal.md#missing-data) are left out of the fit, learning cost,
+wake rate and displayed cluster counts. The arm balance check reports them.
+
 C carries U's checks, including spend support; learning cost carries G's checks. Utility per wake
 divides U by the rule's observed wakes per eligible cluster in its latest assignment period with
-complete settled rule-cost windows. Both counts use only those windows and exclude failed launches.
+complete, answered rule-cost windows. Both counts use only those windows and exclude failed launches.
 The report names that wake-rate period. Without complete windows or any wakes, utility per wake stays
 unknown; displayed cluster counts still cover all periods.
 
@@ -266,7 +269,7 @@ not a confidence test, a monetary spending guarantee or a substitute for the sys
 ### Refreshing estimates
 
 `subconscious estimate --refresh` writes the result to `estimate.json` in the state directory; the
-detached settle run does the same after it writes an outcome. `subconscious estimate --json` prints
+detached settle run does the same after it writes an outcome or a proof that one was unanswered. `subconscious estimate --json` prints
 the payload without writing it, and `--checks` prints the checks alone.
 
 Retirement state and retained manual commands follow [Persistence](how-it-works.md#persistence).
