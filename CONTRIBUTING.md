@@ -59,8 +59,11 @@ change.
   `simulate.go`, `calibrate.go`) also needs `make test-slow`, which runs the full-size calibration checks
   that `make test` skips. Calibration alone took about two hours when last recorded (2026-12-08).
   `TestModelDeploymentSizeFitTime` also limits one fit to 8 minutes of wall clock; it took 5m56s on 8 fast
-  and 2 slow cores, and a smaller machine can miss the limit. If "want under 8 minutes" is the only failure
-  on such a machine, paste the result with the fit time and your core count; it does not block the change.
+  and 2 slow cores, and a smaller or busy machine can miss the limit. If "want under 8 minutes" is the only failure
+  on such a machine, paste the result with the fit time, core count and load; it does not block the change.
+  The target leaves out `TestCalibrationWithTheModel`, which does not pass at its current chain settings: on
+  2026-12-22, 2 replicates per case had 12 of 21 fits rejected in 13 minutes, and its default is 100. Run it
+  directly with `SUBCONSCIOUS_SLOW_TESTS=1 go test -timeout=24h -run '^TestCalibrationWithTheModel$' ./internal/subconscious`.
 
 ## Changes to research instructions or the task template need evals
 

@@ -934,7 +934,7 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 				t.Errorf("%s: digest %q, want %q", name, got[name], want[name])
 			}
 		}
-		t.Fatalf("draws differ from the pinned model (%d quantities, want %d); for an intended model change, update these pins, then run make test-slow and keep them only if it passes, apart from the fit time limit on a small machine (CONTRIBUTING.md)",
+		t.Fatalf("draws differ from the pinned model (%d quantities, want %d); for an intended model change, update these pins, then run make test-slow and keep them only if it passes, apart from the fit time limit on a small or busy machine (CONTRIBUTING.md)",
 			len(got), len(want))
 	}
 }

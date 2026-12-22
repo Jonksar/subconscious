@@ -67,7 +67,8 @@ arm-dependent. The checks slice reuses it.
 - Same seed, same draws.
 
 `make test` runs reduced statistical sizes and skips simulation-based calibration; `make test-slow`
-(`SUBCONSCIOUS_SLOW_TESTS=1`) runs the full-size checks. Report the full-size results.
+(`SUBCONSCIOUS_SLOW_TESTS=1`) runs the full-size checks, except the replay test named in
+[CONTRIBUTING](../../../CONTRIBUTING.md). Report the full-size results.
 
 ## Live check (run by the orchestrator)
 

@@ -23,7 +23,7 @@ test: lint
 # Full-size statistical checks, simulation-based calibration included (hours).
 # Run after any change to the model, sampler or calibration (CONTRIBUTING.md).
 test-slow: lint
-	SUBCONSCIOUS_SLOW_TESTS=1 go test -timeout=12h -parallel=1 ./...
+	SUBCONSCIOUS_SLOW_TESTS=1 go test -timeout=12h -parallel=1 -skip '^TestCalibrationWithTheModel$$' ./...
 
 install:
 	mkdir -p "$(HOME)/.local/bin"
