@@ -275,9 +275,9 @@ func holdWorkerLease(runDir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if locked, err := tryLockExclusive(file); err != nil || !locked {
+	if err := lockExclusive(file); err != nil {
 		file.Close()
-		return nil, errors.Join(errors.New("worker lease is held"), err)
+		return nil, err
 	}
 	return file, nil
 }

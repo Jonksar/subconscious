@@ -63,15 +63,16 @@ func TestAgedSlotWithoutALeaseIsFreed(t *testing.T) {
 	for _, job := range []string{"crashed", "", "../escape"} {
 		t.Run(job, func(t *testing.T) {
 			a := app{state: t.TempDir()}
-			slot, _ := agedSlot(t, a.state, "session.lock", "crashed")
+			_, runDir := agedSlot(t, a.state, "session.lock", job)
 			if job != "crashed" {
-				if err := writeJSON(slot, runningLock{PID: os.Getpid(), Job: job}); err != nil {
+				if err := os.WriteFile(filepath.Join(runDir, workerLease), nil, 0o666); err != nil {
 					t.Fatal(err)
 				}
-				old := time.Now().Add(-runningLockTTL() - time.Hour)
-				if err := os.Chtimes(slot, old, old); err != nil {
+				lease, err := holdWorkerLease(runDir)
+				if err != nil {
 					t.Fatal(err)
 				}
+				defer lease.Close()
 			}
 			if a.liveLocks()["session.lock"] {
 				t.Fatal("an abandoned slot still counts")
@@ -197,6 +198,52 @@ func TestProbesDoNotLookLikeAWorker(t *testing.T) {
 	}
 	if a.workerRunning("done") {
 		t.Fatal("another probe counts as a running worker")
+	}
+}
+
+// TestWorkerTakesItsLeaseAfterAProbe: a worker that starts while something
+// probes its lease must still hold it for the rest of its life.
+func TestWorkerTakesItsLeaseAfterAProbe(t *testing.T) {
+	a := app{state: t.TempDir()}
+	_, runDir := agedSlot(t, a.state, "session.lock", "late")
+	path := filepath.Join(runDir, workerLease)
+	if err := os.WriteFile(path, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	if locked, err := tryLockShared(probe); err != nil || !locked {
+		t.Fatalf("probe: %v %v", locked, err)
+	}
+	type result struct {
+		lease *os.File
+		err   error
+	}
+	held := make(chan result, 1)
+	go func() {
+		lease, err := holdWorkerLease(runDir)
+		held <- result{lease, err}
+	}()
+	select {
+	case got := <-held:
+		t.Fatalf("the worker did not wait for the probe: %v", got.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	probe.Close()
+	select {
+	case got := <-held:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		defer got.lease.Close()
+	case <-time.After(10 * time.Second):
+		t.Fatal("the worker never took its lease")
+	}
+	if !a.workerRunning("late") {
+		t.Fatal("the late worker does not count as running")
 	}
 }
 
