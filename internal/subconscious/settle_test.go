@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1001,6 +1002,63 @@ func TestAcceptanceCheckUsesOnlyGitHubREST(t *testing.T) {
 				return
 			}
 			if err != nil || result.accepted != tc.accepted || result.at == nil || *result.at != settleT+day {
+				t.Fatalf("result = %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+// gitShowGH reads commits with real git and fakes everything else.
+type gitShowGH struct{ recordingGH }
+
+func (r *gitShowGH) run(dir string, timeout time.Duration, name string, args ...string) ([]byte, int, error) {
+	if name == "git" && slices.Contains(args, "show") {
+		return execRunner{}.run(dir, timeout, name, args...)
+	}
+	return r.recordingGH.run(dir, timeout, name, args...)
+}
+
+// A rewrite keeps a commit's author but not its committer, so only the author
+// that git recorded may link a pull request's commit to the task.
+func TestAcceptanceMatchesTheAuthorGitRecorded(t *testing.T) {
+	authored, committed := int64(settleT+5), int64(settleT+9)
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"--git-dir=" + repo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=A", "GIT_AUTHOR_EMAIL=author@example.com", fmt.Sprintf("GIT_AUTHOR_DATE=%d +0200", authored),
+			"GIT_COMMITTER_NAME=C", "GIT_COMMITTER_EMAIL=committer@example.com", fmt.Sprintf("GIT_COMMITTER_DATE=%d +0200", committed))
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--bare", "--quiet")
+	head := git("commit-tree", git("hash-object", "-t", "tree", "-w", os.DevNull), "-m", "work")
+	stamp := func(at int64) string { return time.Unix(at, 0).UTC().Format(time.RFC3339) }
+	for _, tc := range []struct {
+		name  string
+		at    int64
+		email string
+		err   string
+	}{
+		{"author", authored, "author@example.com", ""},
+		{"committer", committed, "committer@example.com", "no pull request matches the task history"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &gitShowGH{recordingGH{metadata: fmt.Sprintf(
+				`[{"createdAt":%q,"mergedAt":%q,"headRefOid":"final","commits":[{"oid":"other","author":{"date":%q,"email":%q}}]}]`,
+				stamp(int64(settleT+20)), stamp(int64(settleT+day)), stamp(tc.at), tc.email)}}
+			result, err := checkAcceptance(runner, repo, "feat/a", "main", head, settleT+10)
+			if tc.err != "" {
+				if err == nil || err.Error() != tc.err {
+					t.Fatalf("err = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil || !result.accepted {
 				t.Fatalf("result = %+v, %v", result, err)
 			}
 		})

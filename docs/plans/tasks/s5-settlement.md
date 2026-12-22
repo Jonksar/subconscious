@@ -23,9 +23,10 @@ and unassigned steps follow [Task](../../design/goal.md#task).
 ## Outcomes (`outcome_settled`, idempotent per logic version)
 
 Each outcome records the `settleLogic` version that wrote it. When that version increases,
-settlement appends a replacement for each older outcome. It never rewrites the ledger. Readers
-keep the last row for each kind, cluster, agent and stimulus, marking earlier rows
-`outcome_superseded` in memory. The assignment requirement in
+settlement appends a replacement for each older outcome, except that a v4 outcome stands unless it
+is an acceptance outcome with `missing_tasks` above 0. Every v4 cost stands because its transcripts
+may be gone. Settlement never rewrites the ledger. Readers keep the last row for each
+kind, cluster, agent and stimulus, marking earlier rows `outcome_superseded` in memory. The assignment requirement in
 [Cluster](../../design/goal.md#cluster) also applies to previously written outcomes.
 An ended outcome waiting for an active job's spend keeps its previous row until settlement can
 append the replacement.
@@ -68,6 +69,8 @@ A successful check writes an `acceptance_checked` row. Query GitHub's REST API t
 for the recorded branch and base in all PR states,
 including creation and merge times and head SHA. The head filter uses the origin repository's owner,
 so PRs opened from forks are not seen. The recorded task head must match the PR's head or commits.
+A PR commit also matches when it has the recorded head's author email and author time, which a rebase
+or an amend keeps. If the local lookup of the recorded head fails, this identity matches nothing.
 For a PR created in or after the task's start second, immutable commit ancestry may instead link the recorded
 head to the PR head, covering tasks that start before their first commit. Fetch the PR's commits
 through REST only when neither head equality nor eligible local ancestry establishes that link. This linkage is not

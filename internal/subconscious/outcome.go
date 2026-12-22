@@ -223,7 +223,7 @@ func newSettleIndex(in settleInput) *settleIndex {
 		case "acceptance_checked":
 			x.accepts[row.Task] = append(x.accepts[row.Task], row)
 		case "outcome_settled":
-			// An outcome settled under older logic is settled again.
+			// An outcome that does not stand under the current logic is settled again.
 			x.written[outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)] = row.extra.stands(row.Kind)
 		}
 	}
