@@ -131,7 +131,9 @@ func (c *chain) hamiltonian(s *phase) float64 {
 		k += c.invM[i] * p * p
 	}
 	h := -s.lp + 0.5*k
-	if math.IsNaN(h) {
+	// A +Inf log density is an overflow at extreme parameters, not an infinitely
+	// likely point: reject it like NaN, or the chain moves there and stays.
+	if math.IsNaN(h) || math.IsInf(h, -1) {
 		return math.Inf(1)
 	}
 	return h
@@ -337,7 +339,7 @@ func (c *chain) initStepSize() error {
 		} else {
 			c.eps /= 2
 		}
-		if c.eps > 1e7 || c.eps < 1e-12 {
+		if !(c.eps <= 1e7 && c.eps >= 1e-12) { // NaN fails too
 			return errors.New("model: no usable step size")
 		}
 	}
