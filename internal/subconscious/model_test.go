@@ -793,7 +793,7 @@ func chiSquareUniformP(ranks []int) float64 {
 func TestModelSimulationBasedCalibration(t *testing.T) {
 	// The full run only: 500 data sets of 120 clusters against 86-94% coverage.
 	// A reduced run in make test took a third of the suite's time. A change to
-	// the model or sampler runs make test-slow (CONTRIBUTING.md).
+	// the model, sampler or calibration runs make test-slow (CONTRIBUTING.md).
 	if !slowModelTests() {
 		t.Skip("set SUBCONSCIOUS_SLOW_TESTS=1")
 	}
@@ -934,7 +934,7 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 				t.Errorf("%s: digest %q, want %q", name, got[name], want[name])
 			}
 		}
-		t.Fatalf("draws differ from the pinned model (%d quantities, want %d); for an intended model change, update these pins, then run make test-slow and keep them only if it passes",
+		t.Fatalf("draws differ from the pinned model (%d quantities, want %d); for an intended model change, update these pins, then run make test-slow and keep them only if it passes, apart from the fit time limit on a small machine (CONTRIBUTING.md)",
 			len(got), len(want))
 	}
 }

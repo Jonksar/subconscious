@@ -58,6 +58,9 @@ change.
   `density.go`, `estimate.go`, `estimate_spend.go`, `logistic.go`, `multilevel.go`, `sampler.go`,
   `simulate.go`, `calibrate.go`) also needs `make test-slow`, which runs the full-size calibration checks
   that `make test` skips. Calibration alone took about two hours when last recorded (2026-12-08).
+  `TestModelDeploymentSizeFitTime` also limits one fit to 8 minutes of wall clock; it took 5m56s on 8 fast
+  and 2 slow cores, and a smaller machine can miss the limit. If "want under 8 minutes" is the only failure
+  on such a machine, paste the result with the fit time and your core count; it does not block the change.
 
 ## Changes to research instructions or the task template need evals
 
@@ -95,7 +98,7 @@ that "reads better" without these numbers is not accepted.
 
 ```bash
 make test        # statistical-domain lint, go vet and go test
-make test-slow   # full-size statistical checks; needed for model or sampler changes
+make test-slow   # full-size statistical checks; needed for model, sampler or calibration changes
 make install     # build into ~/.local/bin
 subconscious research "a prompt to try"    # run the researcher in the foreground
 subconscious log                           # what it did and why

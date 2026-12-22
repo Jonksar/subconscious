@@ -25,7 +25,7 @@ What the human asked for, in their words:
 <!-- Bug: the test that failed before. Behaviour or instruction change: eval results before and after,
      and the share of research runs that deliver a note before and after. Cost change: tokens and seconds
      before and after. Paste the `make test` and `go test -race ./...` result, and `make test-slow` for a
-     model or sampler change. -->
+     model, sampler or calibration change (files and time limit: CONTRIBUTING.md). -->
 
 ## What else did you consider?
 
