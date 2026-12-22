@@ -858,17 +858,24 @@ func (d *checkData) armBalance(sc checkScope) checkResult {
 }
 
 // unansweredBalance compares the share of outcomes left out as unanswered
-// between the arms, over the periods sc's rows come from.
+// between the arms, over the periods sc's rows come from. The counts and spend
+// run from the oldest of those periods through the target period, so they
+// include periods in which nothing was answered.
 func (d *checkData) unansweredBalance(sc checkScope, ev map[string]float64) part {
+	if len(sc.rows) == 0 {
+		return part{verdictNotShown, "unanswered share: no answered outcomes"}
+	}
 	periods := map[int]bool{}
 	all := &checkData{s: d.s, hash: d.hash}
+	oldest, target := d.outcomes[sc.rows[0]].Period, d.s.Model.TargetPeriod
 	for _, i := range sc.rows {
 		periods[d.outcomes[i].Period] = true
+		oldest = min(oldest, d.outcomes[i].Period)
 		all.outcomes = append(all.outcomes, d.outcomes[i])
 	}
 	kept := len(all.outcomes)
 	for _, o := range d.left {
-		if periods[o.Period] && o.system() == sc.system && (sc.system || o.rule() == sc.name) {
+		if o.Period >= oldest && (target == 0 || o.Period <= target) && o.system() == sc.system && (sc.system || o.rule() == sc.name) {
 			all.outcomes = append(all.outcomes, o)
 		}
 	}
@@ -892,7 +899,8 @@ func (d *checkData) unansweredBalance(sc checkScope, ev map[string]float64) part
 			ev["unanswered with unknown spend"]++
 		}
 	}
-	return all.balancePart(sc, "unanswered share", rows, func(i int) float64 { return boolF64(i >= kept) },
+	tested := slices.DeleteFunc(rows, func(i int) bool { return !periods[all.outcomes[i].Period] })
+	return all.balancePart(sc, "unanswered share", tested, func(i int) float64 { return boolF64(i >= kept) },
 		func(int) float64 { return 1 }, d.s.AcceptMargin, true, ev)
 }
 

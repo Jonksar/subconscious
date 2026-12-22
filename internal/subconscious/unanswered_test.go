@@ -256,3 +256,44 @@ func TestArmBalanceReportsAndTestsTheUnansweredShare(t *testing.T) {
 		t.Errorf("the count is missing while data is scarce: %+v", few)
 	}
 }
+
+func TestArmBalanceCountsPeriodsWithNoAnsweredOutcome(t *testing.T) {
+	left := func(period int, arm string) clusterOutcome {
+		return clusterOutcome{Cluster: fmt.Sprintf("left %d %s", period, arm), Agent: "m", Stimulus: "s", Period: period, Arm: arm,
+			Status: statusComplete, Operating: apiCost{usd: 0.5, known: true}}
+	}
+	for _, tc := range []struct {
+		name                            string
+		target                          int
+		kept, untreated, treated, spend float64
+	}{
+		{"outages between answered periods and in the target period", 3, 200, 1, 2, 1.5},
+		{"outages before and after an answered target period", 2, 100, 0, 0, 0},
+		{"no target period", 0, 100, 1, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := balanceFixture(t, 200, nil, func(_, cluster int, row *clusterOutcome, _ map[string]any) { row.Period = 2 * (cluster % 2) })
+			d.s.Model.TargetPeriod = tc.target
+			d.left = []clusterOutcome{left(1, armDelivered), left(3, armDelivered), left(3, armWithheld)}
+			got := d.armBalance(d.scopes[1])
+			for label, want := range map[string]float64{"unanswered untreated": tc.untreated, "unanswered treated": tc.treated,
+				"ended untreated": tc.kept + tc.untreated, "ended treated": tc.kept + tc.treated, "unanswered spend": tc.spend} {
+				if got.Evidence[label] != want {
+					t.Errorf("%s = %v, want %v", label, got.Evidence[label], want)
+				}
+			}
+			if diff := got.Evidence["unanswered share difference"]; diff != 0 {
+				t.Errorf("share difference %v, want 0 over the answered periods", diff)
+			}
+		})
+	}
+}
+
+func TestArmBalanceOmitsUnansweredCountsWithoutAnsweredOutcomes(t *testing.T) {
+	d := newCheckData(nil, nil, defaultCheckSettings())
+	d.left = []clusterOutcome{{Cluster: "x", Status: statusComplete}}
+	got := d.armBalance(d.scopes[0])
+	if got.Status != checkNotShown || len(got.Evidence) != 0 {
+		t.Errorf("counts claimed without an answered outcome: %+v", got)
+	}
+}
