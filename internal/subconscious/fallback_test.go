@@ -1,7 +1,9 @@
 package subconscious
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,7 +22,8 @@ func TestMain(m *testing.M) {
 }
 
 const (
-	limitEvent    = `{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)"}`
+	limitEvent    = `{"type":"error","message":"You have hit your usage limit."}`
+	throttleEvent = `{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)"}`
 	claudeSuccess = `{"type":"result","subtype":"success","is_error":false,"result":"{}","structured_output":{"woke":true,"repeats":false,"useful":true,"kind":"premise","claim":"Claude fact.","action":"check it.","sources":["s"]},"modelUsage":{"claude-sonnet-5-6":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":1000,"cacheCreationInputTokens":300,"cacheCreationEphemeral1hInputTokens":100}}}`
 )
 
@@ -64,10 +67,10 @@ func calls(t *testing.T, path string) int {
 
 func TestUsageLimitMovesResearchToClaudeAndSkipsCodexNextTime(t *testing.T) {
 	// The real CLI keeps reconnecting until the timeout, so this one hangs too.
-	state, runDir, seen := fallbackEnv(t, "echo '"+limitEvent+"'\nexec sleep 60", claudeSuccess)
+	state, runDir, seen := fallbackEnv(t, "echo '"+throttleEvent+"'\nexec sleep 60", claudeSuccess)
 	started := time.Now()
 	got := research(job{Prompt: "request", When: "always", state: state}, runDir)
-	if elapsed := time.Since(started); elapsed > 10*time.Second {
+	if elapsed := time.Since(started); elapsed < codexThrottleWait || elapsed > 20*time.Second {
 		t.Fatalf("fallback waited %v for a limited Codex", elapsed)
 	}
 	if !got.Useful || got.Claim != "Claude fact." || got.Model != defaultFallbackModel || got.Exit != 0 || got.Fallback != "codex usage limit" {
@@ -104,6 +107,10 @@ func TestFallbackOnlyForCodexFailures(t *testing.T) {
 		{"codex answers", good, defaultFallbackModel, "Codex fact.", "", 0},
 		{"tool output quoting the limit", `echo '{"type":"item.completed","item":{"text":"error: 429 Too Many Requests"}}'` + "\nsleep 1\n" + good, defaultFallbackModel, "Codex fact.", "", 0},
 		{"plan limit exit", `echo '{"type":"turn.failed","error":{"message":"You’ve hit your usage limit."}}'; exit 1`, defaultFallbackModel, "Claude fact.", "codex usage limit", 1},
+		{"plan limit while hanging", "echo '" + limitEvent + "'\nexec sleep 60", defaultFallbackModel, "Claude fact.", "codex usage limit", 1},
+		{"throttle that clears", "echo '" + throttleEvent + "'\nsleep 1\necho '{\"type\":\"item.started\"}'\nsleep 6\n" + good, defaultFallbackModel, "Codex fact.", "", 0},
+		{"stopped while limited", "echo '" + throttleEvent + "'; kill -TERM $$", defaultFallbackModel, "", "", 0},
+		{"no answer file", "exit 0", defaultFallbackModel, "", "", 0},
 		{"other failure", "exit 7", defaultFallbackModel, "Claude fact.", "codex exit 7", 1},
 		{"stopped", "kill -TERM $$", defaultFallbackModel, "", "", 0},
 		{"malformed answer", `printf 'not json' > "$FAKE_RUN_DIR/answer.json"`, defaultFallbackModel, "", "", 0},
@@ -128,6 +135,53 @@ func TestFallbackLeavesTimeoutsAlone(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_TIMEOUT", "0.2")
 	if got := research(job{state: state}, runDir); got.Exit != "timeout" || got.Fallback != "" || got.Model != defaultModel || calls(t, filepath.Join(seen, "claude")) != 0 {
 		t.Fatalf("outcome = %#v", got)
+	}
+}
+
+func TestFallbackReasons(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errCodexLimited, "codex usage limit"},
+		{fmt.Errorf("%w: missing", errCodexStart), "codex did not start"},
+		{context.DeadlineExceeded, ""},
+		{context.Canceled, ""},
+		{os.ErrNotExist, ""},
+	} {
+		if got := fallbackReason(tc.err); got != tc.want {
+			t.Errorf("fallbackReason(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestLimitAfterWorkStaysUnpriced(t *testing.T) {
+	state, runDir, _ := fallbackEnv(t, `echo '{"type":"item.completed","item":{}}'`+"\necho '"+limitEvent+"'; exit 1", claudeSuccess)
+	got := research(job{state: state}, runDir)
+	if !got.Useful || len(got.call.Bills) != 2 || got.call.Bills[0].Usage != nil || got.call.Bills[0].Requested != defaultModel {
+		t.Fatalf("spent Codex tokens went missing: %#v", got.call.Bills)
+	}
+}
+
+func TestBindingFallsBackWithoutCodex(t *testing.T) {
+	state, runDir, _ := fallbackEnv(t, "exit 3", claudeSuccess)
+	_, call, err := runModel(state, runDir, "bind", bindingSchema, false, "", codexOptions{noTools: true})
+	if err != nil || call.Model != defaultFallbackModel || call.Fallback != "codex did not start" {
+		t.Fatalf("call = %#v (%v)", call, err)
+	}
+}
+
+func TestClaudeBillsCanBePricedLater(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "codex.log")
+	if err := os.WriteFile(log, []byte(`{"type":"turn.failed","model":"gpt-6-luna","usage":{}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	one := int64(1000000)
+	used := claudeUsed{"claude-haiku-5-5": {claudeUsage: claudeUsage{Input: &one, CacheRead: new(int64), CacheWrite: new(int64), Output: new(int64)}}}
+	bills := used.bills(priceBook{}, time.Now(), defaultFallbackModel)
+	book := priceBook{Schema: 1, Rates: []priceRate{{Model: "claude-haiku-5-5", Version: "v", Effective: "2026-01-01", Basis: "api", Input: 2, Output: 10}}}
+	if got := repriceHistoricalCall(bills[0], book, time.Now(), log); got.USD == nil || *got.USD != 2 {
+		t.Fatalf("bill = %#v", got)
 	}
 }
 
@@ -176,7 +230,8 @@ func TestClaudeRunsReadOnlyWithoutTheHostSession(t *testing.T) {
 		return "missing " + flag
 	}
 	for flag, want := range map[string]string{"--model": defaultFallbackModel, "--effort": "low", "--permission-mode": "dontAsk",
-		"--setting-sources": "", "--allowedTools": "Read,Grep,Glob,WebSearch,WebFetch,mcp__hindsight__recall", "--json-schema": answerSchema} {
+		"--setting-sources": "", "--tools": "Read,Grep,Glob,Bash,WebSearch",
+		"--allowedTools": "WebSearch,mcp__hindsight__recall", "--append-system-prompt": claudeLimits, "--json-schema": answerSchema} {
 		if value(flag) != want {
 			t.Errorf("%s = %q, want %q", flag, value(flag), want)
 		}

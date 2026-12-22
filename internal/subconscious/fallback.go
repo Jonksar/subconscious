@@ -26,7 +26,10 @@ const (
 	minFallbackTime = 20 * time.Second
 )
 
-var errCodexLimited = errors.New("codex usage limit")
+var (
+	errCodexLimited = errors.New("codex usage limit")
+	errCodexStart   = errors.New("codex did not start")
+)
 
 // fallbackModel is the Claude model that stands in for Codex, or "" when off.
 func fallbackModel() string {
@@ -70,7 +73,7 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 		call.Fallback = fallbackReason(codexErr)
 		if errors.Is(codexErr, errCodexLimited) {
 			noteCodexOut(state)
-			if call.Usage == nil {
+			if call.Usage == nil && !readCodexLog(path).worked {
 				call.Bills = nil // refused before any tokens were used
 			}
 		}
@@ -92,14 +95,13 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 // has spent the time, and a signal means someone stopped the run.
 func fallbackReason(err error) string {
 	var exit *exec.ExitError
-	var start *exec.Error
 	switch {
 	case errors.Is(err, errCodexLimited):
 		return errCodexLimited.Error()
 	case errors.As(err, &exit) && exit.ExitCode() > 0:
 		return fmt.Sprintf("codex exit %d", exit.ExitCode())
-	case errors.As(err, &start) || errors.Is(err, os.ErrNotExist):
-		return "codex did not start"
+	case errors.Is(err, errCodexStart):
+		return errCodexStart.Error()
 	}
 	return ""
 }
@@ -122,12 +124,17 @@ func noteCodexOut(state string) {
 	}
 }
 
-// codexLimited reports whether Codex's own events, never tool output, say the
-// plan is out of quota. Codex otherwise keeps reconnecting until the timeout.
-func codexLimited(path string) bool {
+// codexLog is what Codex's own events, never tool output, say about a call.
+type codexLog struct {
+	limited   bool // the plan is out of quota
+	throttled bool // the last event is a 429 that Codex is still retrying
+	worked    bool // the model did something, so tokens were used
+}
+
+func readCodexLog(path string) (seen codexLog) {
 	file, err := os.Open(path)
 	if err != nil {
-		return false
+		return seen
 	}
 	defer file.Close()
 	reader := bufio.NewReaderSize(file, 64*1024)
@@ -138,10 +145,10 @@ func codexLimited(path string) bool {
 			continue
 		}
 		if err != nil {
-			return false
+			return seen
 		}
 		if skip {
-			skip = false
+			skip, seen.worked, seen.throttled = false, true, false
 			continue
 		}
 		var event struct {
@@ -151,33 +158,42 @@ func codexLimited(path string) bool {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if !bytes.Contains(line, []byte(`"message"`)) || json.Unmarshal(line, &event) != nil ||
-			event.Type != "error" && event.Type != "turn.failed" {
+		if json.Unmarshal(line, &event) != nil || event.Type == "" {
+			continue
+		}
+		seen.throttled = false
+		if strings.HasPrefix(event.Type, "item.") {
+			seen.worked = true
+		}
+		if event.Type != "error" && event.Type != "turn.failed" {
 			continue
 		}
 		message := strings.ToLower(event.Message + " " + event.Error.Message)
-		if strings.Contains(message, "429 too many requests") || strings.Contains(message, "usage limit") {
-			return true
-		}
+		seen.limited = seen.limited || strings.Contains(message, "usage limit")
+		seen.throttled = strings.Contains(message, "429 too many requests")
 	}
 }
 
-// watchCodexLimit stops a Codex call as soon as it reports the limit.
+// A 429 may be a short throttle that Codex's next retry gets past.
+const codexThrottleWait = 5 * time.Second
+
+// watchCodexLimit stops a Codex call that reports the usage limit, or a 429
+// with nothing after it for a few seconds. Codex would retry until the timeout.
 func watchCodexLimit(ctx context.Context, path string, stop context.CancelCauseFunc) {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	var size int64
+	var seen codexLog
+	changed := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			info, err := os.Stat(path)
-			if err != nil || info.Size() == size {
-				continue
+			if info, err := os.Stat(path); err == nil && info.Size() != size {
+				size, changed, seen = info.Size(), time.Now(), readCodexLog(path)
 			}
-			size = info.Size()
-			if codexLimited(path) {
+			if seen.limited || seen.throttled && time.Since(changed) >= codexThrottleWait {
 				stop(errCodexLimited)
 				return
 			}
@@ -207,7 +223,8 @@ func (used claudeUsed) bills(book priceBook, at time.Time, requested string) []p
 	var bills []pricedCall
 	for model, u := range used {
 		bill := priceCall(model, u.tokens(), book.rate(model, at))
-		bill.Requested, bill.Identity, bill.PricedAt = requested, "reported", at
+		// Claude names every model it used, so each can be priced later on its own.
+		bill.Requested, bill.Identity, bill.PricedAt = model, "reported", at
 		if bill.USD != nil && u.CacheWrite1h > 0 {
 			// The shared token record has one cache-write class; price the hour-long ones here.
 			bill.USD = nil
@@ -280,6 +297,12 @@ func claudeBin() string {
 	return envOr("SUBCONSCIOUS_CLAUDE_BIN", "claude")
 }
 
+// claudeLimits saves the turns a refused call would cost.
+const claudeLimits = "Your access is limited, and refused calls waste your time. " +
+	"Files can be read only inside the current directory. Bash runs only single, plain read-only commands such as `git log`: " +
+	"no `cd`, loops, variables or substitutions. Pages cannot be fetched, only searched. " +
+	"Look beyond the current directory with the hindsight recall tool, if you have it."
+
 func claudeCommand(model, schema, mcpPath string, allowSearch bool) []string {
 	command := []string{claudeBin(), "-p", "--model", model, "--effort", researchEffort(),
 		"--output-format", "json", "--json-schema", schema, "--no-session-persistence",
@@ -290,8 +313,12 @@ func claudeCommand(model, schema, mcpPath string, allowSearch bool) []string {
 	if !allowSearch {
 		return append(command, "--tools", "")
 	}
-	return append(command, "--tools", "Read,Grep,Glob,Bash,WebSearch,WebFetch",
-		"--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch,mcp__hindsight__recall")
+	// The file tools are not listed as allowed, which keeps them inside the
+	// project. There is no WebFetch: with it, a hostile page or file could have
+	// a secret sent out in a URL, or reach local services.
+	return append(command, "--tools", "Read,Grep,Glob,Bash,WebSearch",
+		"--allowedTools", "WebSearch,mcp__hindsight__recall",
+		"--append-system-prompt", claudeLimits)
 }
 
 func runClaude(runDir, task, schema, model string, allowSearch bool, cwd string, limit time.Duration) ([]byte, claudeUsed, error) {

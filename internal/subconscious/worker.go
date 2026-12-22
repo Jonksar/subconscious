@@ -315,7 +315,7 @@ func decodeAnswer(text string) parsedAnswer {
 type codexOptions struct {
 	timeout  time.Duration
 	noTools  bool
-	failFast bool // stop at the first usage-limit event instead of waiting out the retries
+	failFast bool // report a usage limit or a lasting 429 without waiting out the retries
 }
 
 var safeMCPName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -393,8 +393,11 @@ func runCodex(runDir, task, schema string, allowSearch bool, cwd string, options
 	command := codexCommand(runDir, allowSearch, cwd)
 	if option.noTools {
 		command, err = withoutCodexTools(ctx, command, filepath.Join(runDir, "cwd"))
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errCodexStart, err)
 		}
 	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
@@ -408,12 +411,18 @@ func runCodex(runDir, task, schema string, allowSearch bool, cwd string, options
 		go watchCodexLimit(ctx, log.Name(), stop)
 	}
 	err = cmd.Run()
-	if ctx.Err() != nil {
+	// A finished answer stands even if the watcher gave up at the same moment.
+	if err != nil && ctx.Err() != nil || timed.Err() != nil {
 		return nil, context.Cause(ctx)
 	}
 	if err != nil {
-		if option.failFast && codexLimited(log.Name()) {
-			return nil, errCodexLimited
+		if cmd.Process == nil {
+			return nil, fmt.Errorf("%w: %w", errCodexStart, err)
+		}
+		if option.failFast && cmd.ProcessState.ExitCode() > 0 {
+			if seen := readCodexLog(log.Name()); seen.limited || seen.throttled {
+				return nil, errCodexLimited
+			}
 		}
 		return nil, err
 	}

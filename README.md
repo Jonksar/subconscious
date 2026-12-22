@@ -127,7 +127,8 @@ After delivering a note, the sub-mind watches the agent's next ten tool calls by
 
 ## Before you leave it on
 
-- Sub-minds read your project in a read-only sandbox and send web queries off the machine.
+- Sub-minds read your project and send web queries off the machine. Codex runs in a read-only sandbox; the
+  Claude fallback is held to read-only tools by Claude Code's permissions.
 - A note can carry something false from a web page; it is framed as context, not instruction.
 - Research and judging use your Codex plan. When it runs out, they [fall back to Claude Sonnet](docs/how-it-works.md#when-codex-cannot-answer)
   on your Claude plan, at a much higher cost per run; `SUBCONSCIOUS_FALLBACK_MODEL=off` turns that off.

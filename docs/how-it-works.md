@@ -354,11 +354,12 @@ price cards, evidence JSON, replay and budget settings.
 Research, binding and judging run on Codex. If Codex reports a usage limit, exits with an error or does
 not start, the same task goes to `claude -p` with Claude Sonnet 5.6, inside the same time limit.
 
-- A usage limit is acted on as soon as Codex reports it, not after its retries. For the next ten minutes
-  calls go straight to Claude; then one tries Codex again.
+- A usage limit is acted on at once, and a 429 after five seconds without progress, instead of waiting out
+  Codex's retries. For the next ten minutes calls go straight to Claude; then Codex is tried again.
 - A timeout, a stopped run or an unusable answer does not start Claude.
 - Claude uses your own Claude login, not the session that started the hook. It loads no settings, hooks,
-  memory files or other MCP servers. Writes are refused, and the `hindsight` server is limited to `recall`;
+  memory files or other MCP servers. It can read the project, run read-only commands and search the web, but
+  not open files elsewhere, fetch URLs or write. The `hindsight` server is limited to `recall`;
   it is read from `mcpServers` in `~/.claude.json`, so add it there if you have it only in Codex.
 - Sonnet costs far more per run than `gpt-6-luna` and draws on your Claude plan. `subconscious stats` shows
   how many runs fell back, and each `finished` ledger row names its model and the reason. Add the fallback
