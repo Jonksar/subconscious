@@ -369,8 +369,10 @@ type reportWakeRate struct {
 func reportWakeRates(rows []settleRow, x *settleIndex) map[string]reportWakeRate {
 	rates := map[string]reportWakeRate{}
 	windows := map[string]map[string][2]float64{}
+	unanswered := unansweredOutcomes(rows)
 	for _, row := range rows {
-		if row.Event != "outcome_settled" || row.Kind != "rule_cost" || row.extra.Status != statusComplete || len(row.extra.Window) != 2 || row.extra.Window[1] <= row.extra.Window[0] {
+		if row.Event != "outcome_settled" || row.Kind != "rule_cost" || row.extra.Status != statusComplete || len(row.extra.Window) != 2 || row.extra.Window[1] <= row.extra.Window[0] ||
+			unanswered[outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)] {
 			continue
 		}
 		rule := row.Agent + "\x00" + row.Stimulus
@@ -714,14 +716,14 @@ func (a app) reportInputs(exp experiment, x *settleIndex, coverage stepCoverage,
 	rows := x.in.rows
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	_ = enc.Encode("estimate/continuous/v10")
+	_ = enc.Encode("estimate/continuous/v11")
 	_ = enc.Encode(trial)
 	_ = enc.Encode(exp)
 	_ = enc.Encode(window)
 	// An eligibility drawn after the window is not evidence this report used.
 	for _, row := range rows {
 		switch row.Event {
-		case "period_started", "outcome_settled", "cluster_started":
+		case "period_started", "outcome_settled", unansweredEvent, "cluster_started":
 			_ = enc.Encode(json.RawMessage(row.raw))
 		case "rule_eligible":
 			if row.At <= seconds(window[1]) {

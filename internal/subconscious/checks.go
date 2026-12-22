@@ -126,6 +126,7 @@ type assignRecord struct {
 
 type checkData struct {
 	outcomes  []clusterOutcome
+	left      []clusterOutcome // unanswered, so not among outcomes
 	extra     []outcomeExtra
 	clusters  []assignRecord // cluster_started
 	eligible  []assignRecord // rule_eligible
@@ -163,6 +164,7 @@ func (o clusterOutcome) treated() bool {
 
 func newCheckData(outcomes []clusterOutcome, rows []settleRow, s checkSettings) *checkData {
 	d := &checkData{outcomes: outcomes, s: s, hash: hashModelInputs(outcomes, s.Model.TargetPeriod), clusterOf: map[string][]int{}}
+	_, d.left = splitOutcomes(rows)
 	key := func(cluster, agent, stimulus string) string { return cluster + "\x00" + agent + "\x00" + stimulus }
 	extras := map[string]outcomeExtra{}
 	missingTasks := map[string]int{}
@@ -809,11 +811,12 @@ func (d *checkData) armBalance(sc checkScope) checkResult {
 	sc.rows = d.evidenceRows(sc, 2)
 	a := d.arms(sc.rows, nil)
 	ev := map[string]float64{}
+	unanswered := d.unansweredBalance(sc, ev)
 	if !enough(a, d.s.MinPerArm) {
 		return result("arm balance", sc.name, sc.quantities, ev, []part{d.tooFew(a)})
 	}
 	all := append(slices.Clone(a[0]), a[1]...)
-	var parts []part
+	parts := []part{unanswered}
 	one := func(int) float64 { return 1 }
 	test := func(label string, rows []int, value, total func(int) float64, margin float64, rate bool) {
 		parts = append(parts, d.balancePart(sc, label, rows, value, total, margin, rate, ev))
@@ -852,6 +855,45 @@ func (d *checkData) armBalance(sc checkScope) checkResult {
 			func(i int) float64 { return d.outcomes[i].Features[k] }, true)
 	}
 	return result("arm balance", sc.name, sc.quantities, ev, parts)
+}
+
+// unansweredBalance compares the share of outcomes left out as unanswered
+// between the arms, over the periods sc's rows come from.
+func (d *checkData) unansweredBalance(sc checkScope, ev map[string]float64) part {
+	periods := map[int]bool{}
+	all := &checkData{s: d.s, hash: d.hash}
+	for _, i := range sc.rows {
+		periods[d.outcomes[i].Period] = true
+		all.outcomes = append(all.outcomes, d.outcomes[i])
+	}
+	kept := len(all.outcomes)
+	for _, o := range d.left {
+		if periods[o.Period] && o.system() == sc.system && (sc.system || o.rule() == sc.name) {
+			all.outcomes = append(all.outcomes, o)
+		}
+	}
+	rows := make([]int, len(all.outcomes))
+	for i := range rows {
+		rows[i] = i
+	}
+	ended, unanswered := all.arms(rows, nil), all.arms(rows, func(i int) bool { return i >= kept })
+	for arm, label := range []string{"untreated", "treated"} {
+		ev["ended "+label], ev["unanswered "+label] = float64(len(ended[arm])), float64(len(unanswered[arm]))
+	}
+	// Leaving an outcome out leaves its sub-mind spend out of the estimates too.
+	for _, o := range all.outcomes[kept:] {
+		spend := o.Operating
+		if sc.system {
+			spend = o.Spend
+		}
+		if spend.known {
+			ev["unanswered spend"] += spend.usd
+		} else {
+			ev["unanswered with unknown spend"]++
+		}
+	}
+	return all.balancePart(sc, "unanswered share", rows, func(i int) float64 { return boolF64(i >= kept) },
+		func(int) float64 { return 1 }, d.s.AcceptMargin, true, ev)
 }
 
 // ---- later work ----

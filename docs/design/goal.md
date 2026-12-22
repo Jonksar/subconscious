@@ -334,7 +334,7 @@ Incomplete outcomes stay in the model, each kind under one stated assumption.
   it does not count toward cost power or spend support. It has no cost from which to complete its
   spend, so under uninformative censoring the spend rate and watching mean use the other rows.
   It still counts in the censored share and all other tallies, and its acceptance is unchanged.
-  A complete outcome with cost 0 still leaves its cost comparison unsupported.
+  A complete outcome with cost 0 leaves its cost comparison unsupported, unless it is unanswered.
   Dropping an informative truncated outcome would select against long, expensive
   windows, where much of the value lives. The sub-mind spend charged against it is the rule's
   operating cost, or the cluster's system spend. That spend is censored at the same moment and
@@ -347,15 +347,27 @@ Incomplete outcomes stay in the model, each kind under one stated assumption.
   Assumption: within an arm, given the features known before eligibility, a missing outcome is
   distributed like a complete one. The data can't check this, and cost has no natural upper bound,
   so worst-case bounds can't replace it.
+- **Unanswered.** A complete outcome with cost 0 is unanswered if the transcripts were read without a
+  gap from its cluster's start to the outcome's end and no model answered a call in that time. This
+  happens in a provider outage, when the host logs only its own error messages. No work was done for
+  a note to change, so it is not an outcome of the experiment. The rule, the same in both arms, leaves
+  it out of the cost and acceptance estimates. One answered call keeps it, whatever the call cost. A
+  missing or unreadable transcript is missing, never unanswered. The rule looks at what happened after
+  assignment, so it assumes the arm doesn't change whether the provider answers. Sub-minds can share
+  the main agent's quota, so the arm balance guard tests that assumption. Sub-mind spend on an
+  unanswered outcome is left out of the estimates with it, so they describe answered work only; the
+  guard reports that spend and how often it is unknown. The assignment audit, the ledger's spend
+  totals and the comparisons by original assignment, which allow zero cost, keep every cluster.
+  This rule was fixed on 2026-12-22, before any estimate was computed under it.
 
 An arm mean then rests partly on a fitted tail and an unchecked assumption, so guards apply. If any
 fails, the estimate is unknown.
 
 - **Share.** The censored share, per rule and for the system, is below a cap, and the missing share
   is below a threshold.
-- **Arm balance.** The truncation rate, the cost observed at truncation and the missing share don't
-  differ between arms. Among missing outcomes, features known before eligibility are balanced
-  between arms.
+- **Arm balance.** The truncation rate, the cost observed at truncation, the missing share and the
+  unanswered share don't differ between arms. The report gives the unanswered count per arm. Among
+  missing outcomes, features known before eligibility are balanced between arms.
 - **Sensitivity.** The sensitivity analysis shifts the missing and censored outcomes' cost by a
   different amount in each arm, which also covers missing tasks whose effect differs from observed
   ones. The decision stands only if the smallest shift that changes it exceeds a margin fixed in

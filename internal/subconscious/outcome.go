@@ -57,7 +57,7 @@ func parseSettleRow(line int, raw []byte) (settleRow, bool) {
 	if json.Unmarshal(raw, &row.ledgerRow) != nil || row.Event == "" {
 		return row, false
 	}
-	if row.Event != "outcome_settled" { // a system outcome has no agent
+	if row.Event != "outcome_settled" && row.Event != unansweredEvent { // a system outcome has no agent
 		row.Agent = agentName(row.Agent)
 	}
 	_ = json.Unmarshal(raw, &row.extra) // best effort: a mistyped field stays empty
@@ -68,6 +68,20 @@ func parseSettleRow(line int, raw []byte) (settleRow, bool) {
 func (r settleRow) cohort() []string { return r.CohortTasks }
 
 func (r settleRow) withheld() bool { return r.Arm != nil && *r.Arm }
+
+// free reports a complete cost outcome of zero.
+func (r settleRow) free() bool {
+	return (r.Kind == "system_cost" || r.Kind == "rule_cost") && r.extra.Status == statusComplete && r.extra.USD != nil && *r.extra.USD == 0 &&
+		len(r.extra.Window) == 2
+}
+
+// end is the end of the row's window, or 0 without one.
+func (r settleRow) end() float64 {
+	if len(r.extra.Window) != 2 {
+		return 0
+	}
+	return r.extra.Window[1]
+}
 
 func (r settleRow) acceptedFlag() bool {
 	var flag bool
@@ -138,6 +152,7 @@ type settleIndex struct {
 	jobOrder       []string
 	stepTask       []stepTask // parallel to in.steps
 	written        map[string]bool
+	free           map[string]float64     // window end of each zero-cost outcome not proven unanswered
 	accepts        map[string][]settleRow // acceptance_checked per task
 	switches       []settleRow
 	bindings       []settleBinding
@@ -158,7 +173,7 @@ type settleBinding struct {
 func newSettleIndex(in settleInput) *settleIndex {
 	in.book = in.book.withProofs(in.state)
 	x := &settleIndex{in: in, byID: map[string]*settleCluster{}, segStarts: map[string][]settleRow{},
-		started: map[string]settleRow{}, jobs: map[string]*settleJob{}, written: map[string]bool{},
+		started: map[string]settleRow{}, jobs: map[string]*settleJob{}, written: map[string]bool{}, free: map[string]float64{},
 		accepts: map[string][]settleRow{}, seen: map[string][]settleRow{}}
 	ledger := make([]ledgerRow, len(in.rows))
 	for i, row := range in.rows {
@@ -224,8 +239,15 @@ func newSettleIndex(in settleInput) *settleIndex {
 			x.accepts[row.Task] = append(x.accepts[row.Task], row)
 		case "outcome_settled":
 			// An outcome that does not stand under the current logic is settled again.
-			x.written[outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)] = row.extra.stands(row.Kind)
+			key := outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)
+			x.written[key] = row.extra.stands(row.Kind)
+			if row.free() {
+				x.free[key] = row.end()
+			}
 		}
+	}
+	for key := range unansweredOutcomes(in.rows) {
+		delete(x.free, key)
 	}
 	for _, c := range x.clusters {
 		for _, sw := range x.switches {
@@ -696,27 +718,27 @@ type windowCost struct {
 	byTask        map[string]bool
 }
 
-func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []string) windowCost {
-	w := windowCost{total: sumCosts(), cohort: sumCosts(), byTask: map[string]bool{}}
-	if coverage := x.in.coverage; coverage != nil {
-		for _, gap := range coverage.gaps {
-			if slices.Contains(c.Sessions, gap.session) && (gap.at.IsZero() || seconds(gap.at) >= from && seconds(gap.at) < to && x.clusterAt(gap.session, seconds(gap.at)) == c.ID) {
-				w.reason = gap.reason
-				break
-			}
-		}
-		for _, session := range c.Sessions {
-			found := false
-			for _, path := range coverage.mainPaths {
-				if strings.TrimSuffix(filepath.Base(path), ".jsonl") == session {
-					found = true
-				}
-			}
-			if !found {
-				w.reason = "missing session transcript"
-			}
+// coverageGap says what is missing from the cluster's transcripts in [from, to).
+func (x *settleIndex) coverageGap(c *settleCluster, from, to float64) string {
+	coverage := x.in.coverage
+	if coverage == nil {
+		return ""
+	}
+	for _, session := range c.Sessions {
+		if !slices.ContainsFunc(coverage.mainPaths, func(path string) bool { return strings.TrimSuffix(filepath.Base(path), ".jsonl") == session }) {
+			return "missing session transcript"
 		}
 	}
+	for _, gap := range coverage.gaps {
+		if slices.Contains(c.Sessions, gap.session) && (gap.at.IsZero() || seconds(gap.at) >= from && seconds(gap.at) < to && x.clusterAt(gap.session, seconds(gap.at)) == c.ID) {
+			return gap.reason
+		}
+	}
+	return ""
+}
+
+func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []string) windowCost {
+	w := windowCost{total: sumCosts(), cohort: sumCosts(), byTask: map[string]bool{}, reason: x.coverageGap(c, from, to)}
 	for i, st := range x.in.steps {
 		at := seconds(st.at)
 		if st.boundary || at < from || at >= to || x.clusterAt(st.session, at) != c.ID {
@@ -1128,10 +1150,59 @@ func (x *settleIndex) finish(row map[string]any, lines []int, steps []string) ma
 	return row
 }
 
-// settledOutcomes maps outcome_settled rows to the model's input rows: one per
-// system or rule outcome, cost and acceptance joined. Acceptance counts only
-// the tasks whose acceptance was observed; Tasks 0 means it is missing.
+// unansweredEvent proves that no model answered in the outcome's cluster from
+// the cluster's start to the outcome's end. The outcome row stays as written.
+const unansweredEvent = "outcome_unanswered"
+
+// unanswered is that proof for a zero-cost outcome ending at to, or nil when a
+// call was answered or the transcripts leave it open.
+func (x *settleIndex) unanswered(c *settleCluster, key string, to float64) map[string]any {
+	if x.in.coverage == nil || len(c.Sessions) == 0 || x.coverageGap(c, c.Started, to) != "" ||
+		slices.ContainsFunc(x.in.coverage.gaps, func(gap stepGap) bool { return gap.session == "" }) { // it could hide any session
+		return nil
+	}
+	for _, st := range x.in.steps {
+		if at := seconds(st.at); !st.boundary && at >= c.Started && at < to && x.clusterAt(st.session, at) == c.ID {
+			return nil
+		}
+	}
+	parts := strings.Split(key, "\x00") // kind, cluster, agent, stimulus
+	row := map[string]any{"event": unansweredEvent, "kind": parts[0], "cluster": c.ID, "window": []float64{c.Started, to}, "at": x.in.now}
+	if parts[2] != "" {
+		row["agent"], row["stimulus"] = parts[2], parts[3]
+	}
+	return row
+}
+
+// unansweredOutcomes are the keys of the zero-cost outcomes proven unanswered
+// up to their own end.
+func unansweredOutcomes(rows []settleRow) map[string]bool {
+	ends, out := map[string]float64{}, map[string]bool{}
+	for _, r := range rows {
+		if r.Event == "outcome_settled" && r.free() {
+			ends[outcomeKey(r.Kind, r.Cluster, r.Agent, r.Stimulus)] = r.end()
+		}
+	}
+	for _, r := range rows {
+		key := outcomeKey(r.Kind, r.Cluster, r.Agent, r.Stimulus)
+		if end, ok := ends[key]; ok && r.Event == unansweredEvent && r.end() == end {
+			out[key] = true
+		}
+	}
+	return out
+}
+
+// settledOutcomes are the outcomes the model and its checks estimate from.
 func settledOutcomes(rows []settleRow) []clusterOutcome {
+	kept, _ := splitOutcomes(rows)
+	return kept
+}
+
+// splitOutcomes maps outcome_settled rows to the model's input rows: one per
+// system or rule outcome, cost and acceptance joined. Acceptance counts only
+// the tasks whose acceptance was observed; Tasks 0 means it is missing. The
+// unanswered outcomes are returned apart.
+func splitOutcomes(rows []settleRow) (kept, unanswered []clusterOutcome) {
 	index := map[string]int{}
 	var out []clusterOutcome
 	features := clusterCovariates(rows)
@@ -1183,7 +1254,20 @@ func settledOutcomes(rows []settleRow) []clusterOutcome {
 	}
 	// A rule's acceptance can settle while its cost still waits. Until the
 	// cost row is written the outcome has no arm and is not settled.
-	return slices.DeleteFunc(out, func(o clusterOutcome) bool { return !o.system() && o.Arm == "" })
+	out = slices.DeleteFunc(out, func(o clusterOutcome) bool { return !o.system() && o.Arm == "" })
+	proven := unansweredOutcomes(rows)
+	for _, o := range out {
+		kind := "rule_cost"
+		if o.system() {
+			kind = "system_cost"
+		}
+		if proven[outcomeKey(kind, o.Cluster, o.Agent, o.Stimulus)] {
+			unanswered = append(unanswered, o)
+		} else {
+			kept = append(kept, o)
+		}
+	}
+	return kept, unanswered
 }
 
 func clusterCovariates(rows []settleRow) map[string][]float64 {

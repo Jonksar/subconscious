@@ -59,6 +59,13 @@ spend so far); missing data follows [Missing Data](../../design/goal.md#missing-
 `reason`. A missing cost outcome carries no `usd`. Never write 0 for unknown;
 use the `apiCost` known flag end to end.
 
+For each standing `system_cost` or `rule_cost` that is `complete` with `usd` 0, settlement appends one
+`outcome_unanswered` row (`kind`, `cluster`, `agent`, `stimulus`, `window`) if the cluster's
+transcripts were read without a gap and hold no model call from the cluster's start to the outcome's
+end. Synthetic host messages are not calls. Without that proof it writes nothing and the zero keeps
+blocking the fit. The outcome itself stays as written; the model and its checks leave it out, as
+[Missing Data](../../design/goal.md#missing-data) defines.
+
 `inputs` = SHA-256 over the ledger rows and step ids used, so a rerun on the same logs is
 byte-identical and a changed input is detectable.
 
