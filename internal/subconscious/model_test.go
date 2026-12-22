@@ -522,6 +522,9 @@ type calibrationResult struct {
 
 const calibrationDraws = 99
 
+// The run's cost-model data sets and the clusters in each data set.
+const calibrationDataSets, calibrationClusters = 500, 120
+
 // The full run's acceptance-only data sets: their count and first replicate
 // number, clear of the cost-model replicates.
 const calibrationAcceptExtra, calibrationAcceptBase = 1000, 5000
@@ -531,7 +534,7 @@ var (
 	calibrationCovered = []string{"G", "C", "U", "N/gross", "S", "N", "A/rule/neutral", "A/system/neutral", "A/rule/sceptical", "A/system/sceptical"}
 )
 
-func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
+func calibrationRun(t *testing.T) calibrationResult {
 	t.Helper()
 	pr := defaultModelPriors()
 	rules := testRules(4, 0.5)
@@ -544,11 +547,11 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 		intervals    map[string]bool
 		insufficient []string // ranked families with fewer than calibrationDraws draws after thinning
 	}
-	results := make([]repResult, n)
+	results := make([]repResult, calibrationDataSets)
 	one := func(rep int) repResult {
 		rng := rand.New(rand.NewPCG(uint64(rep), 77))
 		ct, at := drawPriorTruth(pr, rules, 2, 1, 0, rng)
-		p := simParams{Clusters: clusters, Periods: 2, Workspaces: 4, Rules: rules, Holdout: 0.3, Withhold: 0.4,
+		p := simParams{Clusters: calibrationClusters, Periods: 2, Workspaces: 4, Rules: rules, Holdout: 0.3, Withhold: 0.4,
 			Features: 1, Cost: ct, Accept: at, TasksMean: 2, OperatingShare: .1, SpendShare: .15,
 			Censor: [2]float64{0.15, 0.05}, Missing: [2]float64{0.05, 0.1}}
 		rows := simulate(p, uint64(rep)+1000)
@@ -642,7 +645,7 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 	}
 	sem := make(chan struct{}, 3)
 	var wait sync.WaitGroup
-	for rep := range n {
+	for rep := range calibrationDataSets {
 		wait.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -673,85 +676,83 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 			}
 		}
 	}
-	res.attempts = n
-	if slowModelTests() {
-		// The acceptance fit is cheap next to the cost fit, so the full run
-		// ranks neutral acceptance on calibrationAcceptExtra further data sets,
-		// fitted alone exactly as fitModel fits them (stream 1).
-		type extra struct {
-			err          error
-			ranks        map[string]int
-			covered      map[string]bool
-			insufficient []string
+	res.attempts = calibrationDataSets
+	// The acceptance fit is cheap next to the cost fit, so the full run
+	// ranks neutral acceptance on calibrationAcceptExtra further data sets,
+	// fitted alone exactly as fitModel fits them (stream 1).
+	type extra struct {
+		err          error
+		ranks        map[string]int
+		covered      map[string]bool
+		insufficient []string
+	}
+	more := make([]extra, calibrationAcceptExtra)
+	for i := range more {
+		wait.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wait.Done() }()
+			rep := calibrationAcceptBase + i
+			rng := rand.New(rand.NewPCG(uint64(rep), 77))
+			ct, at := drawPriorTruth(pr, rules, 2, 1, 0, rng)
+			p := simParams{Clusters: calibrationClusters, Periods: 2, Workspaces: 4, Rules: rules, Holdout: 0.3, Withhold: 0.4,
+				Features: 1, Cost: ct, Accept: at, TasksMean: 2, OperatingShare: .1, SpendShare: .15,
+				Censor: [2]float64{0.15, 0.05}, Missing: [2]float64{0.05, 0.1}}
+			d, err := newModelDesign(simulate(p, uint64(rep)+1000))
+			if err != nil {
+				more[i].err = err
+				return
+			}
+			o := defaultModelOptions()
+			o.Seed = uint64(rep) + 1
+			draws := &drawSet{Draws: map[string][]float64{}}
+			key := func(child string) string {
+				if child == "" {
+					child = "system"
+				}
+				return "A/" + child + "/neutral"
+			}
+			if err := fitLogistic(d, pr.accept(), 0, o.sampler(1), key, draws); err != nil {
+				t.Logf("acceptance rep %d: %v", rep, err)
+				more[i].err = err
+				return
+			}
+			truth := referenceAcceptance(d, at)
+			name := p.ruleNames()[rep%len(rules)]
+			more[i].ranks, more[i].covered = map[string]int{}, map[string]bool{}
+			for family, q := range map[string]struct {
+				key   string
+				truth float64
+			}{"A/rule/neutral": {"A/" + name + "/neutral", truth[name]}, "A/system/neutral": {"A/system/neutral", truth[""]}} {
+				all := draws.Draws[q.key]
+				if thinned, ok := sbcThin(all, o.Chains, calibrationDraws); ok {
+					more[i].ranks[family] = sbcRank(q.truth, thinned)
+				} else {
+					more[i].insufficient = append(more[i].insufficient, family)
+				}
+				lo, hi := centralInterval(all, .9)
+				more[i].covered[family] = lo <= q.truth && q.truth <= hi
+			}
+		}()
+	}
+	wait.Wait()
+	res.attempts += len(more)
+	for _, r := range more {
+		if r.err != nil {
+			res.failures++
+			continue
 		}
-		more := make([]extra, calibrationAcceptExtra)
-		for i := range more {
-			wait.Add(1)
-			sem <- struct{}{}
-			go func() {
-				defer func() { <-sem; wait.Done() }()
-				rep := calibrationAcceptBase + i
-				rng := rand.New(rand.NewPCG(uint64(rep), 77))
-				ct, at := drawPriorTruth(pr, rules, 2, 1, 0, rng)
-				p := simParams{Clusters: clusters, Periods: 2, Workspaces: 4, Rules: rules, Holdout: 0.3, Withhold: 0.4,
-					Features: 1, Cost: ct, Accept: at, TasksMean: 2, OperatingShare: .1, SpendShare: .15,
-					Censor: [2]float64{0.15, 0.05}, Missing: [2]float64{0.05, 0.1}}
-				d, err := newModelDesign(simulate(p, uint64(rep)+1000))
-				if err != nil {
-					more[i].err = err
-					return
-				}
-				o := defaultModelOptions()
-				o.Seed = uint64(rep) + 1
-				draws := &drawSet{Draws: map[string][]float64{}}
-				key := func(child string) string {
-					if child == "" {
-						child = "system"
-					}
-					return "A/" + child + "/neutral"
-				}
-				if err := fitLogistic(d, pr.accept(), 0, o.sampler(1), key, draws); err != nil {
-					t.Logf("acceptance rep %d: %v", rep, err)
-					more[i].err = err
-					return
-				}
-				truth := referenceAcceptance(d, at)
-				name := p.ruleNames()[rep%len(rules)]
-				more[i].ranks, more[i].covered = map[string]int{}, map[string]bool{}
-				for family, q := range map[string]struct {
-					key   string
-					truth float64
-				}{"A/rule/neutral": {"A/" + name + "/neutral", truth[name]}, "A/system/neutral": {"A/system/neutral", truth[""]}} {
-					all := draws.Draws[q.key]
-					if thinned, ok := sbcThin(all, o.Chains, calibrationDraws); ok {
-						more[i].ranks[family] = sbcRank(q.truth, thinned)
-					} else {
-						more[i].insufficient = append(more[i].insufficient, family)
-					}
-					lo, hi := centralInterval(all, .9)
-					more[i].covered[family] = lo <= q.truth && q.truth <= hi
-				}
-			}()
+		res.fits++
+		for _, q := range r.insufficient {
+			res.insufficient[q]++
 		}
-		wait.Wait()
-		res.attempts += len(more)
-		for _, r := range more {
-			if r.err != nil {
-				res.failures++
-				continue
-			}
-			res.fits++
-			for _, q := range r.insufficient {
-				res.insufficient[q]++
-			}
-			for q, rank := range r.ranks {
-				res.ranks[q] = append(res.ranks[q], rank)
-			}
-			for q, covered := range r.covered {
-				res.intervals[q]++
-				if covered {
-					res.covered[q]++
-				}
+		for q, rank := range r.ranks {
+			res.ranks[q] = append(res.ranks[q], rank)
+		}
+		for q, covered := range r.covered {
+			res.intervals[q]++
+			if covered {
+				res.covered[q]++
 			}
 		}
 	}
@@ -797,7 +798,7 @@ func TestModelSimulationBasedCalibration(t *testing.T) {
 		t.Skip("set SUBCONSCIOUS_SLOW_TESTS=1")
 	}
 	t.Parallel()
-	res := calibrationRun(t, 500, 120)
+	res := calibrationRun(t)
 	t.Logf("%d fits, %d failures, %.1fs", res.fits, res.failures, res.elapsed.Seconds())
 	if res.failures*50 >= res.attempts {
 		t.Errorf("%d of %d fits failed, limit under 2%%", res.failures, res.attempts)
@@ -933,7 +934,7 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 				t.Errorf("%s: digest %q, want %q", name, got[name], want[name])
 			}
 		}
-		t.Fatalf("draws differ from the pinned model (%d quantities, want %d); a model change re-pins these after make test-slow passes",
+		t.Fatalf("draws differ from the pinned model (%d quantities, want %d); for an intended model change, update these pins, then run make test-slow and keep them only if it passes",
 			len(got), len(want))
 	}
 }
