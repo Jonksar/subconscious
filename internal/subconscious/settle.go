@@ -216,7 +216,8 @@ func (a app) settleInput(rows []settleRow, now float64) (settleInput, error) {
 }
 
 // settle checks acceptance for open tasks of unsettled clusters and writes the
-// outcomes whose windows have ended, each once under the current settlement logic.
+// outcomes whose windows have ended, each once under the current settlement logic,
+// and the proofs of unanswered ones.
 func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 	var run settleRun
 	rows, err := a.settleLedger()
@@ -942,7 +943,7 @@ func (a app) settleCLI(args []string, out io.Writer) error {
 }
 
 // refreshAfterSettle rewrites the estimate cache when settlement wrote an
-// outcome. It runs in the detached settle process, never in a hook.
+// outcome or an unanswered proof. It runs in the detached settle process, never in a hook.
 func (a app) refreshAfterSettle(run settleRun, opts reportOptions) error {
 	for _, row := range run.rows {
 		if row["event"] == "outcome_settled" || row["event"] == unansweredEvent {

@@ -23,10 +23,10 @@ change. The [delivery plan](../plans/goal-delivery.md) owns implementation work 
 
 - Current allocation follows [Adaptive exploration](../inventor-utility.md#adaptive-exploration).
   Automatic keep, retire and variant policies from goal.md remain planned.
-- The estimate is computed offline: the detached settle run rewrites `estimate.json` after it writes
-  an outcome, and `subconscious estimate --refresh` does so on demand. The dashboard shows the cache
+- The estimate is computed offline, as [Refreshing estimates](../inventor-utility.md#refreshing-estimates)
+  describes. The dashboard shows the cache
   and its age and never fits a model in a request.
-- The report's holdout and non-holdout means are observed means of complete system outcomes, beside
+- The report's holdout and non-holdout means are observed means of complete, answered system outcomes, beside
   the model's N; the model's posterior arm means are not reported separately.
 - Rule costs, their checks and utility per wake follow the [rule-value runbook](../inventor-utility.md#rule-value).
 - The workspace dependence check reads its residual correlation from the fitted cost model's cell

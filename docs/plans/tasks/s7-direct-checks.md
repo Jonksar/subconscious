@@ -44,8 +44,8 @@ row of the design's "Trusting the Estimate" table: name, scope (system or a rule
 (`pass`, `fail`, `not shown`), the evidence numbers, and the decisions it blocks. Thresholds
 from "Starting values". Specifically: assignment audit per period (holdout and arm shares vs
 recorded probabilities); placebo (`pre_usd` between arms); cluster size (top-cluster share,
-effective sample, unmeasured spend share from reconciliation); censored and missing shares and
-their arm balance; later-work, cohort-agreement and acceptance guards; sensitivity; balance
+effective sample, unmeasured spend share from reconciliation); censored and missing shares;
+arm balance of truncation, missingness and unanswered outcomes; later-work, cohort-agreement and acceptance guards; sensitivity; balance
 A/A; calibration; power; workspace dependence. Audit pooling, blocking scope and deployment
 scoping follow the design's [Trusting the Estimate](../../design/goal.md#trusting-the-estimate).
 

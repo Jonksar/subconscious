@@ -805,7 +805,7 @@ func (d *checkData) shares(sc checkScope) checkResult {
 		{acceptVerdict, "acceptance missing share " + string(acceptVerdict) + " below cap"}})
 }
 
-// ---- arm balance of truncation and missingness ----
+// ---- arm balance of truncation, missingness and unanswered outcomes ----
 
 func (d *checkData) armBalance(sc checkScope) checkResult {
 	sc.rows = d.evidenceRows(sc, 2)

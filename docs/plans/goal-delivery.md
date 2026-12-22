@@ -247,7 +247,7 @@ measured closed clusters, and three are checked by hand against the transcripts.
 ### S6. The model
 
 - `settledOutcomes` in `outcome.go` joins cost and acceptance rows into one `clusterOutcome`
-  per system or rule outcome. `clusterOutcome` is defined in `internal/subconscious/estimate.go`,
+  per system or rule outcome, without the unanswered ones. `clusterOutcome` is defined in `internal/subconscious/estimate.go`,
   where `newModelDesign` maps it to the domain-neutral `obsRow` in `design.go`. A rule's acceptance
   row can settle while its cost still waits; the adapter excludes that rule outcome until its
   `rule_cost` row supplies the arm.
@@ -333,8 +333,8 @@ the detached worker, never in a hook.
 ### S7. Checks observed directly
 
 Assignment audit per period, placebo, cluster size and unmeasured share, censored and missing
-shares, arm balance of truncation and missingness, workspace count. Each returns pass, fail or not
-yet shown, and the decisions it blocks.
+shares, arm balance of truncation, missingness and unanswered outcomes, workspace count. Each
+returns pass, fail or not yet shown, and the decisions it blocks.
 
 Live check: `subconscious estimate --checks` on the live state after the first period.
 

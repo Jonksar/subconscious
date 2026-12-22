@@ -366,8 +366,9 @@ fails, the estimate is unknown.
 - **Share.** The censored share, per rule and for the system, is below a cap, and the missing share
   is below a threshold.
 - **Arm balance.** The truncation rate, the cost observed at truncation, the missing share and the
-  unanswered share don't differ between arms. The report gives the unanswered count per arm. Among
-  missing outcomes, features known before eligibility are balanced between arms.
+  unanswered share don't differ between arms. The report gives the unanswered count per arm for
+  each scope with an answered outcome. Among missing outcomes, features known before eligibility are
+  balanced between arms.
 - **Sensitivity.** The sensitivity analysis shifts the missing and censored outcomes' cost by a
   different amount in each arm, which also covers missing tasks whose effect differs from observed
   ones. The decision stands only if the smallest shift that changes it exceeds a margin fixed in
