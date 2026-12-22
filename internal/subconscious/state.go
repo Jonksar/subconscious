@@ -384,7 +384,6 @@ type ledgerRow struct {
 	Via          string          `json:"via"`
 	Useful       bool            `json:"useful"`
 	RawExit      json.RawMessage `json:"exit"`
-	Fallback     string          `json:"fallback"`
 	Seconds      json.Number     `json:"seconds"`
 	Note         string          `json:"note"`
 	Sources      json.RawMessage `json:"sources,omitempty"`

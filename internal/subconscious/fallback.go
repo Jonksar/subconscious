@@ -60,11 +60,18 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 	fallback := fallbackModel()
 	option.failFast = fallback != ""
 	var codexErr error
-	if fallback != "" && codexOut(state) {
+	var out, retrying bool
+	if fallback != "" {
+		out, retrying = codexOut(state)
+	}
+	if out {
 		call.Fallback, codexErr = errCodexLimited.Error(), errCodexLimited
 	} else {
 		var answer []byte
 		answer, codexErr = runCodex(runDir, task, schema, allowSearch, cwd, option)
+		if retrying && !errors.Is(codexErr, errCodexLimited) {
+			_ = os.Remove(filepath.Join(state, codexOutageFile))
+		}
 		path := filepath.Join(runDir, "codex.log")
 		call.Usage = lastUsage(path)
 		call.Bills = []pricedCall{codexBill(path, call.Model, call.Usage, book, started)}
@@ -114,11 +121,25 @@ type codexOutage struct {
 	Until float64 `json:"until"`
 }
 
-func codexOut(state string) bool {
+func codexOut(state string) (out, retrying bool) {
+	if state == "" {
+		return false, false
+	}
+	lock, err := (app{state: state}).lockExistingState()
+	if err != nil {
+		return false, false
+	}
+	defer lock.Close()
 	var outage codexOutage
+	if readJSON(filepath.Join(state, codexOutageFile), &outage) != nil {
+		return false, false
+	}
 	now := nowSeconds()
-	return state != "" && readJSON(filepath.Join(state, codexOutageFile), &outage) == nil &&
-		now < outage.Until && outage.Until <= now+codexOutageSeconds
+	if now < outage.Until && outage.Until <= now+codexOutageSeconds {
+		return true, false
+	}
+	noteCodexOut(state)
+	return false, true
 }
 
 func noteCodexOut(state string) {
@@ -235,6 +256,9 @@ func (used claudeUsed) bills(book priceBook, at time.Time, requested string) []p
 			if usd, _, err := bill.Rate.usd(*u.Input, *u.CacheRead, *u.CacheWrite-u.CacheWrite1h, u.CacheWrite1h, *u.Output); err == nil {
 				bill.USD = &usd
 			}
+		}
+		if bill.USD == nil && u.CacheWrite1h > 0 {
+			bill.Identity = "rejected"
 		}
 		bills = append(bills, bill)
 	}

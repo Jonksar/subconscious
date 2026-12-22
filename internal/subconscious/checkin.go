@@ -50,7 +50,7 @@ func (a app) showStats(out io.Writer) error {
 			failed[row.Job] = true
 		}
 	}
-	var runs, expired, measured, finishedRuns, declined, fellBack int
+	var runs, expired, measured, finishedRuns, declined int
 	var bound, merged, conflicts, bindFailed int
 	var input, cached int64
 	var seconds []float64
@@ -71,9 +71,6 @@ func (a app) showStats(out io.Writer) error {
 			started[row.Job] = true
 		case "finished":
 			finishedRuns++
-			if row.Fallback != "" {
-				fellBack++
-			}
 			if row.Woke != nil && !*row.Woke {
 				declined++
 			}
@@ -151,9 +148,6 @@ func (a app) showStats(out io.Writer) error {
 		judges["followup"]["used"], judges["followup"]["ignored"], judges["followup"]["unclear"],
 		judges["review"]["used"], judges["review"]["ignored"], judges["review"]["unclear"],
 		active, probation, retired, bound, merged, conflicts, bindFailed)
-	if err == nil && fellBack > 0 {
-		_, err = fmt.Fprintf(out, "Claude fallback: %d runs\n", fellBack)
-	}
 	return err
 }
 

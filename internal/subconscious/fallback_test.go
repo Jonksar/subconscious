@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -336,6 +337,16 @@ func TestClaudeBillsPriceHourLongCacheWrites(t *testing.T) {
 	if len(bills) != 1 || bills[0].USD == nil || *bills[0].USD < want*0.999 || *bills[0].USD > want*1.001 {
 		t.Fatalf("bills = %#v, want %v", bills, want)
 	}
+	noHour := priceBook{Schema: 1, Rates: slices.Clone(book.Rates)}
+	noHour.Rates[0].CacheWrite1h = nil
+	for name, atCall := range map[string]priceBook{"no rate": {}, "no hour rate": noHour} {
+		for _, later := range []priceBook{book, noHour} {
+			late := response.Models.bills(atCall, time.Now(), defaultFallbackModel)
+			if got := repriceHistoricalCall(late[0], later, time.Now(), ""); got.USD != nil {
+				t.Fatalf("%s: hour-long writes were priced as five-minute ones: %v", name, *got.USD)
+			}
+		}
+	}
 	if bills := (claudeUsed{}).bills(book, time.Now(), defaultFallbackModel); len(bills) != 1 || bills[0].USD != nil {
 		t.Fatalf("a call without usage must stay unpriced: %#v", bills)
 	}
@@ -358,12 +369,57 @@ func TestWorkerRecordsTheFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(rows, func(r ledgerRow) bool { return r.Event == "finished" })
-	if i < 0 || rows[i].Fallback != "codex exit 7" || rows[i].Model != defaultFallbackModel || !rows[i].Useful ||
+	if i < 0 || rows[i].Model != defaultFallbackModel || !rows[i].Useful ||
 		rows[i].InputTokens == nil || *rows[i].InputTokens != 1310 || len(rows[i].Calls) != 2 {
 		t.Fatalf("rows = %#v", rows)
 	}
-	var out strings.Builder
-	if err := a.showStats(&out); err != nil || !strings.Contains(out.String(), "Claude fallback: 1 runs") {
-		t.Fatalf("stats = %s (%v)", out.String(), err)
+	var reasons []string
+	for _, line := range strings.Split(strings.TrimSpace(workerRead(t, filepath.Join(state, "ledger.jsonl"))), "\n") {
+		var row struct{ Event, Fallback string }
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.Event == "finished" {
+			reasons = append(reasons, row.Fallback)
+		}
+	}
+	if !slices.Equal(reasons, []string{"codex exit 7"}) {
+		t.Fatalf("fallback reasons = %q", reasons)
+	}
+}
+
+func TestOneCallRetriesCodexAfterTheOutage(t *testing.T) {
+	state, runDir, seen := fallbackEnv(t, "echo '"+limitEvent+"'\nexec sleep 60", claudeSuccess)
+	if err := writeJSON(filepath.Join(state, codexOutageFile), codexOutage{nowSeconds() - 1}); err != nil {
+		t.Fatal(err)
+	}
+	var wait sync.WaitGroup
+	for i := range 4 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			if _, call, err := runModel(state, fmt.Sprintf("%s-%d", runDir, i), "judge", judgeSchema, false, "", codexOptions{}); err != nil || call.Model != defaultFallbackModel {
+				t.Errorf("call = %#v (%v)", call, err)
+			}
+		}()
+	}
+	wait.Wait()
+	if codex := calls(t, filepath.Join(seen, "codex")); codex != 1 {
+		t.Fatalf("%d calls retried Codex, want 1", codex)
+	}
+}
+
+func TestCodexIsBackWhenTheRetryIsNotLimited(t *testing.T) {
+	state, runDir, seen := fallbackEnv(t, "exit 7", claudeSuccess)
+	if err := writeJSON(filepath.Join(state, codexOutageFile), codexOutage{nowSeconds() - 1}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, _, err := runModel(state, runDir, "judge", judgeSchema, false, "", codexOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if codex := calls(t, filepath.Join(seen, "codex")); codex != 2 {
+		t.Fatalf("Codex ran %d times, want 2", codex)
 	}
 }
