@@ -23,6 +23,7 @@ func TestMain(m *testing.M) {
 }
 
 const (
+	warningEvent  = `{"type":"item.completed","item":{"type":"error","message":"unknown configuration key"}}`
 	limitEvent    = `{"type":"error","message":"You have hit your usage limit."}`
 	throttleEvent = `{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)"}`
 	claudeSuccess = `{"type":"result","subtype":"success","is_error":false,"result":"{}","structured_output":{"woke":true,"repeats":false,"useful":true,"kind":"premise","claim":"Claude fact.","action":"check it.","sources":["s"]},"modelUsage":{"claude-sonnet-5-6":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":1000,"cacheCreationInputTokens":300,"cacheCreationEphemeral1hInputTokens":100,"webSearchRequests":5,"costUSD":0.05122}}}`
@@ -83,7 +84,7 @@ func TestUsageLimitMovesResearchToClaudeAndSkipsCodexNextTime(t *testing.T) {
 	if string(got.call.Usage["input_tokens"]) != "1310" || string(got.call.Usage["cached_input_tokens"]) != "1000" {
 		t.Fatalf("usage = %s", got.call.Usage)
 	}
-	if again := research(job{Prompt: "request", When: "always", state: state}, runDir); !again.Useful {
+	if again := research(job{Prompt: "request", When: "always", state: state}, runDir); !again.Useful || again.Fallback != "codex skipped after a recent failure" {
 		t.Fatalf("second outcome = %#v", again)
 	}
 	if codex, claude := calls(t, filepath.Join(seen, "codex")), calls(t, filepath.Join(seen, "claude")); codex != 1 || claude != 2 {
@@ -161,6 +162,28 @@ func TestLimitAfterWorkStaysUnpriced(t *testing.T) {
 	got := research(job{state: state}, runDir)
 	if !got.Useful || len(got.call.Bills) != 2 || got.call.Bills[0].Usage != nil || got.call.Bills[0].Requested != defaultModel {
 		t.Fatalf("spent Codex tokens went missing: %#v", got.call.Bills)
+	}
+}
+
+func TestOnlyCodexCallsThatMayHaveUsedTokensAreBilled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		codex string
+		bills int
+	}{
+		"exits before a turn":        {"echo 'Error loading config.toml'; exit 1", 1},
+		"warns, then exits":          {"echo '" + warningEvent + "'; exit 1", 1},
+		"warns, then hits the limit": {"echo '" + warningEvent + "'\necho '" + limitEvent + "'; exit 1", 1},
+		"warns while throttled":      {"echo '" + throttleEvent + "'\necho '" + warningEvent + "'\nexec sleep 60", 1},
+		"exits during a turn":        {`echo '{"type":"turn.started"}'; exit 1`, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state, runDir, _ := fallbackEnv(t, tc.codex, claudeSuccess)
+			t.Setenv("SUBCONSCIOUS_TIMEOUT", "40")
+			got := research(job{state: state}, runDir)
+			if !got.Useful || len(got.call.Bills) != tc.bills || got.call.Bills[tc.bills-1].Model != defaultFallbackModel {
+				t.Fatalf("outcome = %#v", got)
+			}
+		})
 	}
 }
 
@@ -388,7 +411,8 @@ func TestWorkerRecordsTheFallback(t *testing.T) {
 	}
 	i := slices.IndexFunc(rows, func(r ledgerRow) bool { return r.Event == "finished" })
 	if i < 0 || rows[i].Model != defaultFallbackModel || !rows[i].Useful ||
-		rows[i].InputTokens == nil || *rows[i].InputTokens != 1310 || len(rows[i].Calls) != 2 {
+		rows[i].InputTokens == nil || *rows[i].InputTokens != 1310 ||
+		len(rows[i].Calls) != 1 || rows[i].Calls[0].USD == nil || *rows[i].Calls[0].USD != 0.05122 {
 		t.Fatalf("rows = %#v", rows)
 	}
 	var reasons []string
@@ -457,6 +481,7 @@ func TestRetryThatNeverReachedTheModelKeepsTheOutage(t *testing.T) {
 	}{
 		"tool listing fails": {"exit 3", codexOptions{noTools: true}},
 		"exits at once":      {"exit 7", codexOptions{}},
+		"only warns":         {"echo '" + warningEvent + "'; exit 7", codexOptions{}},
 		"killed":             {"kill -9 $$", codexOptions{}},
 		"times out":          {"exec sleep 60", codexOptions{timeout: time.Second}},
 	} {
@@ -466,7 +491,7 @@ func TestRetryThatNeverReachedTheModelKeepsTheOutage(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, _, _ = runModel(state, runDir, "judge", judgeSchema, false, "", tc.option)
-			if _, call, err := runModel(state, runDir, "judge", judgeSchema, false, "", codexOptions{}); err != nil || call.Model != defaultFallbackModel {
+			if _, call, err := runModel(state, runDir, "judge", judgeSchema, false, "", codexOptions{}); err != nil || call.Model != defaultFallbackModel || call.Fallback != "codex skipped after a recent failure" {
 				t.Fatalf("call = %#v (%v)", call, err)
 			}
 			if codex := calls(t, filepath.Join(seen, "codex")); codex != 1 {

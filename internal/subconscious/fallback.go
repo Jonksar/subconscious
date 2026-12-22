@@ -29,6 +29,7 @@ const (
 var (
 	errCodexLimited = errors.New("codex usage limit")
 	errCodexStart   = errors.New("codex did not start")
+	errCodexSkipped = errors.New("codex skipped after a recent failure")
 	errClaudeStart  = errors.New("claude did not start")
 )
 
@@ -65,7 +66,7 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 		out, retrying = codexOut(state)
 	}
 	if out {
-		call.Fallback, codexErr = errCodexLimited.Error(), errCodexLimited
+		call.Fallback, codexErr = errCodexSkipped.Error(), errCodexSkipped
 	} else {
 		var answer []byte
 		answer, codexErr = runCodex(runDir, task, schema, allowSearch, cwd, option)
@@ -85,9 +86,8 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 		if errors.Is(codexErr, errCodexLimited) {
 			noteCodexOut(state)
 		}
-		if errors.Is(codexErr, errCodexStart) ||
-			errors.Is(codexErr, errCodexLimited) && !worked {
-			call.Bills = nil // refused before any tokens were used
+		if call.Fallback != "" && !worked && (errors.Is(codexErr, errCodexLimited) || !seen.started) {
+			call.Bills = nil // failed before any tokens were used
 		}
 	}
 	left := option.timeout - time.Since(started)
@@ -156,6 +156,7 @@ func noteCodexOut(state string) {
 type codexLog struct {
 	limited   bool // the plan is out of quota
 	throttled bool // the last event is a 429 that Codex is still retrying
+	started   bool // a turn began, so tokens may have been used
 	worked    bool // the model did something, so tokens were used
 }
 
@@ -182,17 +183,23 @@ func readCodexLog(path string) (seen codexLog) {
 		var event struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
-			Error   struct {
+			Item    struct {
+				Type string `json:"type"`
+			} `json:"item"`
+			Error struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
 		if json.Unmarshal(line, &event) != nil || event.Type == "" {
 			continue
 		}
-		seen.throttled = false
-		if strings.HasPrefix(event.Type, "item.") {
-			seen.worked = true
+		item := strings.HasPrefix(event.Type, "item.")
+		if item && event.Item.Type == "error" {
+			continue // a Codex warning, not model work
 		}
+		seen.throttled = false
+		seen.started = seen.started || event.Type == "turn.started"
+		seen.worked = seen.worked || item
 		if event.Type != "error" && event.Type != "turn.failed" {
 			continue
 		}
