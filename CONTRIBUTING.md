@@ -54,7 +54,19 @@ change.
 - **Evidence.** For a behaviour change: the ledger rows, `subconscious stats` output or eval results that
   show the problem and the improvement. For a bug: the failing test first.
 - **Passing checks.** `make test` and `go test -race ./...`. There is no hosted CI; the checks run on your
-  machine and you paste the result.
+  machine and you paste the result. A change to the model, the sampler or their calibration (`design.go`,
+  `density.go`, `estimate.go`, `estimate_spend.go`, `logistic.go`, `multilevel.go`, `sampler.go`,
+  `simulate.go`, `calibrate.go`) also needs `make test-slow`, which runs the full-size calibration checks
+  that `make test` skips. Calibration alone took about two hours when last recorded (2026-12-08).
+  `TestModelDeploymentSizeFitTime` also limits one fit to 8 minutes of wall clock; it took 5m56s on 8 fast
+  and 2 slow cores, and a smaller or busy machine can miss the limit. If "want under 8 minutes" is the only failure
+  on such a machine, paste the result with the fit time, core count and load; it does not block the change.
+  The target leaves out `TestCalibrationWithTheModel`, which does not pass at its current chain settings: on
+  2026-12-22, 2 replicates per case had 12 of 21 fits rejected in 13 minutes, and its default is 100. So
+  `make test-slow` does not measure wrong-keep and wrong-retire rates with the real model. Running the test
+  directly is optional, is expected to fail, and does not block a change:
+  `SUBCONSCIOUS_SLOW_TESTS=1 go test -timeout=24h -run '^TestCalibrationWithTheModel$' ./internal/subconscious`.
+  A change that makes it pass also removes the `-skip` from the Makefile.
 
 ## Changes to research instructions or the task template need evals
 
@@ -92,6 +104,7 @@ that "reads better" without these numbers is not accepted.
 
 ```bash
 make test        # statistical-domain lint, go vet and go test
+make test-slow   # full-size statistical checks; needed for model, sampler or calibration changes
 make install     # build into ~/.local/bin
 subconscious research "a prompt to try"    # run the researcher in the foreground
 subconscious log                           # what it did and why

@@ -431,7 +431,8 @@ func TestChecksCLIRejectsUnreadableExperiment(t *testing.T) {
 // period by period with the recorded withholding probability, resampling
 // whole workspaces, under no effect, a 20% shift and a halved top decile.
 // Slow: SUBCONSCIOUS_SLOW_TESTS=1, replicates from SUBCONSCIOUS_CALIBRATION_REPLICATES
-// (default 100).
+// (default 100). It fails at these chain settings, so make test-slow skips it
+// (CONTRIBUTING.md); remove the skip in the Makefile once it passes.
 func TestCalibrationWithTheModel(t *testing.T) {
 	if !slowModelTests() {
 		t.Skip("set SUBCONSCIOUS_SLOW_TESTS=1")
