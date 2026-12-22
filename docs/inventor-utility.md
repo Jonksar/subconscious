@@ -20,9 +20,9 @@ quota consumption and `api` for API token prices. These sample rates are illustr
   "schema": 1,
   "rates": [{
     "model": "claude-fable-5-2",
-    "version": "example-quota-2026-12",
+    "version": "example-api-2026-12",
     "effective": "2026-12-01",
-    "basis": "quota_estimate",
+    "basis": "api",
     "uncached_input_per_million": 15,
     "cache_read_per_million": 1.5,
     "cache_write_per_million": 18.75,
@@ -37,6 +37,10 @@ at `cache_write_per_million`. Usage is invalid if cache writes exceed the input 
 reads. Codex reports one write count with no duration, so use the rate of the provider's default cache
 retention there. Claude reports disjoint categories. Reasoning tokens already included in output are
 charged once. Use a price card only when the reported categories support its rates.
+
+Fallback, tuning and inventor calls run on Claude Code and record the cost it reports for each model,
+with basis `api`. They need no rate row, and a call without a reported cost stays unknown. The inventor
+still needs an `api` row for its model before it reserves budget.
 
 Codex calls without a reported serving model stay unknown in dollars by default. Set
 `"price_unreported_as_requested": true` on a rate row to price them as the requested model instead.

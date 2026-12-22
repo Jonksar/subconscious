@@ -132,6 +132,7 @@ After delivering a note, the sub-mind watches the agent's next ten tool calls by
 - A note can carry something false from a web page; it is framed as context, not instruction.
 - Research and judging use your Codex plan. When it runs out, they [fall back to Claude Sonnet](docs/how-it-works.md#when-codex-cannot-answer)
   on your Claude plan, at a much higher cost per run; `SUBCONSCIOUS_FALLBACK_MODEL=off` turns that off.
-  Manual tuning and the opt-in inventor use Claude. Cost grows with the number of sub-minds and model calls.
+  Manual tuning and the opt-in inventor use Claude. Claude calls record the cost Claude Code reports and need no
+  price card row. Cost grows with the number of sub-minds and model calls.
 
 [Commands and settings](docs/how-it-works.md) · [The model behind sub-minds](docs/model.md) · [Prior art](docs/prior-art.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

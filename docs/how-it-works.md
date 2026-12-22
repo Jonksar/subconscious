@@ -362,8 +362,8 @@ not start, the same task goes to `claude -p` with Claude Sonnet 5.6, inside the 
   not open files elsewhere, fetch URLs or write. The `hindsight` server is limited to `recall`;
   it is read from `mcpServers` in `~/.claude.json`, so add it there if you have it only in Codex.
 - Sonnet costs far more per run than `gpt-6-luna` and draws on your Claude plan. Each `finished` ledger row
-  names its model and the reason for a fallback. Add the fallback model to your price card before it is used:
-  runs with one-hour cache writes cannot be priced later. Those also need `cache_write_1h_per_million`.
+  names its model and the reason for a fallback. The cost is the one Claude Code reports, so Claude calls
+  need no price card row. A call without a reported cost stays unknown.
 - `subconscious eval` never falls back, because it measures the configured model.
 
 ## Settings
@@ -386,7 +386,7 @@ not start, the same task goes to `claude -p` with Claude Sonnet 5.6, inside the 
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
 | `SUBCONSCIOUS` | | Set `off` to apply the [off control](#which-prompts-are-researched) for that process |
 | `SUBCONSCIOUS_WORKSPACE_GROUP` | | See [workspace labels](#sessions-segments-and-tasks) |
-| `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for model usage and inventor reservations; set empty for no card |
+| `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for Codex and main-agent usage and inventor reservations; set empty for no card |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
 | `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` | | Optional token executable for isolated inventor calls; see the [inventor runbook](inventor-utility.md#run-the-inventor). |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, experiment and cluster state, retirement cache, the estimate cache, variants, notes, binding groups, run directories and tune backups |

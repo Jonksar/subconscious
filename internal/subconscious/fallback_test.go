@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 const (
 	limitEvent    = `{"type":"error","message":"You have hit your usage limit."}`
 	throttleEvent = `{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)"}`
-	claudeSuccess = `{"type":"result","subtype":"success","is_error":false,"result":"{}","structured_output":{"woke":true,"repeats":false,"useful":true,"kind":"premise","claim":"Claude fact.","action":"check it.","sources":["s"]},"modelUsage":{"claude-sonnet-5-6":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":1000,"cacheCreationInputTokens":300,"cacheCreationEphemeral1hInputTokens":100}}}`
+	claudeSuccess = `{"type":"result","subtype":"success","is_error":false,"result":"{}","structured_output":{"woke":true,"repeats":false,"useful":true,"kind":"premise","claim":"Claude fact.","action":"check it.","sources":["s"]},"modelUsage":{"claude-sonnet-5-6":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":1000,"cacheCreationInputTokens":300,"cacheCreationEphemeral1hInputTokens":100,"webSearchRequests":5,"costUSD":0.05122}}}`
 )
 
 // fallbackEnv installs a fake Codex and a fake Claude that records how it was called.
@@ -175,20 +175,6 @@ func TestBindingFallsBackWithoutCodex(t *testing.T) {
 	}
 }
 
-func TestClaudeBillsCanBePricedLater(t *testing.T) {
-	log := filepath.Join(t.TempDir(), "codex.log")
-	if err := os.WriteFile(log, []byte(`{"type":"turn.failed","model":"gpt-6-luna","usage":{}}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	one := int64(1000000)
-	used := claudeUsed{"claude-haiku-5-5": {claudeUsage: claudeUsage{Input: &one, CacheRead: new(int64), CacheWrite: new(int64), Output: new(int64)}}}
-	bills := used.bills(priceBook{}, time.Now(), defaultFallbackModel)
-	book := priceBook{Schema: 1, Rates: []priceRate{{Model: "claude-haiku-5-5", Version: "v", Effective: "2026-01-01", Basis: "api", Input: 2, Output: 10}}}
-	if got := repriceHistoricalCall(bills[0], book, time.Now(), log); got.USD == nil || *got.USD != 2 {
-		t.Fatalf("bill = %#v", got)
-	}
-}
-
 func TestMissingCodexFallsBack(t *testing.T) {
 	state, runDir, _ := fallbackEnv(t, "", claudeSuccess)
 	t.Setenv("SUBCONSCIOUS_CODEX_BIN", filepath.Join(t.TempDir(), "missing"))
@@ -322,33 +308,65 @@ func TestClosedClaudeCallsHaveNoTools(t *testing.T) {
 	}
 }
 
-func TestClaudeBillsPriceHourLongCacheWrites(t *testing.T) {
-	var response struct {
-		Models claudeUsed `json:"modelUsage"`
-	}
-	if err := json.Unmarshal([]byte(claudeSuccess), &response); err != nil {
+func TestClaudeCostIsTheOneClaudeCodeReports(t *testing.T) {
+	state, runDir, seen := fallbackEnv(t, "", claudeSuccess)
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", filepath.Join(t.TempDir(), "missing"))
+	_, call, err := runModel(state, runDir, "judge", judgeSchema, false, "", codexOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	hour := 4.0
-	book := priceBook{Schema: 1, Rates: []priceRate{{Model: defaultFallbackModel, Version: "v", Effective: "2026-01-01", Basis: "api",
-		Input: 2, CacheRead: 0.1, CacheWrite: 2.5, CacheWrite1h: &hour, Output: 10}}}
-	bills := response.Models.bills(book, time.Now(), defaultFallbackModel)
-	want := (10*2 + 1000*0.1 + 200*2.5 + 100*4 + 20*10) / 1e6
-	if len(bills) != 1 || bills[0].USD == nil || *bills[0].USD < want*0.999 || *bills[0].USD > want*1.001 {
-		t.Fatalf("bills = %#v, want %v", bills, want)
+	const writerName = "claude-opus-5-5"
+	if err := os.WriteFile(filepath.Join(seen, "reply"), []byte(strings.ReplaceAll(claudeSuccess, defaultFallbackModel, writerName)), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	noHour := priceBook{Schema: 1, Rates: slices.Clone(book.Rates)}
-	noHour.Rates[0].CacheWrite1h = nil
-	for name, atCall := range map[string]priceBook{"no rate": {}, "no hour rate": noHour} {
-		for _, later := range []priceBook{book, noHour} {
-			late := response.Models.bills(atCall, time.Now(), defaultFallbackModel)
-			if got := repriceHistoricalCall(late[0], later, time.Now(), ""); got.USD != nil {
-				t.Fatalf("%s: hour-long writes were priced as five-minute ones: %v", name, *got.USD)
-			}
+	writer, err := runClosedClaude(writerName, "prompt", 0, false, 1000, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, bills := range map[string][]pricedCall{"fallback": call.Bills, "writer": writer.Models.bills(time.Now(), writerName)} {
+		saved, err := json.Marshal(bills)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var loaded []pricedCall
+		if err := json.Unmarshal(saved, &loaded); err != nil {
+			t.Fatal(err)
+		}
+		cost := known(loaded, priceBook{}, time.Now(), "")
+		if len(loaded) != 1 || !cost.known || cost.usd != 0.05122 || loaded[0].Usage == nil || loaded[0].Usage.CacheWrite != 300 {
+			t.Errorf("%s: cost = %#v from %s", name, cost, saved)
+		}
+		if usd, unknown := addBills(loaded, "api"); usd != 0.05122 || unknown != 0 {
+			t.Errorf("%s: spend = %v with %d unknown", name, usd, unknown)
 		}
 	}
-	if bills := (claudeUsed{}).bills(book, time.Now(), defaultFallbackModel); len(bills) != 1 || bills[0].USD != nil {
-		t.Fatalf("a call without usage must stay unpriced: %#v", bills)
+}
+
+func TestClaudeCallWithoutACostStaysUnknown(t *testing.T) {
+	hour := 4.0
+	book := priceBook{Schema: 1, Rates: []priceRate{{Model: defaultFallbackModel, Version: "v", Effective: "2026-01-01", Basis: "api",
+		Input: 2, CacheRead: 0.1, CacheWrite: 2.5, CacheWrite1h: &hour, Output: 10, AcceptRequested: true}}}
+	tokens := `"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":1000,"cacheCreationInputTokens":300`
+	for name, usage := range map[string]string{
+		"missing":  `{"` + defaultFallbackModel + `":{` + tokens + `}}`,
+		"null":     `{"` + defaultFallbackModel + `":{` + tokens + `,"costUSD":null}}`,
+		"negative": `{"` + defaultFallbackModel + `":{` + tokens + `,"costUSD":-1}}`,
+		"no usage": `{}`,
+	} {
+		var used claudeUsed
+		if err := json.Unmarshal([]byte(usage), &used); err != nil {
+			t.Fatal(err)
+		}
+		bills := used.bills(time.Now(), defaultFallbackModel)
+		if len(bills) != 1 {
+			t.Fatalf("%s: bills = %#v", name, bills)
+		}
+		if got := repriceHistoricalCall(bills[0], book, time.Now(), ""); got.USD != nil {
+			t.Errorf("%s: priced at %v", name, *got.USD)
+		}
+		if name != "no usage" && (bills[0].Usage == nil || bills[0].Usage.CacheRead != 1000) {
+			t.Errorf("%s: token counts were lost: %#v", name, bills[0])
+		}
 	}
 }
 
@@ -410,16 +428,24 @@ func TestOneCallRetriesCodexAfterTheOutage(t *testing.T) {
 }
 
 func TestCodexIsBackWhenTheRetryIsNotLimited(t *testing.T) {
-	state, runDir, seen := fallbackEnv(t, "exit 7", claudeSuccess)
-	if err := writeJSON(filepath.Join(state, codexOutageFile), codexOutage{nowSeconds() - 1}); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if _, _, err := runModel(state, runDir, "judge", judgeSchema, false, "", codexOptions{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if codex := calls(t, filepath.Join(seen, "codex")); codex != 2 {
-		t.Fatalf("Codex ran %d times, want 2", codex)
+	for name, codex := range map[string]string{"answered": `printf '{}' > "$FAKE_RUN_DIR/answer.json"`, "failed": "exit 7"} {
+		t.Run(name, func(t *testing.T) {
+			state, runDir, seen := fallbackEnv(t, codex, claudeSuccess)
+			record := filepath.Join(state, codexOutageFile)
+			if err := writeJSON(record, codexOutage{nowSeconds() - 1}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, _, err := runModel(state, runDir, "judge", judgeSchema, false, "", codexOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(record); !os.IsNotExist(err) {
+					t.Fatalf("the outage record outlived the retry: %v", err)
+				}
+			}
+			if codex := calls(t, filepath.Join(seen, "codex")); codex != 2 {
+				t.Fatalf("Codex ran %d times, want 2", codex)
+			}
+		})
 	}
 }

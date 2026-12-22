@@ -103,7 +103,6 @@ func (a app) revise(name string, rows []ledgerRow, original []byte, status mindS
 	mind.Name = name
 	version := mind.version()
 	var answer []byte
-	book, _ := readPrices()
 	for _, model = range []string{"claude-fable-5-2", "claude-opus-5-5"} {
 		if automatic && a.disabled() {
 			if err == nil {
@@ -121,7 +120,7 @@ func (a app) revise(name string, rows []ledgerRow, original []byte, status mindS
 			// Ordinary files have no size cap. Leave the existing answer allowance for edits and Changes.
 			result, runErr := runClosedClaude(model, prompt.String(), 0, false, len(original)+maxInventorAnswer, "")
 			answer, err = []byte(result.Text), runErr
-			bills = result.price(book, at, model)
+			bills = result.Models.bills(at, model)
 		}
 		a.endMetered(attempt, bills)
 		if err == nil {

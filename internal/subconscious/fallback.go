@@ -96,7 +96,7 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 	answer, used, err := runClaude(runDir, task, schema, fallback, allowSearch, cwd, left)
 	call.Model = fallback
 	if !errors.Is(err, errClaudeStart) {
-		call.Bills = append(call.Bills, used.bills(book, at, fallback)...)
+		call.Bills = append(call.Bills, used.bills(at, fallback)...)
 	}
 	call.Usage = used.usage()
 	return answer, call, err
@@ -226,39 +226,36 @@ func watchCodexLimit(ctx context.Context, path string, stop context.CancelCauseF
 	}
 }
 
-type claudeModelUsage struct {
-	claudeUsage
-	CacheWrite1h int64 `json:"cacheCreationEphemeral1hInputTokens"`
+type claudeUsage struct {
+	Input      *int64   `json:"inputTokens"`
+	CacheRead  *int64   `json:"cacheReadInputTokens"`
+	CacheWrite *int64   `json:"cacheCreationInputTokens"`
+	Output     *int64   `json:"outputTokens"`
+	CostUSD    *float64 `json:"costUSD"`
 }
 
-func (u claudeModelUsage) tokens() *tokenUsage {
+func (u claudeUsage) tokens() *tokenUsage {
 	if u.Input == nil || u.CacheRead == nil || u.CacheWrite == nil || u.Output == nil ||
-		min(*u.Input, *u.CacheRead, *u.CacheWrite, *u.Output, u.CacheWrite1h) < 0 || u.CacheWrite1h > *u.CacheWrite {
+		min(*u.Input, *u.CacheRead, *u.CacheWrite, *u.Output) < 0 {
 		return nil
 	}
 	return &tokenUsage{*u.Input, *u.CacheRead, *u.CacheWrite, *u.Output}
 }
 
-type claudeUsed map[string]claudeModelUsage
+type claudeUsed map[string]claudeUsage
 
-func (used claudeUsed) bills(book priceBook, at time.Time, requested string) []pricedCall {
+const claudeCostVersion = "claude-code-costUSD"
+
+func (used claudeUsed) bills(at time.Time, requested string) []pricedCall {
 	if len(used) == 0 {
-		return []pricedCall{{Requested: requested, PricedAt: at}}
+		return []pricedCall{{Requested: requested, Identity: "rejected", PricedAt: at}}
 	}
 	var bills []pricedCall
 	for model, u := range used {
-		bill := priceCall(model, u.tokens(), book.rate(model, at))
-		// Claude names every model it used, so each can be priced later on its own.
-		bill.Requested, bill.Identity, bill.PricedAt = model, "reported", at
-		if bill.USD != nil && u.CacheWrite1h > 0 {
-			// The shared token record has one cache-write class; price the hour-long ones here.
-			bill.USD = nil
-			if usd, _, err := bill.Rate.usd(*u.Input, *u.CacheRead, *u.CacheWrite-u.CacheWrite1h, u.CacheWrite1h, *u.Output); err == nil {
-				bill.USD = &usd
-			}
-		}
-		if bill.USD == nil && u.CacheWrite1h > 0 {
-			bill.Identity = "rejected"
+		bill := pricedCall{Model: model, Requested: requested, Identity: "rejected", PricedAt: at, Usage: u.tokens()}
+		if u.CostUSD != nil && money(*u.CostUSD) {
+			bill.Identity, bill.USD = "reported", u.CostUSD
+			bill.Rate = &priceRate{Model: model, Version: claudeCostVersion, Basis: "api"}
 		}
 		bills = append(bills, bill)
 	}

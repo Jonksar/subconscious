@@ -111,7 +111,7 @@ printf '%s' test-token-123`)
 			} {
 				if err := writeJSON(filepath.Join(dir, stage+".json"), map[string]any{
 					"type": "result", "subtype": "success", "result": answer,
-					"modelUsage": map[string]any{c.Model: map[string]int{"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 1}},
+					"modelUsage": map[string]any{c.Model: map[string]float64{"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 1, "costUSD": .001}},
 				}); err != nil {
 					t.Fatal(err)
 				}

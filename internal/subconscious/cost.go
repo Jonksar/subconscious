@@ -12,7 +12,6 @@ import (
 	"math"
 	"os"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -218,8 +217,7 @@ func repriceHistoricalCall(c pricedCall, book priceBook, at time.Time, log strin
 		if c.Identity == "rejected" || c.Identity == "different" || c.Model != "" && c.Model != c.Requested {
 			return c
 		}
-		// The log is Codex's. It says nothing about a Claude call.
-		if log != "" && !strings.HasPrefix(c.Requested, "claude-") {
+		if log != "" {
 			if _, err := os.Stat(log); err == nil {
 				pricedAt := at
 				if !c.PricedAt.IsZero() {
