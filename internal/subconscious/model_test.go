@@ -501,7 +501,7 @@ func TestModelCensoringIsModelledNotDropped(t *testing.T) {
 //     from a Bayesian bootstrap of spend rates with no prior over them, so rank
 //     uniformity is the wrong test. C, S, and hence U = G − C and
 //     N = (1 − h)·gross − S, are checked by how often their 90% intervals cover
-//     the true population mean, which must lie in 86-94% at full size. The same
+//     the true population mean, which must lie in 86-94%. The same
 //     coverage is required of G, N/gross and the acceptance effects.
 //
 // One rule per data set (rule rep mod 4) enters the rule families, so every
