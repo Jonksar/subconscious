@@ -292,7 +292,7 @@ func (a app) workerRunning(job string) bool {
 		return false
 	}
 	defer file.Close()
-	locked, err := tryLockExclusive(file)
+	locked, err := tryLockShared(file) // shared, or two probes would each see a worker
 	return err == nil && !locked
 }
 

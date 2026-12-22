@@ -178,6 +178,28 @@ func TestHookCreatesTheLeaseItsWorkerHolds(t *testing.T) {
 	}
 }
 
+// TestProbesDoNotLookLikeAWorker: a hook, a worker and a settlement may probe
+// the same finished worker at once.
+func TestProbesDoNotLookLikeAWorker(t *testing.T) {
+	a := app{state: t.TempDir()}
+	_, runDir := agedSlot(t, a.state, "session.lock", "done")
+	path := filepath.Join(runDir, workerLease)
+	if err := os.WriteFile(path, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	if locked, err := tryLockShared(probe); err != nil || !locked {
+		t.Fatalf("first probe: %v %v", locked, err)
+	}
+	if a.workerRunning("done") {
+		t.Fatal("another probe counts as a running worker")
+	}
+}
+
 func noWorker(string) bool { return false }
 
 // TestSlowWorkerIsStillInProgressEverywhere: every reader of a slot's age agrees

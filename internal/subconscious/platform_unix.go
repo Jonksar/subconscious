@@ -42,9 +42,15 @@ const readOnlyFlags = os.O_RDONLY | syscall.O_NONBLOCK
 // replaceExecutable moves the new binary over the old one in a single rename.
 func replaceExecutable(newPath, exe string) error { return os.Rename(newPath, exe) }
 
-func tryLockExclusive(file *os.File) (bool, error) {
+func tryLockExclusive(file *os.File) (bool, error) { return tryLock(file, syscall.LOCK_EX) }
+
+// tryLockShared fails while another process holds file exclusively, and never
+// because of another shared lock.
+func tryLockShared(file *os.File) (bool, error) { return tryLock(file, syscall.LOCK_SH) }
+
+func tryLock(file *os.File, how int) (bool, error) {
 	for {
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := syscall.Flock(int(file.Fd()), how|syscall.LOCK_NB)
 		switch err {
 		case nil:
 			return true, nil

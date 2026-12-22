@@ -38,7 +38,15 @@ func lockExclusive(file *os.File) error {
 }
 
 func tryLockExclusive(file *os.File) (bool, error) {
-	err := lockFile(file, lockfileExclusiveLock|lockfileFailImmediately)
+	return tryLock(file, lockfileExclusiveLock|lockfileFailImmediately)
+}
+
+// tryLockShared fails while another process holds file exclusively, and never
+// because of another shared lock.
+func tryLockShared(file *os.File) (bool, error) { return tryLock(file, lockfileFailImmediately) }
+
+func tryLock(file *os.File, flags uintptr) (bool, error) {
+	err := lockFile(file, flags)
 	if err == errorLockViolation {
 		return false, nil
 	}
