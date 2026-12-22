@@ -503,6 +503,9 @@ func lastUsage(path string) map[string]json.RawMessage {
 }
 
 func (a app) runWorker(runDir string) error {
+	if lease, err := holdWorkerLease(runDir); err == nil {
+		defer lease.Close()
+	}
 	// Wait for the starting hook to publish the child's PID and the started row.
 	stateLock, err := a.lockState()
 	if err != nil {

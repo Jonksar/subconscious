@@ -1,0 +1,179 @@
+package subconscious
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// agedSlot writes a research slot older than the lock's lifetime, with its run directory.
+func agedSlot(t *testing.T, state, name, job string) (slot, runDir string) {
+	t.Helper()
+	runDir = filepath.Join(state, "runs", job)
+	slot = filepath.Join(state, "running", name)
+	for _, dir := range []string{runDir, filepath.Dir(slot)} {
+		if err := os.MkdirAll(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The PID is alive but proves nothing: a finished worker's PID is reused.
+	if err := writeJSON(slot, runningLock{PID: os.Getpid(), Job: job}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-runningLockTTL() - time.Hour)
+	if err := os.Chtimes(slot, old, old); err != nil {
+		t.Fatal(err)
+	}
+	return slot, runDir
+}
+
+// TestSlowWorkerKeepsItsSlot: a worker still running past the lock's lifetime
+// keeps counting towards the limit. On 2026-12-22 a loaded machine freed such
+// slots and ran 15 workers at a limit of 4.
+func TestSlowWorkerKeepsItsSlot(t *testing.T) {
+	a := app{state: t.TempDir()}
+	slot, runDir := agedSlot(t, a.state, "session.lock", "slow")
+	if err := os.WriteFile(filepath.Join(runDir, workerLease), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := holdWorkerLease(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.liveLocks()["session.lock"] {
+		t.Fatal("a running worker lost its slot")
+	}
+	if _, err := os.Stat(slot); err != nil {
+		t.Fatalf("a running worker's slot was removed: %v", err)
+	}
+	lease.Close() // as the system does when the worker ends for any reason
+	if a.liveLocks()["session.lock"] {
+		t.Fatal("a finished worker still holds its slot")
+	}
+	if _, err := os.Stat(slot); !os.IsNotExist(err) {
+		t.Fatalf("a finished worker's slot remains: %v", err)
+	}
+}
+
+func TestAgedSlotWithoutALeaseIsFreed(t *testing.T) {
+	for _, job := range []string{"crashed", "", "../escape"} {
+		t.Run(job, func(t *testing.T) {
+			a := app{state: t.TempDir()}
+			slot, _ := agedSlot(t, a.state, "session.lock", "crashed")
+			if job != "crashed" {
+				if err := writeJSON(slot, runningLock{PID: os.Getpid(), Job: job}); err != nil {
+					t.Fatal(err)
+				}
+				old := time.Now().Add(-runningLockTTL() - time.Hour)
+				if err := os.Chtimes(slot, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if a.liveLocks()["session.lock"] {
+				t.Fatal("an abandoned slot still counts")
+			}
+		})
+	}
+}
+
+func TestLedgerRowsReadsEveryLineShape(t *testing.T) {
+	a := app{state: t.TempDir()}
+	long := strings.Repeat("x", 300_000) // longer than any read buffer
+	var lines []string
+	for i := range 200 {
+		lines = append(lines, fmt.Sprintf(`{"event":"started","job":"j%d"}`, i))
+	}
+	longRow, err := json.Marshal(map[string]string{"event": "finished", "job": long})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(lines, "\n") + "\n\n  \n" + string(longRow) + "\nnot json\n" + `{"job":"no event"}` + "\n" + `{"event":"started","job":"last"}`
+	path := filepath.Join(a.state, "ledger.jsonl")
+	if err := os.WriteFile(path, []byte(text), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	rows, unreadable, err := a.ledgerRows(false)
+	if err != nil || unreadable != 2 || len(rows) != 202 {
+		t.Fatalf("rows %d, unreadable %d, err %v; want 202, 2, nil", len(rows), unreadable, err)
+	}
+	if rows[0].Job != "j0" || rows[199].Job != "j199" || rows[200].Job != long || rows[201].Job != "last" {
+		t.Fatal("rows out of order or corrupted")
+	}
+	if _, _, err := a.ledgerRows(true); err == nil || !strings.Contains(err.Error(), "line 204") {
+		t.Fatalf("strict error = %v, want line 204", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if rows, unreadable, err := a.ledgerRows(true); rows != nil || unreadable != 0 || err != nil {
+		t.Fatalf("missing ledger: %v %d %v", rows, unreadable, err)
+	}
+}
+
+// TestWorkerHoldsItsLeaseWhileResearching runs a real worker on a codex that
+// waits, and checks the lease before and after the worker ends.
+func TestWorkerHoldsItsLeaseWhileResearching(t *testing.T) {
+	a := app{state: t.TempDir()}
+	workerEnv(t)
+	started, release := filepath.Join(a.state, "started"), filepath.Join(a.state, "release")
+	t.Setenv("SUBCONSCIOUS_CODEX_BIN", workerScript(t, fmt.Sprintf(`while [ "$1" != "-o" ]; do shift; done
+cat >/dev/null
+: > '%s'
+while [ ! -e '%s' ]; do sleep 0.02; done
+printf '%%s' '{"repeats":false,"useful":false,"kind":"","claim":"","action":"","sources":[]}' > "$2"`, started, release)))
+	runDir := filepath.Join(a.state, "runs", "leased")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(filepath.Join(runDir, "job.json"), job{ID: "leased", Session: "s1", Prompt: "Research this."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, workerLease), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- a.runWorker(runDir) }()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("codex never started")
+		}
+	}
+	running := a.workerRunning("leased")
+	if err := os.WriteFile(release, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !running {
+		t.Error("a researching worker held no lease")
+	}
+	if a.workerRunning("leased") {
+		t.Error("a finished worker still holds its lease")
+	}
+}
+
+// TestHookCreatesTheLeaseItsWorkerHolds: the worker opens the lease and never
+// creates it, so a hook that left it out would silently bring the pile-up back.
+func TestHookCreatesTheLeaseItsWorkerHolds(t *testing.T) {
+	h := newHookHarness(t)
+	hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+	runs, err := filepath.Glob(filepath.Join(h.a.state, "runs", "*"))
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("the prompt started no research: %v", err)
+	}
+	for _, runDir := range runs {
+		lease, err := holdWorkerLease(runDir)
+		if err != nil {
+			t.Fatalf("worker cannot hold the lease of %s: %v", filepath.Base(runDir), err)
+		}
+		lease.Close()
+	}
+}
