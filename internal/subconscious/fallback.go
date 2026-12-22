@@ -69,11 +69,14 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 	} else {
 		var answer []byte
 		answer, codexErr = runCodex(runDir, task, schema, allowSearch, cwd, option)
-		if retrying && !errors.Is(codexErr, errCodexLimited) {
-			_ = os.Remove(filepath.Join(state, codexOutageFile))
-		}
 		path := filepath.Join(runDir, "codex.log")
 		call.Usage = lastUsage(path)
+		seen := readCodexLog(path)
+		worked := call.Usage != nil || seen.worked
+		limited := seen.limited || errors.Is(codexErr, errCodexLimited)
+		if retrying && (codexErr == nil || worked && !limited) {
+			_ = os.Remove(filepath.Join(state, codexOutageFile))
+		}
 		call.Bills = []pricedCall{codexBill(path, call.Model, call.Usage, book, started)}
 		if codexErr == nil || fallback == "" {
 			return answer, call, codexErr
@@ -83,7 +86,7 @@ func runModel(state, runDir, task, schema string, allowSearch bool, cwd string, 
 			noteCodexOut(state)
 		}
 		if errors.Is(codexErr, errCodexStart) ||
-			errors.Is(codexErr, errCodexLimited) && call.Usage == nil && !readCodexLog(path).worked {
+			errors.Is(codexErr, errCodexLimited) && !worked {
 			call.Bills = nil // refused before any tokens were used
 		}
 	}

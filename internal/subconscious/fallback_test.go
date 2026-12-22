@@ -428,7 +428,7 @@ func TestOneCallRetriesCodexAfterTheOutage(t *testing.T) {
 }
 
 func TestCodexIsBackWhenTheRetryIsNotLimited(t *testing.T) {
-	for name, codex := range map[string]string{"answered": `printf '{}' > "$FAKE_RUN_DIR/answer.json"`, "failed": "exit 7"} {
+	for name, codex := range map[string]string{"answered": `printf '{}' > "$FAKE_RUN_DIR/answer.json"`, "failed after work": `echo '{"type":"item.completed","item":{}}'; exit 7`} {
 		t.Run(name, func(t *testing.T) {
 			state, runDir, seen := fallbackEnv(t, codex, claudeSuccess)
 			record := filepath.Join(state, codexOutageFile)
@@ -445,6 +445,32 @@ func TestCodexIsBackWhenTheRetryIsNotLimited(t *testing.T) {
 			}
 			if codex := calls(t, filepath.Join(seen, "codex")); codex != 2 {
 				t.Fatalf("Codex ran %d times, want 2", codex)
+			}
+		})
+	}
+}
+
+func TestRetryThatNeverReachedTheModelKeepsTheOutage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		codex  string
+		option codexOptions
+	}{
+		"tool listing fails": {"exit 3", codexOptions{noTools: true}},
+		"exits at once":      {"exit 7", codexOptions{}},
+		"killed":             {"kill -9 $$", codexOptions{}},
+		"times out":          {"exec sleep 60", codexOptions{timeout: time.Second}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state, runDir, seen := fallbackEnv(t, tc.codex, claudeSuccess)
+			if err := writeJSON(filepath.Join(state, codexOutageFile), codexOutage{nowSeconds() - 1}); err != nil {
+				t.Fatal(err)
+			}
+			_, _, _ = runModel(state, runDir, "judge", judgeSchema, false, "", tc.option)
+			if _, call, err := runModel(state, runDir, "judge", judgeSchema, false, "", codexOptions{}); err != nil || call.Model != defaultFallbackModel {
+				t.Fatalf("call = %#v (%v)", call, err)
+			}
+			if codex := calls(t, filepath.Join(seen, "codex")); codex != 1 {
+				t.Fatalf("Codex ran %d times, want 1", codex)
 			}
 		})
 	}

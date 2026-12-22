@@ -356,6 +356,7 @@ not start, the same task goes to `claude -p` with Claude Sonnet 5.6, inside the 
 
 - A usage limit is acted on at once, and a 429 after five seconds without progress, instead of waiting out
   Codex's retries. For the next ten minutes calls go straight to Claude; then one call tries Codex again.
+  If that call does not reach the model, Codex is skipped for another ten minutes.
 - A timeout, a stopped run or an unusable answer does not start Claude.
 - Claude uses your own Claude login, not the session that started the hook. It loads no settings, hooks,
   memory files or other MCP servers. It can read the project, run read-only commands and search the web, but

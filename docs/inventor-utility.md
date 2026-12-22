@@ -40,7 +40,8 @@ charged once. Use a price card only when the reported categories support its rat
 
 Fallback, tuning and inventor calls run on Claude Code and record the cost it reports for each model,
 with basis `api`. They need no rate row, and a call without a reported cost stays unknown. The inventor
-still needs an `api` row for its model before it reserves budget.
+still needs an `api` row for its model before it reserves budget. A state directory with inventor calls
+recorded under `quota_estimate` stays paused, because its budget cannot change basis.
 
 Codex calls without a reported serving model stay unknown in dollars by default. Set
 `"price_unreported_as_requested": true` on a rate row to price them as the requested model instead.
