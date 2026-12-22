@@ -296,6 +296,14 @@ func (a app) workerRunning(job string) bool {
 	return err == nil && !locked
 }
 
+// slotExpired reports whether a research slot last written at modified no longer
+// stands for a running worker. On a loaded machine a worker outlives the slot's
+// lifetime; treating it as gone starts another worker and loads the machine
+// further, and settles its cost as unknown.
+func (a app) slotExpired(modified time.Time, job string) bool {
+	return time.Since(modified) > runningLockTTL() && !a.workerRunning(job)
+}
+
 func (a app) liveLocks() map[string]bool {
 	dir := filepath.Join(a.state, "running")
 	entries, _ := os.ReadDir(dir)
@@ -320,9 +328,7 @@ func (a app) liveLocks() map[string]bool {
 			continue
 		}
 		lock, lockErr := readRunningLock(path)
-		// On a loaded machine a worker outlives the lock's lifetime. Freeing its
-		// slot then starts another worker and loads the machine further.
-		old := time.Since(info.ModTime()) > runningLockTTL() && (lockErr != nil || !a.workerRunning(lock.Job))
+		old := a.slotExpired(info.ModTime(), lock.Job)
 		gone := lockErr == nil && lock.PID > 0 && processGone(lock.PID)
 		if old || gone {
 			if os.Remove(path) == nil {

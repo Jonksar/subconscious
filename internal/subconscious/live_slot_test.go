@@ -177,3 +177,62 @@ func TestHookCreatesTheLeaseItsWorkerHolds(t *testing.T) {
 		lease.Close()
 	}
 }
+
+func noWorker(string) bool { return false }
+
+// TestSlowWorkerIsStillInProgressEverywhere: every reader of a slot's age agrees
+// that a worker holding its lease is running.
+func TestSlowWorkerIsStillInProgressEverywhere(t *testing.T) {
+	a := app{state: t.TempDir()}
+	slot, runDir := agedSlot(t, a.state, "session.lock", "slow")
+	old := time.Now().Add(-runningLockTTL() - time.Hour)
+	if err := writeJSON(slot, runningLock{PID: os.Getpid(), Job: "slow", Group: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(slot, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, workerLease), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	rows := []ledgerRow{{Event: "started", Job: "slow", Session: "session", Prompt: "Slow question", Agent: "research", At: 1}}
+	lease, err := holdWorkerLease(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.liveGroup("session", "g") {
+		t.Error("a running sibling counts as gone")
+	}
+	if got := sharedAwareness(rows, "session", "/project", "self", 1e6, a.workerRunning); !strings.Contains(got, "Slow question") {
+		t.Errorf("running research is not announced: %q", got)
+	}
+	lease.Close()
+	if a.liveGroup("session", "g") {
+		t.Error("a finished sibling still counts")
+	}
+	if got := sharedAwareness(rows, "session", "/project", "self", 1e6, a.workerRunning); got != "" {
+		t.Errorf("finished research is still announced: %q", got)
+	}
+}
+
+// TestSettleWaitsForASlowWorker: a settled row is final, so settling while a
+// slow worker still runs would record its cost as unknown for good.
+func TestSettleWaitsForASlowWorker(t *testing.T) {
+	f, _ := ruleFixture(t)
+	f.rows(started("slow", "research", "prompt", "", "g-slow", settleT+200))
+	_, runDir := agedSlot(t, f.a.state, agentLock("s1", "research"), "slow")
+	if err := os.WriteFile(filepath.Join(runDir, workerLease), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := holdWorkerLease(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := outcomesBy(settlementCLI(t, f, false))["system_cost "]; row != nil {
+		t.Errorf("settled while the worker was running: %v", row)
+	}
+	lease.Close()
+	if row := outcomesBy(settlementCLI(t, f, false))["system_cost "]; row == nil {
+		t.Error("never settled after the worker ended")
+	}
+}
