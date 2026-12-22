@@ -492,6 +492,10 @@ func (a app) startAgent(j job) (bool, string, error) {
 		_ = os.RemoveAll(runDir)
 		return false, "", err
 	}
+	// The worker locks this file for its life. Without it the slot frees on time.
+	if lease, err := os.OpenFile(filepath.Join(runDir, workerLease), os.O_CREATE|os.O_WRONLY, 0o666); err == nil {
+		lease.Close()
+	}
 	started, err := a.startDetached("worker", runDir, agentLock(j.Session, j.Agent), a.spawn, runningLock{Job: j.ID, Group: j.Group})
 	if !started {
 		finishErr := a.publishContract(contractPublication{Rows: []map[string]any{failed(err)}})

@@ -415,7 +415,7 @@ func (a app) research(j job, runDir string) outcome {
 		cwd = *j.Cwd
 	}
 	j.record = researchRecord(rows, agentName(j.Agent), cwd)
-	j.awareness = sharedAwareness(rows, j.Session, cwd, j.ID, nowSeconds())
+	j.awareness = sharedAwareness(rows, j.Session, cwd, j.ID, nowSeconds(), a.slotExpired)
 	return research(j, runDir)
 }
 
@@ -503,6 +503,9 @@ func lastUsage(path string) map[string]json.RawMessage {
 }
 
 func (a app) runWorker(runDir string) error {
+	if lease, err := holdWorkerLease(runDir); err == nil {
+		defer lease.Close()
+	}
 	// Wait for the starting hook to publish the child's PID and the started row.
 	stateLock, err := a.lockState()
 	if err != nil {

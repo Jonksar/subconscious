@@ -375,7 +375,7 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 		path := filepath.Join(a.state, "running", agentLock(s, agent[job]))
 		lock, err := readRunningLock(path)
 		info, statErr := os.Stat(path)
-		if !j.finished && err == nil && statErr == nil && time.Since(info.ModTime()) <= runningLockTTL() && (lock.Job == "" || lock.Job == job) && (lock.PID <= 0 || !processGone(lock.PID)) {
+		if !j.finished && err == nil && statErr == nil && !a.slotExpired(time.Since(info.ModTime()), lock.Job) && (lock.Job == "" || lock.Job == job) && (lock.PID <= 0 || !processGone(lock.PID)) {
 			pending[job] = "research"
 		}
 		if !terminal[job] {

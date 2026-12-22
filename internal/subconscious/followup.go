@@ -357,7 +357,7 @@ func (a app) followupSlotStatus(path string) (owner runningLock, pending, counte
 		return record, !errors.Is(err, os.ErrNotExist), false
 	}
 	defer file.Close()
-	locked, err := tryLockExclusive(file)
+	locked, err := tryLockShared(file)
 	return record, err != nil || !locked, false
 }
 

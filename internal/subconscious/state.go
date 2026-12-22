@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -264,6 +265,45 @@ func parallelLimit() int { return envInt("SUBCONSCIOUS_MAX_PARALLEL", 4) }
 
 func runningLockTTL() time.Duration { return researchTimeout() + 120*time.Second }
 
+// workerLease is the file in a worker's run directory that the hook creates and
+// the worker keeps locked for its whole life. The system releases the lock when the process ends, however
+// it ends, so unlike a PID it cannot name some later process.
+const workerLease = "worker.lease"
+
+func holdWorkerLease(runDir string) (*os.File, error) {
+	file, err := os.OpenFile(filepath.Join(runDir, workerLease), os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockExclusive(file); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// workerRunning reports whether the worker of job still holds its lease.
+func (a app) workerRunning(job string) bool {
+	if job == "" || job != safeSession(job) {
+		return false
+	}
+	file, err := os.OpenFile(filepath.Join(a.state, "runs", job, workerLease), os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	locked, err := tryLockShared(file) // shared, or two probes would each see a worker
+	return err == nil && !locked
+}
+
+// slotExpired reports whether a research slot of this age no longer
+// stands for a running worker. On a loaded machine a worker outlives the slot's
+// lifetime; treating it as gone starts another worker and loads the machine
+// further, and settles its cost as unknown.
+func (a app) slotExpired(age time.Duration, job string) bool {
+	return age > runningLockTTL() && !a.workerRunning(job)
+}
+
 func (a app) liveLocks() map[string]bool {
 	dir := filepath.Join(a.state, "running")
 	entries, _ := os.ReadDir(dir)
@@ -287,15 +327,15 @@ func (a app) liveLocks() map[string]bool {
 		if err != nil {
 			continue
 		}
-		pid, pidErr := lockPID(path)
-		old := time.Since(info.ModTime()) > runningLockTTL()
-		gone := pidErr == nil && pid > 0 && processGone(pid)
+		lock, lockErr := readRunningLock(path)
+		old := a.slotExpired(time.Since(info.ModTime()), lock.Job)
+		gone := lockErr == nil && lock.PID > 0 && processGone(lock.PID)
 		if old || gone {
 			if os.Remove(path) == nil {
 				continue
 			}
 		}
-		if pidErr == nil {
+		if lockErr == nil {
 			live[entry.Name()] = true
 		}
 	}
@@ -516,17 +556,61 @@ func (a app) readLedgerStrict() ([]ledgerRow, error) {
 	return rows, err
 }
 
+// countLines returns the bytes of file from its start and the lines they hold,
+// the unterminated last one included.
+func countLines(file io.Reader) (size int64, lines int, err error) {
+	buffer := make([]byte, 1<<20)
+	for {
+		n, err := file.Read(buffer)
+		size += int64(n)
+		lines += bytes.Count(buffer[:n], []byte("\n"))
+		if err == io.EOF {
+			return size, lines + 1, nil
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+}
+
 func (a app) ledgerRows(strict bool) ([]ledgerRow, int, error) {
-	data, err := os.ReadFile(filepath.Join(a.state, "ledger.jsonl"))
+	file, err := os.Open(filepath.Join(a.state, "ledger.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, 0, nil
 	}
 	if err != nil {
 		return nil, 0, err
 	}
-	var rows []ledgerRow
+	defer file.Close()
+	// Several workers read a ledger of over 100 MB at once. Count its lines, then
+	// decode them one at a time, instead of holding the text and growing the rows.
+	size, count, err := countLines(file)
+	if err != nil {
+		return nil, 0, err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, err
+	}
+	rows := make([]ledgerRow, 0, count)
+	reader := bufio.NewReaderSize(io.LimitReader(file, size), 1<<20)
+	var line []byte
 	i, unreadable := 0, 0
-	for line := range bytes.SplitSeq(data, []byte("\n")) {
+	for more := true; more; {
+		line = line[:0]
+		for {
+			part, err := reader.ReadSlice('\n')
+			line = append(line, part...)
+			if err == nil {
+				break
+			}
+			if err == io.EOF {
+				more = false
+				break
+			}
+			if err != bufio.ErrBufferFull {
+				return nil, 0, err
+			}
+		}
 		i++
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue

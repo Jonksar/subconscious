@@ -134,7 +134,7 @@ func (a app) liveGroup(session, group string) bool {
 			continue
 		}
 		info, err := entry.Info()
-		if err == nil && time.Since(info.ModTime()) <= researchTimeout()+120*time.Second && (lock.PID <= 0 || !processGone(lock.PID)) {
+		if err == nil && !a.slotExpired(time.Since(info.ModTime()), lock.Job) && (lock.PID <= 0 || !processGone(lock.PID)) {
 			return true
 		}
 	}

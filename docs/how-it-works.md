@@ -125,10 +125,10 @@ verdicts across all sub-minds, with claim excerpts.
 Merged notes are excluded from both the current notes and settled verdicts in this snapshot.
 
 A separate **Research already in flight** section includes the requests, wake reasons and triggers of
-other unfinished jobs in the session, within the research timeout plus two minutes. Sub-minds use it to
-avoid duplicating research. Neither section refreshes during the run. Their text is data for deciding
-whether the finding adds anything. An answer with `repeats` set to true sends no note, even if it also
-sets `useful` to true.
+other unfinished jobs in the session. A job is listed for the research timeout plus two minutes, and for
+longer while its worker is still running. Sub-minds use it to avoid duplicating research. Neither
+section refreshes during the run. Their text is data for deciding whether the finding adds anything. An
+answer with `repeats` set to true sends no note, even if it also sets `useful` to true.
 
 If an interrupted delivery leaves a claimed note without a receipt, a detached recovery command checks
 the ledger before that note becomes eligible again. The same detached command expires stale notes;
