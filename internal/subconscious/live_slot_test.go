@@ -247,7 +247,35 @@ func TestWorkerTakesItsLeaseAfterAProbe(t *testing.T) {
 	}
 }
 
-func noWorker(string) bool { return false }
+// TestProbesDoNotLookLikeAnOverdueFollowup: only the follow-up's own worker
+// keeps an overdue slot pending, and it never counts towards the limit.
+func TestProbesDoNotLookLikeAnOverdueFollowup(t *testing.T) {
+	a := app{state: t.TempDir()}
+	slot, runDir := agedSlot(t, a.state, followupLock("session", "research"), "done")
+	path := filepath.Join(runDir, "followup.json")
+	if err := os.WriteFile(path, []byte("{}"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name    string
+		lock    func(*os.File) (bool, error)
+		pending bool
+	}{{"worker", tryLockExclusive, true}, {"probe", tryLockShared, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			file, err := os.OpenFile(path, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if locked, err := c.lock(file); err != nil || !locked {
+				t.Fatalf("lock: %v %v", locked, err)
+			}
+			if _, pending, counted := a.followupSlotStatus(slot); pending != c.pending || counted {
+				t.Errorf("pending %v, counted %v; want %v, false", pending, counted, c.pending)
+			}
+		})
+	}
+}
 
 // TestSlowWorkerIsStillInProgressEverywhere: every reader of a slot's age agrees
 // that a worker holding its lease is running.
@@ -272,14 +300,14 @@ func TestSlowWorkerIsStillInProgressEverywhere(t *testing.T) {
 	if !a.liveGroup("session", "g") {
 		t.Error("a running sibling counts as gone")
 	}
-	if got := sharedAwareness(rows, "session", "/project", "self", 1e6, a.workerRunning); !strings.Contains(got, "Slow question") {
+	if got := sharedAwareness(rows, "session", "/project", "self", 1e6, a.slotExpired); !strings.Contains(got, "Slow question") {
 		t.Errorf("running research is not announced: %q", got)
 	}
 	lease.Close()
 	if a.liveGroup("session", "g") {
 		t.Error("a finished sibling still counts")
 	}
-	if got := sharedAwareness(rows, "session", "/project", "self", 1e6, a.workerRunning); got != "" {
+	if got := sharedAwareness(rows, "session", "/project", "self", 1e6, a.slotExpired); got != "" {
 		t.Errorf("finished research is still announced: %q", got)
 	}
 }

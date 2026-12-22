@@ -415,7 +415,7 @@ func (a app) research(j job, runDir string) outcome {
 		cwd = *j.Cwd
 	}
 	j.record = researchRecord(rows, agentName(j.Agent), cwd)
-	j.awareness = sharedAwareness(rows, j.Session, cwd, j.ID, nowSeconds(), a.workerRunning)
+	j.awareness = sharedAwareness(rows, j.Session, cwd, j.ID, nowSeconds(), a.slotExpired)
 	return research(j, runDir)
 }
 

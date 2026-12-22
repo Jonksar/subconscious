@@ -5,15 +5,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
-// running reports whether a job past its slot's lifetime still has its worker.
-func sharedAwareness(rows []ledgerRow, session, cwd, jobID string, now float64, running func(job string) bool) string {
+// expired reports whether a job started this long ago no longer has a running worker.
+func sharedAwareness(rows []ledgerRow, session, cwd, jobID string, now float64, expired func(age time.Duration, job string) bool) string {
 	var notes, lessons, active []ledgerRow
 	for _, j := range ledgerJobs(rows) {
 		if j.Start != nil && j.Start.Job != jobID && session != "" && j.Start.Session == session &&
 			j.Finished == nil && j.Delivered == nil && j.Review == nil && j.Expired == nil &&
-			(now-j.Start.At <= runningLockTTL().Seconds() || running(j.Start.Job)) {
+			!expired(time.Duration((now-j.Start.At)*float64(time.Second)), j.Start.Job) {
 			active = append(active, *j.Start)
 		}
 		note := j.Finished
