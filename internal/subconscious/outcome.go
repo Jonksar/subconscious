@@ -224,7 +224,7 @@ func newSettleIndex(in settleInput) *settleIndex {
 			x.accepts[row.Task] = append(x.accepts[row.Task], row)
 		case "outcome_settled":
 			// An outcome settled under older logic is settled again.
-			x.written[outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)] = row.extra.Logic >= settleLogic
+			x.written[outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)] = row.extra.stands(row.Kind)
 		}
 	}
 	for _, c := range x.clusters {
@@ -1061,7 +1061,14 @@ func (x *settleIndex) closed(c *settleCluster) bool {
 // append-only, so the outcome is written again and the later row stands.
 // Optional dashboard subtotals must not reopen v4 outcomes: their original
 // transcripts may no longer be available.
-const settleLogic = 4
+// Logic 5 matches pull requests whose commits were rewritten after the task was
+// first seen, so it reopens only v4 acceptance outcomes with unreported tasks.
+const settleLogic = 5
+
+// stands reports whether an outcome needs no settling under the current logic.
+func (e settleExtra) stands(kind string) bool {
+	return e.Logic >= settleLogic || e.Logic == 4 && !(strings.HasSuffix(kind, "_acceptance") && e.MissingTasks > 0)
+}
 
 // supersededEvent replaces the event of an outcome row a later row replaced.
 const supersededEvent = "outcome_superseded"

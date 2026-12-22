@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -126,6 +127,15 @@ func checkAcceptance(r commandRunner, repo, branch, base, head string, started f
 	if !rest(&prs, "repos/"+slug+"/pulls", "head="+owner+":"+branch, "base="+base, "state=all") {
 		return acceptanceResult{}, unavailable
 	}
+	// A rebase or an amend, as a release gate makes, gives the recorded commit
+	// a new hash but keeps its author and author time.
+	recorded := sync.OnceValue(func() string {
+		out, code, err := git(5*time.Second, "show", "-s", "--format=%at %ae", head)
+		if err != nil || code != 0 {
+			return ""
+		}
+		return strings.TrimSpace(string(out))
+	})
 	result := acceptanceResult{}
 	matched := false
 	for _, pr := range prs {
@@ -140,13 +150,20 @@ func checkAcceptance(r commandRunner, repo, branch, base, head string, started f
 		}
 		if !related { // only now is the pull request's own commit list needed
 			var commits []struct {
-				SHA string `json:"sha"`
+				SHA    string `json:"sha"`
+				Commit struct {
+					Author struct {
+						Date  time.Time `json:"date"`
+						Email string    `json:"email"`
+					} `json:"author"`
+				} `json:"commit"`
 			}
 			if !rest(&commits, fmt.Sprintf("repos/%s/pulls/%d/commits", slug, pr.Number)) {
 				return acceptanceResult{}, unavailable
 			}
 			for _, commit := range commits {
-				related = related || commit.SHA == head
+				author := commit.Commit.Author
+				related = related || commit.SHA == head || fmt.Sprintf("%d %s", author.Date.Unix(), author.Email) == recorded()
 			}
 		}
 		if !related {
