@@ -10,7 +10,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -791,19 +790,14 @@ func chiSquareUniformP(ranks []int) float64 {
 // gave .72, and on the 500 it ranged from .014 to .49 with the stretch of the
 // chains ranked, so the test ranks all 1,500.
 func TestModelSimulationBasedCalibration(t *testing.T) {
+	// The full run only: 500 data sets of 120 clusters against 86-94% coverage.
+	// A reduced run in make test took a third of the suite's time. A change to
+	// the model or sampler runs make test-slow (CONTRIBUTING.md).
+	if !slowModelTests() {
+		t.Skip("set SUBCONSCIOUS_SLOW_TESTS=1")
+	}
 	t.Parallel()
-	// make test runs a reduced size, 40 data sets of 60 clusters, against the
-	// two-sided 99% binomial band of 90% coverage for its interval count; the
-	// full run (SUBCONSCIOUS_SLOW_TESTS=1) is 500 data sets of 120 clusters
-	// against 86-94%.
-	n, clusters := 40, 60
-	if v := os.Getenv("SBC_N"); v != "" {
-		n, _ = strconv.Atoi(v)
-	}
-	if slowModelTests() {
-		n, clusters = 500, 120
-	}
-	res := calibrationRun(t, n, clusters)
+	res := calibrationRun(t, 500, 120)
 	t.Logf("%d fits, %d failures, %.1fs", res.fits, res.failures, res.elapsed.Seconds())
 	if res.failures*50 >= res.attempts {
 		t.Errorf("%d of %d fits failed, limit under 2%%", res.failures, res.attempts)
@@ -838,11 +832,6 @@ func TestModelSimulationBasedCalibration(t *testing.T) {
 		}
 		coverage := float64(res.covered[q]) / float64(total)
 		lo, hi := 0.86, 0.94
-		if !slowModelTests() {
-			// A reduced run: the two-sided 99% binomial band of 90% coverage.
-			sd := math.Sqrt(0.9 * 0.1 / float64(total))
-			lo, hi = 0.9-2.58*sd, 0.9+2.58*sd
-		}
 		t.Logf("%s 90%% interval coverage %.1f%% over %d intervals, band [%.3f, %.3f]", q, 100*coverage, total, lo, hi)
 		if coverage < lo || coverage > hi {
 			t.Errorf("%s 90%% interval coverage %.3f outside [%.3f, %.3f]", q, coverage, lo, hi)
@@ -944,7 +933,8 @@ func TestRegroupedModelGivesPinnedDraws(t *testing.T) {
 				t.Errorf("%s: digest %q, want %q", name, got[name], want[name])
 			}
 		}
-		t.Fatalf("draws differ from the pinned model (%d quantities, want %d)", len(got), len(want))
+		t.Fatalf("draws differ from the pinned model (%d quantities, want %d); a model change re-pins these after make test-slow passes",
+			len(got), len(want))
 	}
 }
 

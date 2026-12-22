@@ -54,7 +54,9 @@ change.
 - **Evidence.** For a behaviour change: the ledger rows, `subconscious stats` output or eval results that
   show the problem and the improvement. For a bug: the failing test first.
 - **Passing checks.** `make test` and `go test -race ./...`. There is no hosted CI; the checks run on your
-  machine and you paste the result.
+  machine and you paste the result. A change to the model or sampler (`design.go`, `estimate.go`,
+  `estimate_spend.go`, `logistic.go`, `sampler.go`) also needs `make test-slow`, which runs the full-size
+  calibration checks that `make test` skips. It takes hours.
 
 ## Changes to research instructions or the task template need evals
 
@@ -92,6 +94,7 @@ that "reads better" without these numbers is not accepted.
 
 ```bash
 make test        # statistical-domain lint, go vet and go test
+make test-slow   # full-size statistical checks; needed for model or sampler changes
 make install     # build into ~/.local/bin
 subconscious research "a prompt to try"    # run the researcher in the foreground
 subconscious log                           # what it did and why

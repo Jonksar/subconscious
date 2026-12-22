@@ -66,8 +66,8 @@ arm-dependent. The checks slice reuses it.
 - An unknown operating cost gives an unknown $U_r$ and a known $G_r$.
 - Same seed, same draws.
 
-`make test` runs reduced statistical sizes by default; `SUBCONSCIOUS_SLOW_TESTS=1` enables the
-full-size checks. Report the full-size results.
+`make test` runs reduced statistical sizes and skips simulation-based calibration; `make test-slow`
+(`SUBCONSCIOUS_SLOW_TESTS=1`) runs the full-size checks. Report the full-size results.
 
 ## Live check (run by the orchestrator)
 

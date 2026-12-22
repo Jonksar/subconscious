@@ -1,4 +1,4 @@
-.PHONY: build lint test install release-clean release-build release
+.PHONY: build lint test test-slow install release-clean release-build release
 
 PKG = github.com/Jonksar/subconscious/internal/subconscious
 # A release build needs VERSION=vX.Y.Z. Source builds stay "dev" and never update themselves.
@@ -19,6 +19,11 @@ test: lint
 	GOOS=linux go vet ./...
 	GOOS=windows go vet ./...
 	go test -timeout=90m -parallel=1 ./...
+
+# Full-size statistical checks, simulation-based calibration included (hours).
+# Run after any change to the model or sampler.
+test-slow: lint
+	SUBCONSCIOUS_SLOW_TESTS=1 go test -timeout=6h -parallel=1 ./...
 
 install:
 	mkdir -p "$(HOME)/.local/bin"
