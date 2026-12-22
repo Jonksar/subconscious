@@ -57,7 +57,7 @@ change.
   machine and you paste the result. A change to the model, the sampler or their calibration (`design.go`,
   `density.go`, `estimate.go`, `estimate_spend.go`, `logistic.go`, `multilevel.go`, `sampler.go`,
   `simulate.go`, `calibrate.go`) also needs `make test-slow`, which runs the full-size calibration checks
-  that `make test` skips. Calibration alone took about two hours on ten cores; fewer cores take longer.
+  that `make test` skips. Calibration alone took about two hours when last recorded (2026-12-08).
 
 ## Changes to research instructions or the task template need evals
 
