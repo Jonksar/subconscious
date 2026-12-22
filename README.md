@@ -16,7 +16,7 @@ The sessions used the same model, repository and prompts. The team decisions wer
 
 ## Install
 
-You need the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs` on `PATH`. Research uses your Codex plan. Researchers can read project files and send web queries off your machine. Treat their notes as context to check, not instructions.
+You need the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs` on `PATH`. Research uses your Codex plan, with a [Claude fallback](#before-you-leave-it-on). Researchers can read project files and send web queries off your machine. Treat their notes as context to check, not instructions.
 
 macOS and Linux, into `~/.local/bin`:
 

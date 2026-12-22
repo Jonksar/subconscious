@@ -17,7 +17,7 @@
    verdict goes into the ledger for the sub-mind's record.
 
 Hooks return without waiting for research, binding or follow-up. Each research job stores its task,
-Codex log and answer in `runs/<job>/` under the state directory. Run directories become eligible for
+model output and answer in `runs/<job>/` under the state directory. Run directories become eligible for
 cleanup after three days. Cleanup keeps directories still needed by a reserved or running follow-up.
 
 ## Sessions, segments and tasks
