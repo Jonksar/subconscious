@@ -54,9 +54,10 @@ change.
 - **Evidence.** For a behaviour change: the ledger rows, `subconscious stats` output or eval results that
   show the problem and the improvement. For a bug: the failing test first.
 - **Passing checks.** `make test` and `go test -race ./...`. There is no hosted CI; the checks run on your
-  machine and you paste the result. A change to the model or sampler (`design.go`, `estimate.go`,
-  `estimate_spend.go`, `logistic.go`, `sampler.go`) also needs `make test-slow`, which runs the full-size
-  calibration checks that `make test` skips. It takes hours.
+  machine and you paste the result. A change to the model, the sampler or their calibration (`design.go`,
+  `density.go`, `estimate.go`, `estimate_spend.go`, `logistic.go`, `multilevel.go`, `sampler.go`,
+  `simulate.go`, `calibrate.go`) also needs `make test-slow`, which runs the full-size calibration checks
+  that `make test` skips. Calibration alone took about two hours on ten cores; fewer cores take longer.
 
 ## Changes to research instructions or the task template need evals
 

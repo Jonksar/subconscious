@@ -556,7 +556,7 @@ func calibrationRun(t *testing.T, n, clusters int) calibrationResult {
 		if err != nil {
 			return repResult{err: err}
 		}
-		// Production chains in both sizes: shorter chains reject fits whose
+		// Production chains: shorter chains reject fits whose
 		// scale terms mix slowly, and a rejection that depends on the truth
 		// would bias the calibration of the fits kept.
 		o := defaultModelOptions()
