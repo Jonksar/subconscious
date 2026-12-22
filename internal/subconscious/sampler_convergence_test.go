@@ -2,9 +2,76 @@ package subconscious
 
 import (
 	"math"
+	"math/rand/v2"
 	"strings"
 	"testing"
+	"time"
 )
+
+// overflowingNormal is a standard normal whose density overflows to +Inf
+// beyond ±2.5, as the cost model's does when a residual sd nears zero.
+type overflowingNormal struct{}
+
+func (overflowingNormal) dim() int { return 1 }
+
+func (overflowingNormal) logp(q, grad []float64) float64 {
+	grad[0] = -q[0]
+	if math.Abs(q[0]) > 2.5 {
+		return math.Inf(1)
+	}
+	return -0.5 * q[0] * q[0]
+}
+
+// returnsWithin fails the test when f is still running after a generous limit:
+// the defects these tests cover looped for ever.
+func returnsWithin(t *testing.T, limit time.Duration, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(limit):
+		t.Fatalf("sampler still running after %s", limit)
+	}
+}
+
+// TestSamplerRejectsOverflowedDensity: a +Inf log density is an overflow, not
+// an infinitely likely point, so no chain may move there.
+func TestSamplerRejectsOverflowedDensity(t *testing.T) {
+	returnsWithin(t, 30*time.Second, func() {
+		results, err := sampleChains(func() logDensity { return overflowingNormal{} },
+			func(rng *rand.Rand, q []float64) { q[0] = rng.Float64() - 0.5 },
+			samplerOptions{chains: 4, warmup: 300, draws: 300, targetAccept: 0.8, maxDepth: 10, seed: 1})
+		if err != nil {
+			t.Errorf("sampling failed: %v", err)
+			return
+		}
+		for c, r := range results {
+			if len(r.draws) != 300 || math.IsNaN(r.stepSize) {
+				t.Errorf("chain %d: %d draws, step size %v", c, len(r.draws), r.stepSize)
+			}
+			for _, q := range r.draws {
+				if !(math.Abs(q[0]) <= 2.5) {
+					t.Errorf("chain %d kept overflowed draw %v", c, q[0])
+					break
+				}
+			}
+		}
+	})
+}
+
+// TestStepSizeSearchStopsOnNaN: halving or doubling NaN stays NaN, so the
+// search must fail instead of repeating.
+func TestStepSizeSearchStopsOnNaN(t *testing.T) {
+	returnsWithin(t, 30*time.Second, func() {
+		c := newChain(correlatedNormal{}, rand.New(rand.NewPCG(1, 1)), samplerOptions{maxDepth: 10})
+		c.sample.lp = c.target.logp(c.sample.q, c.sample.g)
+		c.eps = math.NaN()
+		if err := c.initStepSize(); err == nil {
+			t.Error("a NaN step size was accepted")
+		}
+	})
+}
 
 func TestSamplerGatesUnreportedParameters(t *testing.T) {
 	independent := arChains(4, 500, 0, 3)
