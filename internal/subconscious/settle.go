@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -923,10 +924,14 @@ func (a app) settleCLI(args []string, out io.Writer) error {
 		return err
 	case len(args) == 1 && args[0] == a.state: // the detached run a hook started
 		defer os.Remove(filepath.Join(a.state, "running", settleLock))
+		// Nobody waits for this run, so it stays behind the user's own work.
+		runtime.GOMAXPROCS(min(2, runtime.GOMAXPROCS(0)))
 		run, err := a.settle(settleOptions{runner: execRunner{}}, io.Discard)
 		if err != nil {
 			return err
 		}
+		// Only now: hooks wait on the state lock that settle takes, and Unix cannot undo this.
+		lowerPriority()
 		return a.refreshAfterSettle(run, defaultReportOptions())
 	case len(args) == 2 && args[0] == "--reconcile":
 		days, err := strconv.Atoi(args[1])

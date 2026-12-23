@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	kernel32       = syscall.NewLazyDLL("kernel32.dll")
-	procLockFileEx = kernel32.NewProc("LockFileEx")
+	kernel32             = syscall.NewLazyDLL("kernel32.dll")
+	procLockFileEx       = kernel32.NewProc("LockFileEx")
+	procSetPriorityClass = kernel32.NewProc("SetPriorityClass")
 )
 
 const (
@@ -23,6 +24,8 @@ const (
 	processQueryLimited     = 0x1000
 
 	createNoWindow = 0x08000000
+
+	belowNormalPriority = 0x4000
 )
 
 // openStateLock opens the handle that lockState locks. Windows cannot lock a
@@ -91,6 +94,13 @@ func hideWindow(cmd *exec.Cmd) {
 	}
 	cmd.SysProcAttr.CreationFlags |= createNoWindow
 	cmd.SysProcAttr.HideWindow = true
+}
+
+// lowerPriority is best effort.
+func lowerPriority() {
+	if self, err := syscall.GetCurrentProcess(); err == nil {
+		_, _, _ = procSetPriorityClass.Call(uintptr(self), belowNormalPriority)
+	}
 }
 
 // signalExit never applies on Windows: processes end with an exit code.

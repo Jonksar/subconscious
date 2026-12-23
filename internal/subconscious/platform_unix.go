@@ -28,6 +28,10 @@ func detach(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true
 
 func hideWindow(*exec.Cmd) {}
 
+// lowerPriority is best effort. On Linux it covers the calling thread and the
+// threads it starts, not the whole process.
+func lowerPriority() { _ = syscall.Setpriority(syscall.PRIO_PROCESS, 0, 10) }
+
 // signalExit returns the negated signal number when the process was killed by a signal.
 func signalExit(exit *exec.ExitError) (int, bool) {
 	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
