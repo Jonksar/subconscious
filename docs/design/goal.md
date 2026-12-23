@@ -344,9 +344,8 @@ Incomplete outcomes stay in the model, each kind under one stated assumption.
   assumption is uninformative censoring: within an arm, given the cost so far and the features known
   before eligibility, a truncated window would have gone on like an untruncated one.
 - **Missing.** A cost outcome is missing if a step in its window can't be priced or its transcript
-  data is incomplete. One missing only for want of a price is settled again, in either arm, once every
-  step in its window has a price, if the step its reason names is still in the transcripts. A lost
-  subagent file that held only other steps is not detected, and the cost then settles too low. Missing task assignments affect only the figures defined in [[#Task]].
+  data is incomplete. One missing only for want of a price is settled again, in either arm, once the
+  price card has the rate, if every step it was built from is still in the transcripts. Missing task assignments affect only the figures defined in [[#Task]].
   Assumption: within an arm, given the features known before eligibility, a missing outcome is
   distributed like a complete one. The data can't check this, and cost has no natural upper bound,
   so worst-case bounds can't replace it.

@@ -31,7 +31,8 @@ kind, cluster, agent and stimulus, marking earlier rows `outcome_superseded` in 
 An ended outcome waiting for an active job's spend keeps its previous row until settlement can
 append the replacement. A cost row whose reason is `unpriced step` is replaced at the next settlement
 run after every step in its window has a price. Until then, or once the named step or a session's
-main transcript is gone, it stands.
+main transcript is gone, or fewer steps are left than its `window_steps`, it stands. Rows written
+before `window_steps` skip that last check.
 
 For every measured cluster that has closed or was cut by a collision or `learning_switched`:
 
@@ -68,7 +69,8 @@ end. Synthetic host messages are not calls. Without that proof it writes nothing
 blocking the fit. The outcome itself stays as written; the model and its checks leave it out, as
 [Missing Data](../../design/goal.md#missing-data) defines.
 
-`inputs` = SHA-256 over the ledger rows and step ids used, so a rerun on the same logs is
+`window_steps`, on cost rows only = the number of steps the row was built from; for `rule_cost` this
+includes the steps before eligibility. `inputs` = SHA-256 over the ledger rows and step ids used, so a rerun on the same logs is
 byte-identical and a changed input is detectable.
 
 ## Acceptance

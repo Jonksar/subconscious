@@ -306,10 +306,12 @@ func (run *settleRun) collect(x *settleIndex) {
 	}
 	for _, c := range x.clusters {
 		for _, o := range x.outcomes(c) {
-			// The step that lacked a price must still be there: a window that
-			// merely lost it would settle too low. Other steps lost with a
-			// subagent file are not detected.
-			late := x.written[o.key] && priced[x.unpriced[o.key]]
+			// The step that lacked a price must still be there, and no other may
+			// be lost: the window would settle too low. Rows from before
+			// window_steps, such as the 47 of 2026-12-22 and 2026-12-23 checked
+			// in a dry run, have only the named step to go by.
+			old := x.unpriced[o.key]
+			late := x.written[o.key] && priced[old.step]
 			switch {
 			case !o.ended || x.written[o.key] && (!late || o.waiting != ""):
 			case o.waiting != "":
@@ -318,8 +320,8 @@ func (run *settleRun) collect(x *settleIndex) {
 					"cluster": parts[1], "agent": parts[2], "stimulus": parts[3]})
 			default:
 				row := o.row()
-				if late && row["status"] == statusMissing {
-					break // something else in the window is still unknown
+				if late && (row["status"] == statusMissing || old.steps != nil && row["window_steps"].(int) < *old.steps) {
+					break // something else in the window is still unknown, or lost
 				}
 				run.rows = append(run.rows, row)
 				x.written[o.key] = true

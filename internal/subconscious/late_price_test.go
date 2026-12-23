@@ -1,6 +1,7 @@
 package subconscious
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,6 +107,86 @@ func TestSettleKeepsTheMissingRowWhenTheUnpricedStepIsGone(t *testing.T) {
 		}
 		if run, _ := f.settle(false, &fakeRunner{}); len(run.rows) != 0 {
 			t.Errorf("rate added %v: wrote %v without the step", added, run.rows)
+		}
+	}
+}
+
+// Losing a subagent file that held only priced steps must not settle the cost
+// without them, whether they fell before or after the rules became eligible.
+func TestSettleKeepsTheMissingRowWhenAPricedStepIsGone(t *testing.T) {
+	for name, at := range map[string]float64{"before eligibility": settleT + 50, "after eligibility": settleT + 300} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := ruleFixture(t)
+			f.files = map[string][]string{}
+			f.step("s1", "", "m1", settleT+200, "feat/a", .25, "new-model")
+			f.step("s1", "sub", "m3", at, "feat/a", 1, "m")
+			first, _ := f.settle(false, &fakeRunner{})
+			got := outcomesBy(first.rows)
+			for _, kind := range []string{"system_cost ", "rule_cost research", "rule_cost other"} {
+				if row := got[kind]; row["reason"] != "unpriced step m1" || row["window_steps"] != 2 {
+					t.Fatalf("%s = %v", kind, row)
+				}
+			}
+			if n, ok := got["system_acceptance "]["window_steps"]; ok {
+				t.Errorf("acceptance counts %v steps", n)
+			}
+			path := filepath.Join(f.root, "p", "s1", "subagents", "agent-sub.jsonl")
+			delete(f.files, path)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			lateRate(t)
+			if run, _ := f.settle(false, &fakeRunner{}); len(run.rows) != 0 {
+				t.Errorf("wrote %v without the subagent's step", run.rows)
+			}
+		})
+	}
+}
+
+func TestSettlePricesAMissingCostWithoutAStepCount(t *testing.T) {
+	f, _ := ruleFixture(t)
+	f.files = map[string][]string{}
+	f.step("s1", "", "m1", settleT+200, "feat/a", .25, "new-model")
+	f.settle(false, &fakeRunner{})
+	ledger := filepath.Join(f.a.state, "ledger.jsonl")
+	raw, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old strings.Builder
+	for line := range strings.Lines(string(raw)) {
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		delete(row, "window_steps")
+		if err := json.NewEncoder(&old).Encode(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(ledger, []byte(old.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lateRate(t)
+	late, _ := f.settle(false, &fakeRunner{})
+	got := outcomesBy(late.rows)
+	for _, kind := range []string{"system_cost ", "rule_cost research"} {
+		if got[kind]["status"] != statusComplete {
+			t.Errorf("%s = %v", kind, got[kind])
+		}
+		settleNear(t, kind, got[kind]["usd"], .5)
+	}
+}
+
+func TestSettleCountsZeroSteps(t *testing.T) {
+	f, _ := ruleFixture(t)
+	f.files = map[string][]string{}
+	f.step("s1", "", "m0", settleT+5, "main", 1, "m")
+	run, _ := f.settle(false, &fakeRunner{})
+	got := outcomesBy(run.rows)
+	for _, kind := range []string{"system_cost ", "rule_cost research"} {
+		if got[kind]["window_steps"] != 0 {
+			t.Errorf("%s = %v, want a count of 0", kind, got[kind])
 		}
 	}
 }
