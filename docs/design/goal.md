@@ -496,8 +496,9 @@ does subconscious change the cost of a **typical** cluster?
   percentage change in the geometric mean cost, in which every cluster counts the same.
 - **Clusters.** Only those assigned at $h = 0.5$ or more, so none that were already seen when this was written.
   A cluster without main-agent cost, answered or not, counts at \$2 plus its sub-mind spend, in both
-  arms. Nothing is left out after assignment, so a cluster that got no answer pulls the comparison
-  towards no change. The number of such clusters is shown per arm: if they differ much, distrust the reading.
+  arms. Nothing is left out after assignment, so when both arms have similar shares of such clusters
+  the comparison moves towards no change: at 18%, paid clusters 30% cheaper read as about 25%. Their number is
+  shown per arm. If the shares differ much, for instance because research used up the quota, distrust the reading.
 - **Missing cost.** An unknown main-agent cost lies anywhere from what was observed to \$10,000. When
   only sub-mind spend is unknown, the unpriced part is at most \$10; the largest fully priced spend in
   549 clusters was \$0.47. The interval allows for the worst case. A second interval over complete
@@ -505,7 +506,8 @@ does subconscious change the cost of a **typical** cluster?
 - **Interval.** The 95% interval holds however often it is read. Each cluster's $y$ is compared with
   $\ln 2$, close to the mean of the 442 earlier paid clusters (\$2.28), which removes variance. The
   reference is a constant: a running mean would move later clusters' scores whenever an earlier
-  cost settled late.
+  cost settled late. The guarantee over repeated looks also needs the \$10 limit on unpriced spend to
+  hold, and a settled cost never to fall below what was observed before.
 - **Reading it.** The typical session is cheaper with subconscious when the whole interval is below
   zero, dearer when it is above, and otherwise not shown. Read it beside the acceptance interval:
   cheaper with lower acceptance is no gain.

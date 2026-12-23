@@ -218,7 +218,7 @@ func TestPrintEstimateTypicalSession(t *testing.T) {
 	if err := printEstimate(&out, rep); err != nil {
 		t.Fatal(err)
 	}
-	const want = "Typical session cost, enabled against off: -42% to -5%, cheaper (95% repeated-look interval; 12 off, 14 enabled, 1 incomplete; no main-agent cost: 2 off, 3 enabled). Not a dollar saving.\n"
+	const want = "Typical session cost, enabled against off: -42% to -5%, cheaper (95% repeated-look interval; 12 off, 14 enabled, 1 incomplete; no main-agent cost: 2 off, 3 enabled). Distrust it if those shares differ much. Not a dollar saving.\n"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("missing %q in:\n%s", want, out.String())
 	}

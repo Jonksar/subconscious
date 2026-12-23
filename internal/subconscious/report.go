@@ -970,7 +970,7 @@ func printEstimate(w io.Writer, rep estimateReport) error {
 		fmt.Fprintf(tw, "Exploratory policy contrast (USD per cluster, capped at %.2f): %.4f to %.4f before sampling uncertainty; fixed-look 95%% radius %.4f, %d incomplete. Not a trusted N.\n", rep.Continuous.Limit, n.Low, n.High, n.Radius, n.Gaps)
 	}
 	if q := rep.Continuous.Typical; q != nil {
-		fmt.Fprintf(tw, "Typical session cost, enabled against off: %+.0f%% to %+.0f%%, %s (95%% repeated-look interval%s; %d off, %d enabled, %d incomplete; no main-agent cost: %d off, %d enabled). Not a dollar saving.\n",
+		fmt.Fprintf(tw, "Typical session cost, enabled against off: %+.0f%% to %+.0f%%, %s (95%% repeated-look interval%s; %d off, %d enabled, %d incomplete; no main-agent cost: %d off, %d enabled). Distrust it if those shares differ much. Not a dollar saving.\n",
 			100*q.Change.Low, 100*q.Change.High, q.Reading, boundsConflictNote(q.Change), q.Off, q.On, q.Gaps, q.OffFree, q.OnFree)
 	}
 	if d := rep.Continuous.Delivery; d != nil && d.Invalid > 0 {
