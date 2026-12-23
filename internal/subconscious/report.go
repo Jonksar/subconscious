@@ -961,7 +961,9 @@ func printEstimate(w io.Writer, rep estimateReport) error {
 	fmt.Fprintf(tw, "generated %s, window %s to %s, period %d\n", rep.Generated.Format(time.RFC3339),
 		rep.Window[0].Format(time.DateOnly), rep.Window[1].Format(time.DateOnly), rep.Experiment.Period)
 	models := slices.DeleteFunc(slices.Clone(rep.Acceptance.Accuracy.NoRow), func(m string) bool { return m == unknownModel })
-	if len(models) > 0 {
+	if cardErr := rep.Acceptance.Accuracy.CardErr; cardErr != "" {
+		fmt.Fprintf(tw, "WARNING: the price card cannot be read, so nothing settles: %s\n", cardErr)
+	} else if len(models) > 0 {
 		fmt.Fprintf(tw, "WARNING: no price for %s. Clusters that used it settle without a cost until the price card has a rate.\n", strings.Join(models, ", "))
 	}
 	if rep.Waiting != nil {

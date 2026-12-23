@@ -132,4 +132,9 @@ func TestPrintEstimateWarnsOfAModelWithoutAPrice(t *testing.T) {
 	if err := printEstimate(&out, rep); err != nil || !strings.Contains(out.String(), "WARNING: no price for new-model.") {
 		t.Fatalf("no warning: %v\n%s", err, out.String())
 	}
+	out.Reset()
+	rep.Acceptance.Accuracy.CardErr = "duplicate rate"
+	if err := printEstimate(&out, rep); err != nil || !strings.Contains(out.String(), "duplicate rate") || strings.Contains(out.String(), "no price for") {
+		t.Fatalf("card error not reported in place of the models: %v\n%s", err, out.String())
+	}
 }
