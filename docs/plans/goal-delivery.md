@@ -476,7 +476,7 @@ check in S8 is the trigger for revisiting them.
 | Horizon $H$ | 7 days | Of 186 recently merged pull requests in five of the owner's repositories, 97.3% merged within 7 days of their first commit (p95 4.0 days, p99 9.5). Merged-only, so it flatters; S7 reports the share of cohort tasks still unaccepted at $H$ |
 | Admission period | 24 hours | A cluster then lives at most 8 days. A working day's tasks in one context are admitted |
 | Assignment period | 7 days | Covers the weekly cycle; equal to $H$, so each period's clusters settle during the next two |
-| Holdout share $h$ | 0.10 | About 540 sessions a week start research here, so about 50 holdout clusters a week. Raising $h$ to 0.2 would cut the variance of $N$ by 44% at twice the lost notes; decide from the measured power after two periods |
+| Holdout share $h$ | 0.10 | About 540 sessions a week start research here, so about 50 holdout clusters a week. Raising $h$ to 0.2 would cut the variance of $N$ by 44% at twice the lost notes. Later choice: [Typical session](../design/goal.md#typical-session) |
 | Withholding | floor 0.10, ceiling 0.30; every rule at 0.30 in stage 1 | "Mostly delivered". 0.30 needs 19% more clusters than 0.50 for the same precision |
 | Acceptance margin | 5 percentage points | |
 | Later-work margin | 10% fewer later tasks | |

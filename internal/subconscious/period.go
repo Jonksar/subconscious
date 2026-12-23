@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -132,6 +133,63 @@ func (a app) publishExperiment(e experiment, rows []map[string]any) error {
 		return err
 	}
 	return a.publishContract(contractPublication{Rows: rows, States: []stateWrite{{Path: experimentFile, Value: value}}})
+}
+
+// setHoldout starts a new period with holdout probability p. Clusters already
+// started keep their draw and their recorded probability. The watch shares
+// carry over when the period is cut short; one that ran its course updates them.
+func (a app) setHoldout(p float64) (experiment, error) {
+	if !(p >= 0.01 && p <= 0.5) { // half the clusters is the owner's ceiling
+		return experiment{}, errors.New("the holdout probability must be from 0.01 to 0.5")
+	}
+	prior, err := a.readExperiment()
+	if err != nil {
+		return prior, err
+	}
+	watch := prior.Watch
+	if now := a.clock(); prior.Learning && prior.over(now) {
+		rows, err := a.settleLedger()
+		if err != nil {
+			return prior, err
+		}
+		watch = nextWatch(rows, prior, now)
+	}
+	lock, err := a.lockState()
+	if err != nil {
+		return experiment{}, err
+	}
+	defer lock.Close()
+	if err := a.recoverContract(); err != nil {
+		return experiment{}, err
+	}
+	if _, err := os.Stat(filepath.Join(a.state, experimentOverride)); !errors.Is(err, os.ErrNotExist) {
+		return experiment{}, fmt.Errorf("remove %s first: it replaces the settings this command changes", experimentOverride)
+	}
+	e, err := a.readExperiment()
+	if err != nil {
+		return e, err
+	}
+	switch {
+	case e.Period == 0 || !e.Learning || learningOff():
+		return e, errors.New("no experiment is running: learning is off or no period has started")
+	case e.Settings.HoldoutP == p:
+		return e, fmt.Errorf("period %d already uses holdout probability %g", e.Period, p)
+	case prior.Seed != e.Seed:
+		return e, fmt.Errorf("period %d has just started: run the command again to replace it", e.Period)
+	}
+	e.Settings.HoldoutP = p
+	e, row, err := nextPeriod(e, roundSeconds(a.clock()))
+	if err != nil {
+		return e, err
+	}
+	if len(watch) > 0 {
+		e.Watch, row["watch"] = watch, watch
+	}
+	value, err := json.Marshal(e)
+	if err != nil {
+		return e, err
+	}
+	return e, a.publishContract(contractPublication{Rows: []map[string]any{row}, States: []stateWrite{{Path: experimentFile, Value: value}}})
 }
 
 // syncExperiment creates period 1 and follows the switch, adding the rows and

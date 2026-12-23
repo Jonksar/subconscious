@@ -188,7 +188,7 @@ func (a app) run(args []string, in io.Reader, out, stderr io.Writer) int {
 			fmt.Fprintln(out, "  tune NAME [--apply]")
 			fmt.Fprintln(out, "  revive NAME")
 			fmt.Fprintln(out, "  utility {show [BASIS],replay [BASIS],record FILE}")
-			fmt.Fprintln(out, "  experiment show [SESSION|--audit]")
+			fmt.Fprintln(out, "  experiment {show [SESSION|--audit],holdout PROBABILITY}")
 			fmt.Fprintln(out, "  settle [--dry-run | --reconcile DAYS]")
 			fmt.Fprintln(out, "  estimate [--refresh] [--json] | --checks [--replicates N] [--seed S]")
 			fmt.Fprintln(out, "  dashboard [--addr HOST:PORT]")
