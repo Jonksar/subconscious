@@ -930,6 +930,7 @@ func (a app) settleCLI(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		// Only now: hooks wait on the state lock that settle takes, and Unix cannot undo this.
 		lowerPriority()
 		return a.refreshAfterSettle(run, defaultReportOptions())
 	case len(args) == 2 && args[0] == "--reconcile":
