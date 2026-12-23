@@ -186,10 +186,12 @@ func TestTypicalIgnoresTheOldHoldoutAndNeedsBothArms(t *testing.T) {
 	for range 50 {
 		e.add(true, 0.1, knownCost(5))
 		e.add(false, 0.1, knownCost(1))
+		e.add(true, 0.49, knownCost(5))
+		e.add(false, 0.49, knownCost(1))
 		e.add(false, 0.5, knownCost(1))
 	}
 	if r := e.result(); r != nil {
-		t.Fatalf("clusters assigned at 0.1 or one arm gave a comparison: %+v", r)
+		t.Fatalf("clusters assigned below 0.5 or one arm gave a comparison: %+v", r)
 	}
 	e.add(true, 0.5, knownCost(2))
 	if r := e.result(); r == nil || r.Off != 1 || r.On != 50 {
