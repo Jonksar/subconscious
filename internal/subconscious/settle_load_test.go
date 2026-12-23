@@ -2,6 +2,7 @@ package subconscious
 
 import (
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -11,32 +12,65 @@ import (
 	"testing"
 )
 
-// The limits cannot be undone, so they are checked in a child process.
-func TestDetachedSettleYieldsTheMachine(t *testing.T) {
+// The limits cannot be undone, so each case runs in a child process.
+func TestOnlyDetachedSettleYieldsTheMachine(t *testing.T) {
 	const marker, childVar = "limits: ", "SETTLE_LOAD_CHILD"
-	if os.Getenv(childVar) != "" {
+	if mode := os.Getenv(childVar); mode != "" {
+		runtime.LockOSThread() // Linux keeps a priority per thread
 		a := app{state: t.TempDir()}
-		_ = a.settleCLI([]string{a.state}, os.Stdout)
-		nice := "10"
-		if runtime.GOOS == "darwin" { // Linux keeps a priority per thread
-			out, err := exec.Command("ps", "-o", "ni=", "-p", fmt.Sprint(os.Getpid())).Output()
-			if err != nil {
-				t.Fatal(err)
-			}
-			nice = strings.TrimSpace(string(out))
+		args := map[string][]string{
+			"detached": {"settle", a.state},
+			"by hand":  {"settle"},
+			"dry run":  {"settle", "--dry-run"},
+			"estimate": {"estimate", "--refresh"},
+		}[mode]
+		before := inheritedNice(t)
+		if code := a.run(args, nil, io.Discard, os.Stderr); code != 0 {
+			t.Fatalf("%v: exit code %d", args, code)
 		}
-		fmt.Printf("%s%d threads, nice %s\n", marker, runtime.GOMAXPROCS(0), nice)
+		fmt.Printf("%s%d threads, nice %s to %s\n", marker, runtime.GOMAXPROCS(0), before, inheritedNice(t))
 		return
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestDetachedSettleYieldsTheMachine$", "-test.v")
-	cmd.Env = append(os.Environ(), childVar+"=1", "GOMAXPROCS=8")
-	out, err := cmd.CombinedOutput()
+	nice := inheritedNice(t)
+	yielded := "10"
+	if runtime.GOOS == "windows" {
+		yielded = nice
+	}
+	for mode, limits := range map[string]string{
+		"detached": "2 threads, nice " + nice + " to " + yielded,
+		"by hand":  "8 threads, nice " + nice + " to " + nice,
+		"dry run":  "8 threads, nice " + nice + " to " + nice,
+		"estimate": "8 threads, nice " + nice + " to " + nice,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestOnlyDetachedSettleYieldsTheMachine$", "-test.v")
+			cmd.Env = append(os.Environ(), childVar+"="+mode, "GOMAXPROCS=8")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if want := marker + limits + "\n"; !strings.Contains(string(out), want) {
+				t.Fatalf("want %q in\n%s", want, out)
+			}
+		})
+	}
+}
+
+// inheritedNice reports the priority a process started here gets.
+func inheritedNice(t *testing.T) string {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", "ps -o ni= -p $$")
+	switch runtime.GOOS {
+	case "windows":
+		return "unmeasured"
+	case "linux":
+		cmd = exec.Command("nice")
+	}
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("%v\n%s", err, out)
+		t.Fatal(err)
 	}
-	if want := marker + "2 threads, nice 10"; !strings.Contains(string(out), want) {
-		t.Fatalf("want %q in\n%s", want, out)
-	}
+	return strings.TrimSpace(string(out))
 }
 
 // yieldMachine may only change how long an estimate takes, never its numbers.
