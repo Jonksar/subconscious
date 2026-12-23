@@ -339,7 +339,8 @@ it stops counting toward that limit.
   [unanswered outcomes](design/goal.md#missing-data). `--dry-run` prints the proposed
   rows and any waiting reasons without publishing them. `--reconcile DAYS` prints JSON coverage
   buckets for main-agent steps and sub-mind spend over that many days, with unknown costs counted
-  separately, without writing outcomes. See [acceptance lookup and fork limitations](plans/tasks/s5-settlement.md#acceptance).
+  separately, without writing outcomes. The settlement that hooks start in the background runs at low
+  priority on at most two threads. See [acceptance lookup and fork limitations](plans/tasks/s5-settlement.md#acceptance).
 
 ### Utility and invention
 

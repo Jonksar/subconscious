@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -923,6 +924,7 @@ func (a app) settleCLI(args []string, out io.Writer) error {
 		return err
 	case len(args) == 1 && args[0] == a.state: // the detached run a hook started
 		defer os.Remove(filepath.Join(a.state, "running", settleLock))
+		yieldMachine()
 		run, err := a.settle(settleOptions{runner: execRunner{}}, io.Discard)
 		if err != nil {
 			return err
@@ -940,6 +942,13 @@ func (a app) settleCLI(args []string, out io.Writer) error {
 		return printJSON(out, report, "  ")
 	}
 	return fmt.Errorf("usage: subconscious settle [--dry-run | --reconcile DAYS]")
+}
+
+// yieldMachine keeps settlement behind the user's own work. Nobody waits for
+// it, and the estimate it refreshes runs one busy goroutine per sampler chain.
+func yieldMachine() {
+	runtime.GOMAXPROCS(min(2, runtime.GOMAXPROCS(0)))
+	lowerPriority()
 }
 
 // refreshAfterSettle rewrites the estimate cache when settlement wrote an
