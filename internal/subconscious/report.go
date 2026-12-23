@@ -593,6 +593,8 @@ func reportCoverageOf(c stepCoverage, r reconcileReport, err error) reportCovera
 	return out
 }
 
+const unknownModel = "(unknown model)"
+
 // priceRowsInUse lists the price-card rows the window's steps were priced at,
 // and the models no row covers at a step's time.
 func priceRowsInUse(steps []mainStep, book priceBook) ([]reportPriceRow, []string) {
@@ -607,7 +609,7 @@ func priceRowsInUse(steps []mainStep, book priceBook) ([]reportPriceRow, []strin
 		}
 		for _, model := range models {
 			if model == "" {
-				missing["(unknown model)"] = true
+				missing[unknownModel] = true
 				continue
 			}
 			if rate := book.rate(model, st.at); rate != nil {
@@ -958,6 +960,10 @@ func printEstimate(w io.Writer, rep estimateReport) error {
 	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
 	fmt.Fprintf(tw, "generated %s, window %s to %s, period %d\n", rep.Generated.Format(time.RFC3339),
 		rep.Window[0].Format(time.DateOnly), rep.Window[1].Format(time.DateOnly), rep.Experiment.Period)
+	models := slices.DeleteFunc(slices.Clone(rep.Acceptance.Accuracy.NoRow), func(m string) bool { return m == unknownModel })
+	if len(models) > 0 {
+		fmt.Fprintf(tw, "WARNING: no price for %s. Clusters that used it settle without a cost until the price card has a rate.\n", strings.Join(models, ", "))
+	}
 	if rep.Waiting != nil {
 		fmt.Fprintf(tw, "waiting: %s (%d clusters started, %d closed)\n", rep.Waiting.Reason, rep.Waiting.ClustersStarted, rep.Waiting.ClustersClosed)
 	}

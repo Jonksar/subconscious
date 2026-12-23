@@ -298,18 +298,31 @@ func (a app) settle(opts settleOptions, out io.Writer) (settleRun, error) {
 
 func (run *settleRun) collect(x *settleIndex) {
 	run.waiting, run.settled = nil, nil
+	priced := map[string]bool{}
+	if len(x.unpriced) > 0 {
+		for _, st := range x.in.steps {
+			priced[st.id] = priced[st.id] || st.cost.known
+		}
+	}
 	for _, c := range x.clusters {
 		for _, o := range x.outcomes(c) {
+			// The step that lacked a price must still be there: a window that
+			// merely lost it would settle too low.
+			late := x.written[o.key] && priced[x.unpriced[o.key]]
 			switch {
-			case !o.ended || x.written[o.key]:
+			case !o.ended || x.written[o.key] && (!late || o.waiting != ""):
 			case o.waiting != "":
 				parts := strings.Split(o.key, "\x00") // kind, cluster, agent, stimulus
 				run.waiting = append(run.waiting, map[string]any{"waiting": o.waiting, "kind": parts[0],
 					"cluster": parts[1], "agent": parts[2], "stimulus": parts[3]})
 			default:
 				row := o.row()
+				if late && row["status"] == statusMissing {
+					break // something else in the window is still unknown
+				}
 				run.rows = append(run.rows, row)
 				x.written[o.key] = true
+				delete(x.unpriced, o.key)
 				if row["usd"] == 0.0 && row["status"] == statusComplete {
 					x.free[o.key] = row["window"].([]float64)[1]
 				}
