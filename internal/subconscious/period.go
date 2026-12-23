@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -132,6 +133,47 @@ func (a app) publishExperiment(e experiment, rows []map[string]any) error {
 		return err
 	}
 	return a.publishContract(contractPublication{Rows: rows, States: []stateWrite{{Path: experimentFile, Value: value}}})
+}
+
+// setHoldout starts a new period with holdout probability p. Clusters already
+// started keep their draw and their recorded probability. The watch shares
+// carry over: only a period that ran its course has the evidence to change them.
+func (a app) setHoldout(p float64) (experiment, error) {
+	if !(p >= 0.01 && p <= 0.5) { // half the clusters is the owner's ceiling
+		return experiment{}, errors.New("the holdout probability must be from 0.01 to 0.5")
+	}
+	lock, err := a.lockState()
+	if err != nil {
+		return experiment{}, err
+	}
+	defer lock.Close()
+	if err := a.recoverContract(); err != nil {
+		return experiment{}, err
+	}
+	var e experiment // from the file: an override must not become a setting
+	if err := readJSON(filepath.Join(a.state, experimentFile), &e); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return e, err
+	}
+	switch {
+	case e.Period == 0 || !e.Learning || learningOff():
+		return e, errors.New("no experiment is running: learning is off or no period has started")
+	case e.Settings.HoldoutP == p:
+		return e, fmt.Errorf("period %d already uses holdout probability %g", e.Period, p)
+	}
+	watch := e.Watch
+	e.Settings.HoldoutP = p
+	e, row, err := nextPeriod(e, roundSeconds(a.clock()))
+	if err != nil {
+		return e, err
+	}
+	if len(watch) > 0 {
+		e.Watch, row["watch"] = watch, watch
+	}
+	value, err := json.Marshal(e)
+	if err != nil {
+		return e, err
+	}
+	return e, a.publishContract(contractPublication{Rows: []map[string]any{row}, States: []stateWrite{{Path: experimentFile, Value: value}}})
 }
 
 // syncExperiment creates period 1 and follows the switch, adding the rows and

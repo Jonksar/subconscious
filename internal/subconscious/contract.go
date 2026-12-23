@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -464,10 +465,22 @@ func rawString(data json.RawMessage) string {
 	return ""
 }
 
-// experimentCLI prints segments and tasks from the ledger.
+// experimentCLI prints segments and tasks from the ledger, or changes the holdout.
 func (a app) experimentCLI(args []string, out io.Writer) error {
+	if len(args) == 2 && args[0] == "holdout" {
+		p, err := strconv.ParseFloat(args[1], 64)
+		if err != nil {
+			return fmt.Errorf("holdout probability %q is not a number", args[1])
+		}
+		e, err := a.setHoldout(p)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "period %d started with holdout probability %g\n", e.Period, e.Settings.HoldoutP)
+		return nil
+	}
 	if len(args) == 0 || args[0] != "show" || len(args) > 2 {
-		return fmt.Errorf("usage: subconscious experiment show [SESSION|--audit]")
+		return fmt.Errorf("usage: subconscious experiment {show [SESSION|--audit],holdout PROBABILITY}")
 	}
 	if len(args) == 2 && args[1] == "--audit" {
 		return a.experimentAudit(out)

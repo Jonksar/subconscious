@@ -1,0 +1,228 @@
+package subconscious
+
+import (
+	"bytes"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func knownCost(usd float64) trialParts { return trialParts{main: usd, priced: true, billed: true} }
+
+// typicalPath simulates clusters with the live costs' spread (sd 1.9 in logs)
+// and the given relative change in the enabled arm, reading the interval as it goes.
+func typicalPath(rng *rand.Rand, n int, change float64, look func(i int, r *typicalResult)) {
+	var e typicalEvidence
+	for i := 1; i <= n; i++ {
+		usd := math.Exp(0.5 + 1.9*rng.NormFloat64())
+		off := rng.Float64() < 0.5
+		if !off {
+			usd *= 1 + change
+		}
+		e.add(off, 0.5, knownCost(usd))
+		if i%50 == 0 {
+			look(i, e.result())
+		}
+	}
+}
+
+// TestTypicalIntervalHoldsAtEveryLook: the share of paths on which the interval
+// ever misses the true change stays under 5%.
+func TestTypicalIntervalHoldsAtEveryLook(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 11))
+	const paths = 200
+	for _, change := range []float64{0, -0.5, 1} {
+		missed := 0
+		for range paths {
+			miss := false
+			typicalPath(rng, 1500, change, func(_ int, r *typicalResult) {
+				// The limits clip almost nothing at this spread; allow 1 point for it.
+				miss = miss || r.Change.Low > change+0.01 || r.Change.High < change-0.01
+			})
+			if miss {
+				missed++
+			}
+		}
+		t.Logf("change %+.0f%%: %d of %d paths ever missed", 100*change, missed, paths)
+		if missed > paths/20 {
+			t.Errorf("change %+.0f%%: %d of %d paths ever missed the truth", 100*change, missed, paths)
+		}
+	}
+}
+
+func TestTypicalReadsALargeChange(t *testing.T) {
+	for change, want := range map[float64]string{-0.6: "cheaper", 1.5: "dearer", 0: "not shown"} {
+		var last *typicalResult
+		typicalPath(rand.New(rand.NewPCG(3, 5)), 3000, change, func(_ int, r *typicalResult) { last = r })
+		if last.Reading != want {
+			t.Errorf("change %+.0f%% read as %q: %+v", 100*change, last.Reading, last)
+		}
+	}
+}
+
+// TestTypicalMissingCostsCanOnlyWiden: replacing known costs by their lower
+// bounds must keep every value the full data allowed.
+func TestTypicalMissingCostsCanOnlyWiden(t *testing.T) {
+	rng := rand.New(rand.NewPCG(9, 9))
+	var full, partial, unbilled typicalEvidence
+	for i := range 400 {
+		usd, off := math.Exp(1.9*rng.NormFloat64()), rng.Float64() < 0.5
+		full.add(off, 0.5, knownCost(usd))
+		// Only the last clusters are cut short, so both share the same centres before them.
+		if i >= 380 {
+			partial.add(off, 0.5, trialParts{main: usd / 2})
+			unbilled.add(off, 0.5, trialParts{main: usd, priced: true})
+		} else {
+			partial.add(off, 0.5, knownCost(usd))
+			unbilled.add(off, 0.5, knownCost(usd))
+		}
+	}
+	a, b := full.result(), partial.result()
+	if b.Gaps != 20 || !(b.Change.Low < a.Change.Low && b.Change.High > a.Change.High) {
+		t.Fatalf("full %+v, partial %+v", a, b)
+	}
+	// Unknown spend beside a known main cost is a much smaller gap.
+	c := unbilled.result()
+	if c.Gaps != 20 || !(c.Change.Low < a.Change.Low && c.Change.High > a.Change.High) || !(c.Change.High < b.Change.High && c.Change.Low > b.Change.Low) {
+		t.Fatalf("full %+v, unbilled %+v, partial %+v", a, c, b)
+	}
+	if !(b.Complete.High-b.Complete.Low < b.Change.High-b.Change.Low) {
+		t.Fatalf("complete-only interval is not the narrower one: %+v", b)
+	}
+}
+
+func TestTypicalIgnoresTheOldHoldoutAndNeedsBothArms(t *testing.T) {
+	var e typicalEvidence
+	for range 50 {
+		e.add(true, 0.1, knownCost(5))
+		e.add(false, 0.1, knownCost(1))
+		e.add(false, 0.5, knownCost(1))
+	}
+	if r := e.result(); r != nil {
+		t.Fatalf("clusters assigned at 0.1 or one arm gave a comparison: %+v", r)
+	}
+	e.add(true, 0.5, knownCost(2))
+	if r := e.result(); r == nil || r.Off != 1 || r.On != 50 {
+		t.Fatalf("clusters at 0.5: %+v", r)
+	}
+	var gaps typicalEvidence
+	gaps.add(true, 0.5, trialParts{})
+	gaps.add(false, 0.5, trialParts{})
+	if r := gaps.result(); r.Reading != "not shown" || r.Complete.Low > -0.99 || r.Complete.High < 1 {
+		t.Fatalf("no complete cost at all: %+v", r)
+	}
+}
+
+// TestTypicalLeavesUnansweredClustersOut runs the ledger path: the enabled bill
+// counts sub-mind spend, and a proven unanswered cluster is not a free one.
+func TestTypicalLeavesUnansweredClustersOut(t *testing.T) {
+	var rows []settleRow
+	add := func(line string) {
+		r, ok := parseSettleRow(len(rows), []byte(line))
+		if !ok {
+			t.Fatal(line)
+		}
+		rows = append(rows, r)
+	}
+	for i, c := range []struct {
+		off  bool
+		bill string
+	}{{true, `"usd":4`}, {false, `"usd":1,"spend_usd":1`}, {true, `"usd":0`}, {false, `"usd":0,"spend_usd":0`}} {
+		draw := map[bool]float64{true: 0.1, false: 0.9}[c.off]
+		add(fmt.Sprintf(`{"event":"cluster_started","cluster":"c%d","holdout":%v,"draw":%v,"holdout_p":0.5,"at":10}`, i, c.off, draw))
+		add(fmt.Sprintf(`{"event":"outcome_settled","cluster":"c%d","kind":"system_cost","holdout":%v,"window":[10,20],"status":"complete",%s}`, i, c.off, c.bill))
+	}
+	estimate := func() *typicalResult {
+		return continuousEstimate(rows, &settleIndex{in: settleInput{now: 30, set: clusterSettings{Horizon: 10}}}, 0, nil).Typical
+	}
+	if r := estimate(); r == nil || r.Off != 2 || r.On != 2 || r.Gaps != 0 {
+		t.Fatalf("a free session with no proof was dropped: %+v", r)
+	}
+	add(`{"event":"outcome_unanswered","kind":"system_cost","cluster":"c2","window":[10,20],"at":25}`)
+	add(`{"event":"outcome_unanswered","kind":"system_cost","cluster":"c3","window":[10,20],"at":25}`)
+	r := estimate()
+	if r == nil || r.Off != 1 || r.On != 1 {
+		t.Fatalf("unanswered clusters still count: %+v", r)
+	}
+	var want typicalEvidence
+	want.add(true, 0.5, knownCost(4))
+	want.add(false, 0.5, knownCost(2))
+	if !reflect.DeepEqual(r, want.result()) {
+		t.Fatalf("got %+v, want %+v", r, want.result())
+	}
+}
+
+func TestPrintEstimateTypicalSession(t *testing.T) {
+	rep := estimateReport{Continuous: continuousReport{Typical: &typicalResult{Off: 12, On: 14, Gaps: 1, Reading: "cheaper",
+		Change: scoreRange{Low: -0.42, High: -0.05}}}}
+	var out bytes.Buffer
+	if err := printEstimate(&out, rep); err != nil {
+		t.Fatal(err)
+	}
+	const want = "Typical session cost, enabled against off: -42% to -5%, cheaper (95% repeated-look interval; 12 off, 14 enabled, 1 incomplete). Not a dollar saving.\n"
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("missing %q in:\n%s", want, out.String())
+	}
+}
+
+func TestExperimentHoldoutStartsAPeriod(t *testing.T) {
+	h, clock, cwd := assignmentHarness(t, assignSettings(0.1, 0.3))
+	var before experiment
+	path := filepath.Join(h.a.state, experimentFile)
+	if err := readJSON(path, &before); err != nil {
+		t.Fatal(err)
+	}
+	before.Watch = map[string]float64{"m/prompt": 0.5}
+	if err := writeJSON(path, before); err != nil {
+		t.Fatal(err)
+	}
+	clock.at += 60
+	run := func(args ...string) (int, string) {
+		var out, errOut bytes.Buffer
+		code := h.a.run(append([]string{"experiment"}, args...), nil, &out, &errOut)
+		return code, out.String() + errOut.String()
+	}
+	for _, bad := range []string{"0", "0.6", "1", "-0.1", "NaN", "half", "0.1"} {
+		if code, text := run("holdout", bad); code == 0 {
+			t.Errorf("holdout %s accepted: %s", bad, text)
+		}
+	}
+	var same experiment
+	if err := readJSON(path, &same); err != nil || !reflect.DeepEqual(same, before) {
+		t.Fatalf("a refused change altered the experiment: %+v, %v", same, err)
+	}
+	if code, text := run("holdout", "0.5"); code != 0 || !strings.Contains(text, "period 2 started with holdout probability 0.5") {
+		t.Fatalf("exit %d: %s", code, text)
+	}
+	var after experiment
+	if err := readJSON(path, &after); err != nil {
+		t.Fatal(err)
+	}
+	want := before
+	want.Period, want.Started, want.Seed, want.Settings.HoldoutP = 2, after.Started, after.Seed, 0.5
+	if !reflect.DeepEqual(after, want) || after.Seed == before.Seed || after.Started <= before.Started {
+		t.Fatalf("after %+v, want %+v", after, want)
+	}
+	rows := hookEvents(t, h.a.state, "period_started")
+	last := rows[len(rows)-1]
+	settings, _ := last["settings"].(map[string]any)
+	if len(rows) != 2 || last["period"] != 2.0 || last["seed"] != after.Seed || settings["holdout_p"] != 0.5 || last["watch"] == nil {
+		t.Fatalf("ledger rows %v", rows)
+	}
+	// The next cluster draws at the new probability.
+	event := hookTestEvent("s-new")
+	event["cwd"] = cwd
+	hookRun(t, h.a, []string{"hook", "prompt"}, event)
+	started := hookEvents(t, h.a.state, "cluster_started")
+	if len(started) == 0 || started[len(started)-1]["holdout_p"] != 0.5 || started[len(started)-1]["period"] != 2.0 {
+		t.Fatalf("clusters %v", started)
+	}
+	t.Setenv("SUBCONSCIOUS_LEARNING", "0")
+	if code, _ := run("holdout", "0.2"); code == 0 {
+		t.Error("changed the holdout with learning off")
+	}
+}

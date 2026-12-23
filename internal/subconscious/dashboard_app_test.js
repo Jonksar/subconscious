@@ -335,6 +335,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   ] });
   sample.continuous = {limit:100, pending:7, net:{off:9,on:81,gaps:2,clipped:3,low:-4,high:0,radius:12}, work:{lookup:{low:1,high:1,gaps:0}}, attention:{messages:3,priced:2,usd:0.15}, watch:{"test/prompt":0.5}};
   sample.continuous.acceptance = {anytime_95:{low:-0.125,high:0.03},gaps:6};
+  sample.continuous.typical = {off:12,on:14,gaps:1,reading:"not shown",change_anytime_95:{low:-0.42,high:0.35},complete_only_anytime_95:{low:-0.4,high:0.3}};
   sample.continuous.delivery = {allowed:20,withheld:10,pending:12,invalid:0,main:{low:1,high:3,gaps:1,anytime_95:{low:-7,high:11}},work:{lookup:{low:-2,high:1,gaps:1,anytime_95:{low:-12,high:15}}}};
   sample.continuous.delivery.acceptance = {anytime_95:{low:-.2,high:.4}};
   sample.continuous.policy = {off:{zero:4,positive:5,missing:0},on:{zero:20,positive:60,missing:1},unknown_spend:2};
@@ -352,6 +353,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   assert.equal($("system-n").textContent, "Estimate out of date");
   assert.doesNotMatch($("trial-net").textContent, /\$/);
   assert.equal($("trial-quality").textContent, "");
+  assert.equal($("trial-typical").textContent, "");
   assert.equal($("trial-bills").textContent, "");
   assert.equal($("trial-delivery").textContent, "");
   assert.doesNotMatch(renderedText($("utility-math")), /\$/);
@@ -389,6 +391,7 @@ test("dashboard refreshes units and keeps failed or overlapping selections expli
   poll();
   const busy = requests.at(-1);
   assert.match($("trial-quality").textContent, /-12.5 to \+3.*percentage points.*6 incomplete/);
+  assert.match($("trial-typical").textContent, /^Typical session cost, enabled against off: -42% to \+35%, not shown .*12 off, 14 enabled, 1 incomplete/);
   assert.match($("trial-bills").textContent, /4 zero.*5 positive.*20 zero.*60 positive.*2 incomplete background/);
   sample.continuous.net.anytime_95 = {low:-10,high:9};
   await advance(300);

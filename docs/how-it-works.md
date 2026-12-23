@@ -86,7 +86,9 @@ factor, read as a number in [0, 1), so the ledger reproduces every assignment.
 
 - **Holdout.** A cluster that starts while learning is on is a holdout with probability `holdout_p`
   (`cluster_started` records `holdout`, `holdout_p`, `draw` and `period`). In a holdout the hooks
-  evaluate no stimulus, start no research and deliver nothing.
+  evaluate no stimulus, start no research and deliver nothing. `subconscious experiment holdout P`
+  starts a new period with another probability, from 0.01 to 0.5; clusters already started keep theirs.
+  Clusters assigned at 0.5 also answer the [typical-session question](design/goal.md#typical-session).
 - **Arms.** In an enabled cluster, a watched rule (a sub-mind under one stimulus) draws its arm
   the first time its stimulus occurs on an admitted task inside the admission period: withheld with probability
   `withhold_p`. `rule_eligible` records the arm, draw, period and cohort, and the cluster state keeps

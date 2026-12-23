@@ -168,7 +168,8 @@ rework later. So a randomised experiment that runs all the time measures value.
 
 ### Assignment
 
-**Holdout.** A starting cluster becomes a holdout with a small fixed probability $h$. subconscious
+**Holdout.** A starting cluster becomes a holdout with a probability $h$ fixed for the period. It
+starts at 0.10; `subconscious experiment holdout` changes it for a new period. subconscious
 watches and researches nothing there. Holdouts measure the whole system and take no part in rule
 comparisons.
 
@@ -483,6 +484,38 @@ outside its contexts (shared files, memory, summaries) change its cost negligibl
 doesn't test that, as [[#Open Questions]] notes. Until it can, claims about $N$ are claims about the
 assignment effect only. Rule effects are read the same way.
 
+### Typical session
+
+$N$ is an average, and a few clusters hold most of the cost. On 2026-12-23, after two weeks at
+$h = 0.10$, one cluster held 21% of all cost and the smallest detectable change was four times the
+mean cost. Waiting does not fix that. The owner therefore chose equal arms and a second question:
+does subconscious change the cost of a **typical** cluster?
+
+- **Outcome.** $y = \ln(\text{cost})$, where cost is the main agent's cost plus sub-mind spend in the
+  cluster's window, limited to between \$0.01 and \$10,000. A change in the mean of $y$ is a
+  percentage change in the geometric mean cost, in which every cluster counts the same.
+- **Clusters.** Only those assigned at $h = 0.5$ or more, so none that were already seen when this was written.
+  A cluster in which no model answered is left out of both arms ([[#Missing Data]]).
+- **Missing cost.** An unknown main-agent cost lies anywhere from what was observed to \$10,000. When
+  only sub-mind spend is unknown, the unpriced part is at most \$10; the largest fully priced spend in
+  549 clusters was \$0.47. The interval allows for the worst case. A second interval over complete
+  costs only is recorded beside it and decides nothing.
+- **Interval.** The 95% interval holds however often it is read. Each cluster's $y$ is compared with
+  the running mean of earlier complete clusters, which removes variance and cannot depend on the
+  cluster's own arm.
+- **Reading it.** The typical session is cheaper with subconscious when the whole interval is below
+  zero, dearer when it is above, and otherwise not shown. Read it beside the acceptance interval:
+  cheaper with lower acceptance is no gain.
+
+In simulation at the live spread (standard deviation 1.88 in logs, no missing costs), a 30% cheaper
+typical cluster is shown after a median of 1,100 clusters, 20% after 2,400 and 10% after 13,000.
+Unknown main-agent costs set a floor no sample size removes: with 1% of clusters unknown, a typical
+cluster must be about 15% cheaper before it can be shown, with 2% about 25% and with 5% about 50%.
+
+This is not $N$, and it gives no dollar total: it says nothing about rare, expensive clusters. It
+retires no rule. The outcome, limits, clusters and reading above were fixed before any cluster was
+assigned at $h = 0.5$. Changing one of them starts the question again with new clusters.
+
 ### Net utility visibility
 
 A reader should be able to trace net utility to seven components, even before the experiment
@@ -658,7 +691,8 @@ system at all, follows from them only under the leakage assumption in [[#System]
 - How much do channels outside the context (memory between contexts, shared files, summaries) leak
   delivered facts into withheld and holdout clusters? How could that spillover be measured, so the
   value of the whole system can be known and not only $N$?
-- How large should the holdout share be, given its cost against the value of knowing $N$?
+- How large should the holdout share be, given its cost against the value of knowing $N$? Since
+  2026-12-23 it is 0.5, for the [[#Typical session]] question.
 - How should $H$ trade earlier decisions against catching late rework, and what acceptance margin is
   acceptable?
 - How long should an assignment period be?
