@@ -88,7 +88,7 @@ func inventorStub(t *testing.T, a *app, answers ...string) *int {
 		if calls > len(answers) {
 			t.Fatalf("unexpected call %d", calls)
 		}
-		return authorResult{Text: answers[calls-1], Model: model, Models: map[string]*tokenUsage{model: {Input: 10, Output: 10}}}, nil
+		return authorResult{Text: answers[calls-1], Model: model, Models: claudeUsed{model: {CostUSD: usdPtr(.01)}}}, nil
 	}
 	return &calls
 }
@@ -136,12 +136,12 @@ func TestInventorRejectsFailedReplayAndWrongWriter(t *testing.T) {
 			if wrong {
 				a.inventorCommand = func(model, prompt string, _ float64) (authorResult, error) {
 					if strings.HasPrefix(prompt, discoveryTask) {
-						return authorResult{Text: `{"action":"new","lens":"local","proposal":"Check expiry."}`, Model: model, Models: map[string]*tokenUsage{model: {Input: 10, Output: 10}}}, nil
+						return authorResult{Text: `{"action":"new","lens":"local","proposal":"Check expiry."}`, Model: model, Models: claudeUsed{model: {CostUSD: usdPtr(.01)}}}, nil
 					}
 					if !strings.HasPrefix(prompt, writerTask) {
 						t.Fatal("should have stopped before evaluation")
 					}
-					return authorResult{Text: candidateMarkdown, Model: "luna", Models: map[string]*tokenUsage{"luna": {Input: 10, Output: 10}}}, nil
+					return authorResult{Text: candidateMarkdown, Model: "luna", Models: claudeUsed{"luna": {}}}, nil
 				}
 			} else {
 				inventorStub(t, &a, `{"action":"improve","lens":"local","proposal":"Check expiry."}`, candidateMarkdown, badTriggers)
@@ -313,7 +313,7 @@ func TestInventorCLIRequiresExactSingleReportedModel(t *testing.T) {
 			a, c := fixtureInventor(t)
 			seedInventor(t, a, c)
 			dir := t.TempDir()
-			usage := map[string]int{"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 1}
+			usage := map[string]float64{"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 1, "costUSD": .001}
 			models := map[string]any{c.Model: usage}
 			if identity == "dated" {
 				models = map[string]any{c.Model + "-20261201": usage}
@@ -346,6 +346,30 @@ func TestInventorCLIRequiresExactSingleReportedModel(t *testing.T) {
 	}
 }
 
+func TestInventorNeedsAnAPIPriceBeforeCalling(t *testing.T) {
+	a, c := fixtureInventor(t)
+	seedInventor(t, a, c)
+	book, err := readPrices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	book.Rates[0].Basis = "quota_estimate"
+	if err := writeJSON(os.Getenv("SUBCONSCIOUS_PRICE_CARD"), book); err != nil {
+		t.Fatal(err)
+	}
+	calls := inventorStub(t, &a)
+	var out, status bytes.Buffer
+	if err := a.runInventor(&out, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.inventorCLI([]string{"status"}, &status); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 0 || !strings.Contains(out.String(), `"status": "paused"`) || !strings.Contains(status.String(), `"status": "paused_price"`) {
+		t.Fatalf("calls=%d run=%s status=%s", *calls, &out, &status)
+	}
+}
+
 func TestInventorConcurrencyGuard(t *testing.T) {
 	a, c := fixtureInventor(t)
 	seedInventor(t, a, c)
@@ -354,7 +378,7 @@ func TestInventorConcurrencyGuard(t *testing.T) {
 	a.inventorCommand = func(model, prompt string, _ float64) (authorResult, error) {
 		close(started)
 		<-release
-		return authorResult{Text: `{"action":"none","lens":"","proposal":""}`, Model: model, Models: map[string]*tokenUsage{model: {Input: 10, Output: 10}}}, nil
+		return authorResult{Text: `{"action":"none","lens":"","proposal":""}`, Model: model, Models: claudeUsed{model: {CostUSD: usdPtr(.01)}}}, nil
 	}
 	go func() { finished <- a.runInventor(io.Discard, false) }()
 	select {

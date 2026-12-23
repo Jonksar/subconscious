@@ -16,7 +16,7 @@ The sessions used the same model, repository and prompts. The team decisions wer
 
 ## Install
 
-You need the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs` on `PATH`. Research uses your Codex plan. Researchers can read project files and send web queries off your machine. Treat their notes as context to check, not instructions.
+You need the `codex` CLI with a `hindsight` MCP server in `~/.codex/config.toml`, and `hs` on `PATH`. Research uses your Codex plan, with a [Claude fallback](#before-you-leave-it-on). Researchers can read project files and send web queries off your machine. Treat their notes as context to check, not instructions.
 
 macOS and Linux, into `~/.local/bin`:
 
@@ -127,9 +127,11 @@ After delivering a note, the sub-mind watches the agent's next ten tool calls by
 
 ## Before you leave it on
 
-- Sub-minds read your project in a read-only sandbox and send web queries off the machine.
+- Sub-minds read your project and send web queries off the machine. Codex runs in a read-only sandbox; the
+  Claude fallback is held to read-only tools by Claude Code's permissions.
 - A note can carry something false from a web page; it is framed as context, not instruction.
-- Research and judging use your Codex plan. Manual tuning and the opt-in inventor use Claude. Cost grows
-  with the number of sub-minds and model calls.
+- Research and judging use your Codex plan. When it runs out, they [fall back to Claude Sonnet](docs/how-it-works.md#when-codex-cannot-answer)
+  on your Claude plan, at a much higher cost per run; `SUBCONSCIOUS_FALLBACK_MODEL=off` turns that off.
+  Manual tuning and the opt-in inventor use Claude. Cost grows with the number of sub-minds and model calls.
 
 [Commands and settings](docs/how-it-works.md) · [The model behind sub-minds](docs/model.md) · [Prior art](docs/prior-art.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

@@ -7,7 +7,8 @@
    stimulus wakes a sub-mind. Subagent tool calls only record a task sighting for the parent session;
    they do not research or deliver notes. `SessionStart` calls `subconscious hook session` to record a
    new context segment. Notes older than two hours expire.
-2. Each research job uses Codex with `gpt-6-luna`, medium effort, a read-only sandbox and web search. The
+2. Each research job uses Codex with `gpt-6-luna`, medium effort, a read-only sandbox and web search, or
+   [Claude when Codex cannot answer](#when-codex-cannot-answer). The
    sub-mind sees the request or recent work. If it has a trigger, it decides whether to research before
    using tools. Only prompt wakes get an initial `hs recall` lookup.
 3. A sub-mind sends a note when it finds a sourced fact that could change the main agent's next action.
@@ -16,7 +17,7 @@
    verdict goes into the ledger for the sub-mind's record.
 
 Hooks return without waiting for research, binding or follow-up. Each research job stores its task,
-Codex log and answer in `runs/<job>/` under the state directory. Run directories become eligible for
+model output and answer in `runs/<job>/` under the state directory. Run directories become eligible for
 cleanup after three days. Cleanup keeps directories still needed by a reserved or running follow-up.
 
 ## Sessions, segments and tasks
@@ -348,16 +349,36 @@ explicitly to admit it. See the [utility and inventor runbook](inventor-utility.
 price cards, evidence JSON, replay and budget settings.
 
 
+## When Codex cannot answer
+
+Research, binding and judging run on Codex. If Codex reports a usage limit, exits with an error or does
+not start, the same task goes to `claude -p` with Claude Sonnet 5.6, inside the same time limit.
+
+- A usage limit is acted on at once, and a 429 after five seconds without progress, instead of waiting out
+  Codex's retries. For the next ten minutes calls go straight to Claude; then one call tries Codex again.
+  If that call does not reach the model, Codex is skipped for another ten minutes.
+- A timeout, a stopped run or an unusable answer does not start Claude.
+- Claude uses your own Claude login, not the session that started the hook. It loads no settings, hooks,
+  memory files or other MCP servers. It can read the project, run read-only commands and search the web, but
+  not open files elsewhere, fetch URLs or write. The `hindsight` server is limited to `recall`;
+  it is read from `mcpServers` in `~/.claude.json`, so add it there if you have it only in Codex.
+- Sonnet costs far more per run than `gpt-6-luna` and draws on your Claude plan. Each `finished` ledger row
+  names its model and the reason for a fallback. See [price cards](inventor-utility.md#price-cards) for how
+  Claude calls are priced.
+- `subconscious eval` never falls back, because it measures the configured model.
+
 ## Settings
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `SUBCONSCIOUS_MODEL` | `gpt-6-luna` | Codex model of the researcher |
-| `SUBCONSCIOUS_EFFORT` | `medium` | Reasoning effort |
+| `SUBCONSCIOUS_FALLBACK_MODEL` | `claude-sonnet-5-6` | Claude model that takes over when [Codex cannot answer](#when-codex-cannot-answer); `off` disables it |
+| `SUBCONSCIOUS_CLAUDE_BIN` | `claude` | Executable for every Claude call. Point it at a wrapper to send them through your own gateway |
+| `SUBCONSCIOUS_EFFORT` | `medium` | Reasoning effort, for Codex and the fallback |
 | `SUBCONSCIOUS_AGENTS` | `~/.config/subconscious/agents` | Directory of sub-mind Markdown files |
 | `SUBCONSCIOUS_MAX_AGENTS` | `8` | Roster limit, clamped to 8–10; does not change the parallel limit |
 | `SUBCONSCIOUS_ROUTES` | unset | Absolute JSON path for opt-in [specialist routing and replay](#try-a-specialist-without-adding-a-second-investigation) |
-| `SUBCONSCIOUS_TIMEOUT` | `300` | Default timeout in seconds for Codex jobs; binding uses 90 seconds |
+| `SUBCONSCIOUS_TIMEOUT` | `300` | Default timeout in seconds for a job, fallback included; binding uses 90 seconds |
 | `SUBCONSCIOUS_BIND_WAIT` | `45` | Maximum seconds from the first saved note to wait for the other jobs and the binder. Zero disables waiting. |
 | `SUBCONSCIOUS_MAX_PARALLEL` | `4` | Shared scheduling limit for research and follow-up slots across sessions |
 | `SUBCONSCIOUS_EVERY` | `50` | Fixed periodic interval in main-agent tool calls, clamped to 25–1000. |
@@ -366,7 +387,7 @@ price cards, evidence JSON, replay and budget settings.
 | `SUBCONSCIOUS_SKIP_PREFIXES` | | Extra prompt prefixes to skip, one per line |
 | `SUBCONSCIOUS` | | Set `off` to apply the [off control](#which-prompts-are-researched) for that process |
 | `SUBCONSCIOUS_WORKSPACE_GROUP` | | See [workspace labels](#sessions-segments-and-tasks) |
-| `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for model usage and inventor reservations; set empty for no card |
+| `SUBCONSCIOUS_PRICE_CARD` | `~/.config/subconscious/prices.json` | JSON price schedule for Codex and main-agent usage and inventor reservations; set empty for no card |
 | `SUBCONSCIOUS_INVENTOR_CONFIG` | | Absolute path to the optional inventor scope, budget and held-out cases |
 | `SUBCONSCIOUS_CLAUDE_TOKEN_COMMAND` | | Optional token executable for isolated inventor calls; see the [inventor runbook](inventor-utility.md#run-the-inventor). |
 | `SUBCONSCIOUS_STATE` | `~/.cache/subconscious` | Ledger, session state, experiment and cluster state, retirement cache, the estimate cache, variants, notes, binding groups, run directories and tune backups |

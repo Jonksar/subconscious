@@ -408,7 +408,7 @@ printf '%s' '{"type":"result","subtype":"success","result":"evidence","modelUsag
 		t.Fatal(err)
 	}
 	got, err := runClosedClaude("claude-fable-5-2", "evidence\n", 0, false, maxInventorAnswer, "")
-	if err != nil || got.Text != "evidence" || got.Models[got.Model] == nil {
+	if err != nil || got.Text != "evidence" || got.Models[got.Model].tokens() == nil {
 		t.Fatalf("command result %+v, err %v", got, err)
 	}
 }
@@ -515,20 +515,15 @@ func TestTuneCLIAcceptsApprovedUsageWithAuxiliaryModels(t *testing.T) {
 		t.Run(reported, func(t *testing.T) {
 			a, path := tuneFixture(t, 10)
 			dir := t.TempDir()
-			usage := map[string]int{"inputTokens": 100, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 100}
-			response := map[string]any{"type": "result", "subtype": "success", "result": "<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n- Narrowed using rows 0 and 1.\n", "modelUsage": map[string]any{reported: usage, "auxiliary": usage}}
+			usage := func(usd float64) map[string]float64 {
+				return map[string]float64{"inputTokens": 100, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 100, "costUSD": usd}
+			}
+			response := map[string]any{"type": "result", "subtype": "success", "result": "<<<FILE\n" + tuneRevised + "FILE>>>\nChanges:\n- Narrowed using rows 0 and 1.\n", "modelUsage": map[string]any{reported: usage(.0005), "auxiliary": usage(.001)}}
 			answer := filepath.Join(dir, "response.json")
 			if err := writeJSON(answer, response); err != nil {
 				t.Fatal(err)
 			}
-			card := filepath.Join(dir, "prices.json")
-			if err := writeJSON(card, priceBook{Schema: 1, Rates: []priceRate{
-				{Model: reported, Version: "main-v1", Effective: "2025-01-01", Basis: "api", Input: 2, Output: 3},
-				{Model: "auxiliary", Version: "aux-v1", Effective: "2025-01-01", Basis: "api", Input: 4, Output: 6},
-			}}); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("SUBCONSCIOUS_PRICE_CARD", card)
+			t.Setenv("SUBCONSCIOUS_PRICE_CARD", "")
 			t.Setenv("TUNE_RESPONSE", answer)
 			if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\n/bin/cat \"$TUNE_RESPONSE\"\n"), 0700); err != nil {
 				t.Fatal(err)

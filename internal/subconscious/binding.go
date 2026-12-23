@@ -333,12 +333,8 @@ func (a app) runBinding(j job, runDir string, notes []noteRecord) error {
 	}
 	task.WriteString(bindingAnswer)
 	attempt := a.beginMetered("binding", j.Agent, j.ID, j.Version)
-	at, model := time.Now(), researchModel()
-	book, _ := readPrices()
-	bindingDir := filepath.Join(runDir, "binding")
-	answer, runErr := runCodex(bindingDir, task.String(), bindingSchema, false, "", codexOptions{timeout: 90 * time.Second, noTools: true})
-	path := filepath.Join(bindingDir, "codex.log")
-	a.endMetered(attempt, []pricedCall{codexBill(path, model, lastUsage(path), book, at)})
+	answer, call, runErr := runModel(a.state, filepath.Join(runDir, "binding"), task.String(), bindingSchema, false, "", codexOptions{timeout: 90 * time.Second, noTools: true})
+	a.endMetered(attempt, call.Bills)
 	result, decodeErr := decodeBinding(answer, notes)
 	lock, err := a.lockState()
 	if err != nil {

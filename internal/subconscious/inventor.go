@@ -326,7 +326,7 @@ func (a app) inventorCLI(args []string, out io.Writer) error {
 	default:
 		prices, err := readPrices()
 		rate := prices.rate(c.Model, time.Now())
-		if err != nil || rate == nil || (h.Basis != "" && h.Basis != rate.Basis) {
+		if err != nil || rate == nil || rate.Basis != "api" || (h.Basis != "" && h.Basis != rate.Basis) {
 			mode = "paused_price"
 		} else {
 			mode = "ready"
@@ -411,8 +411,8 @@ func (a app) runInventor(out io.Writer, background bool) error {
 		return err
 	}
 	rate := book.rate(c.Model, now)
-	if rate == nil || (h.Basis != "" && h.Basis != rate.Basis) {
-		return emit("paused", "no dated price for the exact model and established billing basis")
+	if rate == nil || rate.Basis != "api" || (h.Basis != "" && h.Basis != rate.Basis) {
+		return emit("paused", "no dated api price for the exact model and established billing basis")
 	}
 	for _, r := range rows {
 		if child := r.Candidate; r.Event == "inventor_published" && child != nil &&
@@ -473,7 +473,7 @@ func (a app) runInventor(out io.Writer, background bool) error {
 			return authorResult{}, err
 		}
 		result, runErr := command(c.Model, prompt, c.CallCap)
-		calls := result.price(book, at, c.Model)
+		calls := result.Models.bills(at, c.Model)
 		spend, missing := addBills(calls, rate.Basis)
 		outcome := "ok"
 		_, confirmed := result.Models[result.Model]
@@ -678,32 +678,7 @@ func validateCandidate(markdown string) (agent, error) {
 type authorResult struct {
 	Text   string
 	Model  string
-	Models map[string]*tokenUsage
-}
-
-type claudeUsage struct {
-	Input      *int64 `json:"inputTokens"`
-	CacheRead  *int64 `json:"cacheReadInputTokens"`
-	CacheWrite *int64 `json:"cacheCreationInputTokens"`
-	Output     *int64 `json:"outputTokens"`
-}
-
-func (r authorResult) price(book priceBook, now time.Time, requested string) []pricedCall {
-	if len(r.Models) == 0 {
-		return []pricedCall{{Requested: requested, Model: r.Model}}
-	}
-	var bills []pricedCall
-	models := make([]string, 0, len(r.Models))
-	for model := range r.Models {
-		models = append(models, model)
-	}
-	slices.Sort(models)
-	for _, model := range models {
-		bill := priceCall(model, r.Models[model], book.rate(model, now))
-		bill.Requested = requested
-		bills = append(bills, bill)
-	}
-	return bills
+	Models claudeUsed
 }
 
 func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswerBytes int, token string) (authorResult, error) {
@@ -721,7 +696,7 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswer
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "claude", args...)
+	cmd := exec.CommandContext(ctx, claudeBin(), args...)
 	hideWindow(cmd)
 	if isolated {
 		dir, err := os.MkdirTemp("", "subconscious-inventor-")
@@ -731,7 +706,7 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswer
 		defer os.RemoveAll(dir)
 		cmd.Dir = dir
 	}
-	cmd.Env = append(os.Environ(), "SUBCONSCIOUS=off", childEnv+"=1")
+	cmd.Env = claudeEnv(os.Environ())
 	if isolated {
 		cmd.Env = append(cmd.Env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS=2048")
 		if token != "" {
@@ -742,22 +717,16 @@ func runClosedClaude(model, prompt string, cap float64, isolated bool, maxAnswer
 	cmd.WaitDelay = time.Second
 	data, runErr := cmd.Output()
 	var response struct {
-		Result  string                 `json:"result"`
-		Type    string                 `json:"type"`
-		Subtype string                 `json:"subtype"`
-		IsError bool                   `json:"is_error"`
-		Models  map[string]claudeUsage `json:"modelUsage"`
+		Result  string     `json:"result"`
+		Type    string     `json:"type"`
+		Subtype string     `json:"subtype"`
+		IsError bool       `json:"is_error"`
+		Models  claudeUsed `json:"modelUsage"`
 	}
 	if json.Unmarshal(data, &response) != nil || response.Type != "result" {
 		return result, fmt.Errorf("unavailable Claude result or metering")
 	}
-	result.Models = map[string]*tokenUsage{}
-	for name, m := range response.Models {
-		result.Models[name] = nil
-		if m.Input != nil && m.CacheRead != nil && m.CacheWrite != nil && m.Output != nil {
-			result.Models[name] = &tokenUsage{*m.Input, *m.CacheRead, *m.CacheWrite, *m.Output}
-		}
-	}
+	result.Models = response.Models
 	if len(result.Models) == 1 {
 		for model := range result.Models {
 			result.Model = model

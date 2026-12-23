@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
+
 	"unicode/utf8"
 )
 
@@ -531,11 +531,9 @@ func (a app) judgeNote(start ledgerRow, note, message string, window reviewWindo
 	task := strings.NewReplacer("{when}", when, "{stimulus}", stimulus, "{prompt}", cut(start.Prompt, 6000),
 		"{note}", note, "{delivery}", delivery, "{excerpt}", excerpt).Replace(judgeTemplate)
 	attempt := a.beginMetered("judge", start.Agent, start.Job, start.Version)
-	at, model := time.Now(), researchModel()
 	book, _ := readPrices()
-	data, err := runCodex(dir, task, judgeSchema, false, "")
-	path := filepath.Join(dir, "codex.log")
-	a.endMetered(attempt, []pricedCall{codexBill(path, model, lastUsage(path), book, at)})
+	data, call, err := runModel(a.state, dir, task, judgeSchema, false, "", codexOptions{})
+	a.endMetered(attempt, call.Bills)
 	if err != nil {
 		return verdict{}, err
 	}
