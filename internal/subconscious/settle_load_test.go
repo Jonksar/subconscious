@@ -8,8 +8,10 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The limits cannot be undone, so each case runs in a child process.
@@ -25,10 +27,21 @@ func TestOnlyDetachedSettleYieldsTheMachine(t *testing.T) {
 			"estimate": {"estimate", "--refresh"},
 		}[mode]
 		before := inheritedNice(t)
+		lock, err := a.lockState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		locked := make(chan string, 1)
+		go func() {
+			defer lock.Close()
+			time.Sleep(500 * time.Millisecond)
+			locked <- threadNices()
+		}()
 		if code := a.run(args, nil, io.Discard, os.Stderr); code != 0 {
 			t.Fatalf("%v: exit code %d", args, code)
 		}
-		fmt.Printf("%s%d threads, nice %s to %s\n", marker, runtime.GOMAXPROCS(0), before, inheritedNice(t))
+		fmt.Printf("%s%d threads, nice %s, %s at the state lock, then %s\n",
+			marker, runtime.GOMAXPROCS(0), before, <-locked, inheritedNice(t))
 		return
 	}
 	nice := inheritedNice(t)
@@ -36,11 +49,12 @@ func TestOnlyDetachedSettleYieldsTheMachine(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		yielded = nice
 	}
+	start := " threads, nice " + nice + ", " + nice + " at the state lock, then "
 	for mode, limits := range map[string]string{
-		"detached": "2 threads, nice " + nice + " to " + yielded,
-		"by hand":  "8 threads, nice " + nice + " to " + nice,
-		"dry run":  "8 threads, nice " + nice + " to " + nice,
-		"estimate": "8 threads, nice " + nice + " to " + nice,
+		"detached": "2" + start + yielded,
+		"by hand":  "8" + start + nice,
+		"dry run":  "8" + start + nice,
+		"estimate": "8" + start + nice,
 	} {
 		t.Run(mode, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestOnlyDetachedSettleYieldsTheMachine$", "-test.v")
@@ -73,7 +87,25 @@ func inheritedNice(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-// yieldMachine may only change how long an estimate takes, never its numbers.
+// threadNices lists the distinct priorities of this process's threads.
+func threadNices() string {
+	args := []string{"-o", "ni=", "-p", fmt.Sprint(os.Getpid())}
+	switch runtime.GOOS {
+	case "windows":
+		return "unmeasured"
+	case "linux":
+		args = append([]string{"-L"}, args...)
+	}
+	out, err := exec.Command("ps", args...).Output()
+	if err != nil {
+		return err.Error()
+	}
+	nices := strings.Fields(string(out))
+	slices.Sort(nices)
+	return strings.Join(slices.Compact(nices), " ")
+}
+
+// The thread limit may only change how long an estimate takes, never its numbers.
 func TestSamplerDrawsDoNotDependOnThreads(t *testing.T) {
 	draws := func(threads int) []chainResult {
 		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(threads))
