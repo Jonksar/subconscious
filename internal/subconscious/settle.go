@@ -613,7 +613,9 @@ var spawnSettle = func(a app, dir string) (int, error) {
 	return a.spawnDetached("settle", dir)
 }
 
-const settleScanEvery = 10 * time.Minute
+// settleScanEvery is the least time between background settlements. Each reads
+// every transcript several times, and outcome windows last days.
+const settleScanEvery = 3 * time.Hour
 
 // scheduleSettle starts settlement detached when a cluster state file shows
 // windows ended and no current settled marker. It reads only small state files, never

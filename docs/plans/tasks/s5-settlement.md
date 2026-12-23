@@ -104,7 +104,10 @@ unwritten acceptance outcome in a task's cluster bypasses the wait to obtain an 
 `subconscious settle [--dry-run]` does the work; `--dry-run` prints the rows as JSON lines and
 writes nothing. Any hook that finds, from the cluster state files, a cluster whose windows have
 ended and that lacks a current settlement marker starts `settle` detached (`startDetached`, one at
-a time with `running/.settle`), never waiting for it. Settlement writes `settled: true` and
+a time with `running/.settle`), never waiting for it. Hooks look at most every three hours
+(`settleScanEvery`), because a run rereads every transcript. Outcomes are only delayed. Hooks also
+learn later that a task was accepted, so it can stay in `open_tasks` and new rule cohorts for longer,
+in both arms alike. Settlement writes `settled: true` and
 the current `settle_logic` to `clusters/<id>.json` only when all the cluster's outcomes are written.
 Hooks skip settled clusters at the current or a newer logic version. Missing or older versions
 remain eligible for detached retries, including while an active job delays a replacement.
