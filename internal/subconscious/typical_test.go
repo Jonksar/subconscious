@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func knownCost(usd float64) trialParts { return trialParts{main: usd, priced: true, billed: true} }
@@ -73,7 +74,6 @@ func TestTypicalMissingCostsCanOnlyWiden(t *testing.T) {
 	for i := range 400 {
 		usd, off := math.Exp(1.9*rng.NormFloat64()), rng.Float64() < 0.5
 		full.add(off, 0.5, knownCost(usd))
-		// Only the last clusters are cut short, so both share the same centres before them.
 		if i >= 380 {
 			partial.add(off, 0.5, trialParts{main: usd / 2})
 			unbilled.add(off, 0.5, trialParts{main: usd, priced: true})
@@ -93,6 +93,42 @@ func TestTypicalMissingCostsCanOnlyWiden(t *testing.T) {
 	}
 	if !(b.Complete.High-b.Complete.Low < b.Change.High-b.Change.Low) {
 		t.Fatalf("complete-only interval is not the narrower one: %+v", b)
+	}
+}
+
+// TestTypicalLimitsAreThePreStatedOnes takes its limits from docs/design/goal.md:
+// costs count between $0.01 and $10,000, and unpriced spend adds at most $10.
+func TestTypicalLimitsAreThePreStatedOnes(t *testing.T) {
+	change := func(v trialParts) scoreRange {
+		rng := rand.New(rand.NewPCG(1, 2))
+		var e typicalEvidence
+		for i := range 400 {
+			e.add(i%2 == 0, 0.5, knownCost(math.Exp(0.5+1.9*rng.NormFloat64())))
+		}
+		e.add(false, 0.5, v)
+		return e.result().Change
+	}
+	known := func(usd float64) scoreRange { return change(knownCost(usd)) }
+	for _, c := range []struct{ beyond, limit, inside float64 }{{0.001, 0.01, 0.02}, {20_000, 10_000, 9_000}} {
+		if known(c.beyond) != known(c.limit) {
+			t.Errorf("$%g does not count as $%g", c.beyond, c.limit)
+		}
+		if known(c.inside) == known(c.limit) {
+			t.Errorf("$%g counts as $%g", c.inside, c.limit)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		v    trialParts
+		most float64
+	}{
+		{"unknown spend", trialParts{main: 3, priced: true}, 13},
+		{"unknown main cost", trialParts{main: 3}, 10_000},
+	} {
+		want := scoreRange{Low: known(3).Low, High: known(c.most).High}
+		if got := change(c.v); got != want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, want)
+		}
 	}
 }
 
@@ -289,6 +325,32 @@ func TestExperimentHoldoutStartsAPeriod(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "0")
 	if code, _ := run("holdout", "0.2"); code == 0 {
 		t.Error("changed the holdout with learning off")
+	}
+}
+
+// TestExperimentHoldoutAfterThePeriodEndsUpdatesWatchShares: a period that ran
+// its course hands over to the watch experiment, whoever ends it.
+func TestExperimentHoldoutAfterThePeriodEndsUpdatesWatchShares(t *testing.T) {
+	h, clock, _ := assignmentHarness(t, assignSettings(0.1, 0.3))
+	if err := h.a.ledger(map[string]any{"event": "rule_eligible", "cluster": "c", "agent": "m", "stimulus": "prompt", "period": 1, "at": clock.at}); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(8 * 24 * time.Hour)
+	var out, errOut bytes.Buffer
+	if code := h.a.run([]string{"experiment", "holdout", "0.5"}, nil, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	var e experiment
+	if err := readJSON(filepath.Join(h.a.state, experimentFile), &e); err != nil {
+		t.Fatal(err)
+	}
+	// A rule without evidence is watched in half the clusters.
+	if e.Period != 2 || !reflect.DeepEqual(e.Watch, map[string]float64{"m/prompt": 0.5}) {
+		t.Errorf("experiment %+v", e)
+	}
+	rows := hookEvents(t, h.a.state, "period_started")
+	if last := rows[len(rows)-1]; last["period"] != 2.0 || !reflect.DeepEqual(last["watch"], map[string]any{"m/prompt": 0.5}) {
+		t.Errorf("ledger row %v", last)
 	}
 }
 

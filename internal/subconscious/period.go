@@ -137,10 +137,22 @@ func (a app) publishExperiment(e experiment, rows []map[string]any) error {
 
 // setHoldout starts a new period with holdout probability p. Clusters already
 // started keep their draw and their recorded probability. The watch shares
-// carry over: only a period that ran its course has the evidence to change them.
+// carry over when the period is cut short; one that ran its course updates them.
 func (a app) setHoldout(p float64) (experiment, error) {
 	if !(p >= 0.01 && p <= 0.5) { // half the clusters is the owner's ceiling
 		return experiment{}, errors.New("the holdout probability must be from 0.01 to 0.5")
+	}
+	prior, err := a.readExperiment()
+	if err != nil {
+		return prior, err
+	}
+	watch := prior.Watch
+	if now := a.clock(); prior.Learning && prior.over(now) {
+		rows, err := a.settleLedger()
+		if err != nil {
+			return prior, err
+		}
+		watch = nextWatch(rows, prior, now)
 	}
 	lock, err := a.lockState()
 	if err != nil {
@@ -162,8 +174,9 @@ func (a app) setHoldout(p float64) (experiment, error) {
 		return e, errors.New("no experiment is running: learning is off or no period has started")
 	case e.Settings.HoldoutP == p:
 		return e, fmt.Errorf("period %d already uses holdout probability %g", e.Period, p)
+	case prior.Seed != e.Seed:
+		return e, fmt.Errorf("period %d has just started: run the command again to replace it", e.Period)
 	}
-	watch := e.Watch
 	e.Settings.HoldoutP = p
 	e, row, err := nextPeriod(e, roundSeconds(a.clock()))
 	if err != nil {

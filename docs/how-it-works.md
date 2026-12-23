@@ -88,7 +88,8 @@ factor, read as a number in [0, 1), so the ledger reproduces every assignment.
   (`cluster_started` records `holdout`, `holdout_p`, `draw` and `period`). In a holdout the hooks
   evaluate no stimulus, start no research and deliver nothing. `subconscious experiment holdout P`
   starts a new period with another probability, from 0.01 to 0.5; clusters already started keep theirs.
-  It cuts the current period short, so run it shortly before a period is due to end. A past period with only
+  It cuts the current period short, so run it shortly before a period is due to end. The watch shares
+  below then carry over; if the period is already over, they are updated as at any rollover. A past period with only
   a few paid enabled clusters keeps N at "not shown". If a new period has just started, wait until it has well over 15. Checks that compare the arms
   use only the latest periods that share one probability. Observed arm totals on the dashboard are not adjusted for it.
   Clusters assigned at 0.5 also answer the [typical-session question](design/goal.md#typical-session).
