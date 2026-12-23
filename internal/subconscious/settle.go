@@ -307,7 +307,8 @@ func (run *settleRun) collect(x *settleIndex) {
 	for _, c := range x.clusters {
 		for _, o := range x.outcomes(c) {
 			// The step that lacked a price must still be there: a window that
-			// merely lost it would settle too low.
+			// merely lost it would settle too low. Other steps lost with a
+			// subagent file are not detected.
 			late := x.written[o.key] && priced[x.unpriced[o.key]]
 			switch {
 			case !o.ended || x.written[o.key] && (!late || o.waiting != ""):
