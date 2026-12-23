@@ -495,25 +495,29 @@ does subconscious change the cost of a **typical** cluster?
   cluster's window, limited to between \$0.01 and \$10,000. A change in the mean of $y$ is a
   percentage change in the geometric mean cost, in which every cluster counts the same.
 - **Clusters.** Only those assigned at $h = 0.5$ or more, so none that were already seen when this was written.
-  A cluster in which no model answered is left out of both arms ([[#Missing Data]]).
+  A cluster without main-agent cost, answered or not, counts at \$2 plus its sub-mind spend, in both
+  arms. Nothing is left out after assignment, so a cluster that got no answer pulls the comparison
+  towards no change. The number of such clusters is shown per arm: if they differ much, distrust the reading.
 - **Missing cost.** An unknown main-agent cost lies anywhere from what was observed to \$10,000. When
   only sub-mind spend is unknown, the unpriced part is at most \$10; the largest fully priced spend in
   549 clusters was \$0.47. The interval allows for the worst case. A second interval over complete
   costs only is recorded beside it and decides nothing.
 - **Interval.** The 95% interval holds however often it is read. Each cluster's $y$ is compared with
-  the running mean of earlier complete clusters, which removes variance and cannot depend on the
-  cluster's own arm.
+  $\ln 2$, close to the mean of the 442 earlier paid clusters (\$2.28), which removes variance. The
+  reference is a constant: a running mean would move later clusters' scores whenever an earlier
+  cost settled late.
 - **Reading it.** The typical session is cheaper with subconscious when the whole interval is below
   zero, dearer when it is above, and otherwise not shown. Read it beside the acceptance interval:
   cheaper with lower acceptance is no gain.
 
-In simulation at the live spread (standard deviation 1.88 in logs, no missing costs), a 30% cheaper
-typical cluster is shown after a median of 1,100 clusters, 20% after 2,400 and 10% after 13,000.
+In simulation at the live spread (standard deviation 1.85 in logs, 18% of clusters without cost, none
+missing), paid clusters 30% cheaper are shown after a median of 1,200 clusters, 20% after 2,600 and
+10% after 16,000.
 Unknown main-agent costs set a floor no sample size removes: with 1% of clusters unknown, a typical
 cluster must be about 15% cheaper before it can be shown, with 2% about 25% and with 5% about 50%.
 
 This is not $N$, and it gives no dollar total: it says nothing about rare, expensive clusters. It
-retires no rule. The outcome, limits, clusters and reading above were fixed before any cluster was
+retires no rule. The outcome, limits, reference, clusters and reading above were fixed before any cluster was
 assigned at $h = 0.5$. Changing one of them starts the question again with new clusters.
 
 ### Net utility visibility

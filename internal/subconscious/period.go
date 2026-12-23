@@ -150,8 +150,11 @@ func (a app) setHoldout(p float64) (experiment, error) {
 	if err := a.recoverContract(); err != nil {
 		return experiment{}, err
 	}
-	var e experiment // from the file: an override must not become a setting
-	if err := readJSON(filepath.Join(a.state, experimentFile), &e); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(a.state, experimentOverride)); !errors.Is(err, os.ErrNotExist) {
+		return experiment{}, fmt.Errorf("remove %s first: it replaces the settings this command changes", experimentOverride)
+	}
+	e, err := a.readExperiment()
+	if err != nil {
 		return e, err
 	}
 	switch {

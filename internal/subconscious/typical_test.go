@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -95,6 +96,55 @@ func TestTypicalMissingCostsCanOnlyWiden(t *testing.T) {
 	}
 }
 
+// TestTypicalLateSettlementOnlyNarrows: a look taken while early costs are
+// unknown must contain every later look at the same clusters, whatever they
+// turn out to be. That keeps the error rate over all looks at one sequence's.
+func TestTypicalLateSettlementOnlyNarrows(t *testing.T) {
+	rng := rand.New(rand.NewPCG(4, 2))
+	for path := range 300 {
+		h := []float64{0.5, 0.6, 0.9}[path%3]
+		type cluster struct {
+			off    bool
+			before trialParts
+			after  trialParts
+		}
+		clusters := make([]cluster, 120)
+		for i := range clusters {
+			c := cluster{off: rng.Float64() < h, after: knownCost(math.Exp(0.5 + 1.9*rng.NormFloat64()))}
+			if rng.Float64() < 0.2 {
+				c.after.main = 0
+			}
+			if !c.off {
+				c.after.spend = 0.3 * rng.Float64()
+			}
+			c.before = c.after
+			if i < 10 {
+				switch rng.IntN(3) {
+				case 0:
+					c.before = trialParts{}
+				case 1:
+					c.before = trialParts{main: c.after.main / 2, spend: c.after.spend}
+				case 2:
+					c.before.spend, c.before.billed = 0, false
+				}
+			}
+			clusters[i] = c
+		}
+		var before, after typicalEvidence
+		for _, c := range clusters {
+			before.add(c.off, h, c.before)
+			after.add(c.off, h, c.after)
+		}
+		a, b := before.result(), after.result()
+		if a == nil || b == nil || b.Change.EmptyIntersection {
+			continue
+		}
+		if a.Change.Low > b.Change.Low+1e-9 || a.Change.High < b.Change.High-1e-9 {
+			t.Fatalf("path %d: early look %+v does not contain the later one %+v", path, a.Change, b.Change)
+		}
+	}
+}
+
 func TestTypicalIgnoresTheOldHoldoutAndNeedsBothArms(t *testing.T) {
 	var e typicalEvidence
 	for range 50 {
@@ -117,9 +167,10 @@ func TestTypicalIgnoresTheOldHoldoutAndNeedsBothArms(t *testing.T) {
 	}
 }
 
-// TestTypicalLeavesUnansweredClustersOut runs the ledger path: the enabled bill
-// counts sub-mind spend, and a proven unanswered cluster is not a free one.
-func TestTypicalLeavesUnansweredClustersOut(t *testing.T) {
+// TestTypicalCountsFreeClustersAtTheReference runs the ledger path: the enabled
+// bill counts sub-mind spend, and a cluster without main cost is no saving,
+// whether or not a proof that no model answered arrives later.
+func TestTypicalCountsFreeClustersAtTheReference(t *testing.T) {
 	var rows []settleRow
 	add := func(line string) {
 		r, ok := parseSettleRow(len(rows), []byte(line))
@@ -131,7 +182,7 @@ func TestTypicalLeavesUnansweredClustersOut(t *testing.T) {
 	for i, c := range []struct {
 		off  bool
 		bill string
-	}{{true, `"usd":4`}, {false, `"usd":1,"spend_usd":1`}, {true, `"usd":0`}, {false, `"usd":0,"spend_usd":0`}} {
+	}{{true, `"usd":4`}, {false, `"usd":1,"spend_usd":1`}, {true, `"usd":0`}, {false, `"usd":0,"spend_usd":1`}} {
 		draw := map[bool]float64{true: 0.1, false: 0.9}[c.off]
 		add(fmt.Sprintf(`{"event":"cluster_started","cluster":"c%d","holdout":%v,"draw":%v,"holdout_p":0.5,"at":10}`, i, c.off, draw))
 		add(fmt.Sprintf(`{"event":"outcome_settled","cluster":"c%d","kind":"system_cost","holdout":%v,"window":[10,20],"status":"complete",%s}`, i, c.off, c.bill))
@@ -139,31 +190,35 @@ func TestTypicalLeavesUnansweredClustersOut(t *testing.T) {
 	estimate := func() *typicalResult {
 		return continuousEstimate(rows, &settleIndex{in: settleInput{now: 30, set: clusterSettings{Horizon: 10}}}, 0, nil).Typical
 	}
-	if r := estimate(); r == nil || r.Off != 2 || r.On != 2 || r.Gaps != 0 {
-		t.Fatalf("a free session with no proof was dropped: %+v", r)
-	}
+	first := estimate()
 	add(`{"event":"outcome_unanswered","kind":"system_cost","cluster":"c2","window":[10,20],"at":25}`)
 	add(`{"event":"outcome_unanswered","kind":"system_cost","cluster":"c3","window":[10,20],"at":25}`)
 	r := estimate()
-	if r == nil || r.Off != 1 || r.On != 1 {
-		t.Fatalf("unanswered clusters still count: %+v", r)
+	if !reflect.DeepEqual(r, first) {
+		t.Fatalf("a late proof changed the comparison from %+v to %+v", first, r)
 	}
-	var want typicalEvidence
-	want.add(true, 0.5, knownCost(4))
-	want.add(false, 0.5, knownCost(2))
-	if !reflect.DeepEqual(r, want.result()) {
-		t.Fatalf("got %+v, want %+v", r, want.result())
+	var paid typicalEvidence
+	for _, c := range []struct {
+		off bool
+		usd float64
+	}{{true, 4}, {false, 2}, {true, 2}, {false, 3}} {
+		paid.add(c.off, 0.5, knownCost(c.usd))
+	}
+	want := paid.result()
+	want.OffFree, want.OnFree = 1, 1
+	if !reflect.DeepEqual(r, want) {
+		t.Fatalf("got %+v, want %+v", r, want)
 	}
 }
 
 func TestPrintEstimateTypicalSession(t *testing.T) {
-	rep := estimateReport{Continuous: continuousReport{Typical: &typicalResult{Off: 12, On: 14, Gaps: 1, Reading: "cheaper",
+	rep := estimateReport{Continuous: continuousReport{Typical: &typicalResult{Off: 12, On: 14, Gaps: 1, OffFree: 2, OnFree: 3, Reading: "cheaper",
 		Change: scoreRange{Low: -0.42, High: -0.05}}}}
 	var out bytes.Buffer
 	if err := printEstimate(&out, rep); err != nil {
 		t.Fatal(err)
 	}
-	const want = "Typical session cost, enabled against off: -42% to -5%, cheaper (95% repeated-look interval; 12 off, 14 enabled, 1 incomplete). Not a dollar saving.\n"
+	const want = "Typical session cost, enabled against off: -42% to -5%, cheaper (95% repeated-look interval; 12 off, 14 enabled, 1 incomplete; no main-agent cost: 2 off, 3 enabled). Not a dollar saving.\n"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("missing %q in:\n%s", want, out.String())
 	}
@@ -195,6 +250,16 @@ func TestExperimentHoldoutStartsAPeriod(t *testing.T) {
 	if err := readJSON(path, &same); err != nil || !reflect.DeepEqual(same, before) {
 		t.Fatalf("a refused change altered the experiment: %+v, %v", same, err)
 	}
+	override := filepath.Join(h.a.state, experimentOverride)
+	if err := writeJSON(override, map[string]any{"settings": map[string]float64{"withhold_p": 0.2}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, text := run("holdout", "0.5"); code == 0 || !strings.Contains(text, experimentOverride) {
+		t.Fatalf("changed the holdout under an override: %s", text)
+	}
+	if err := os.Remove(override); err != nil {
+		t.Fatal(err)
+	}
 	if code, text := run("holdout", "0.5"); code != 0 || !strings.Contains(text, "period 2 started with holdout probability 0.5") {
 		t.Fatalf("exit %d: %s", code, text)
 	}
@@ -224,5 +289,69 @@ func TestExperimentHoldoutStartsAPeriod(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "0")
 	if code, _ := run("holdout", "0.2"); code == 0 {
 		t.Error("changed the holdout with learning off")
+	}
+}
+
+func TestExperimentHoldoutKeepsDefaultSettings(t *testing.T) {
+	h, _, _ := assignmentHarness(t, assignSettings(0.1, 0.3))
+	path := filepath.Join(h.a.state, experimentFile)
+	if err := writeJSON(path, map[string]any{"period": 1, "started": 1, "seed": "s", "learning": true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.a.setHoldout(0.5); err != nil {
+		t.Fatal(err)
+	}
+	var e experiment
+	if err := readJSON(path, &e); err != nil {
+		t.Fatal(err)
+	}
+	want := defaultExperimentSettings
+	want.HoldoutP = 0.5
+	if e.Settings != want {
+		t.Fatalf("settings %+v, want %+v", e.Settings, want)
+	}
+}
+
+// TestArmChecksUseOneHoldoutProbability: with a drift over time and no arm
+// effect, pooling periods held out at 0.1 and 0.5 would show a false gap.
+func TestArmChecksUseOneHoldoutProbability(t *testing.T) {
+	d := &checkData{}
+	add := func(period int, p float64, off, on int) {
+		for i := range off + on {
+			d.clusters = append(d.clusters, assignRecord{cluster: fmt.Sprint(period, "-", i), period: period, treated: i >= off, p: &p})
+			d.outcomes = append(d.outcomes, clusterOutcome{Cluster: fmt.Sprint(period, "-", i), Period: period, Holdout: i < off, Status: statusComplete, USD: 1})
+		}
+	}
+	add(1, 0.1, 10, 90)
+	add(2, 0.5, 50, 50)
+	d.s.Model.TargetPeriod = 3
+	all := make([]int, len(d.outcomes))
+	for i := range all {
+		all[i] = i
+	}
+	periods := func(rows []int) map[int]int {
+		n := map[int]int{}
+		for _, i := range rows {
+			n[d.outcomes[i].Period]++
+		}
+		return n
+	}
+	system := checkScope{rows: all, system: true}
+	if got := periods(d.evidenceRows(system, 2)); !reflect.DeepEqual(got, map[int]int{2: 100}) {
+		t.Errorf("arm checks pooled periods %v", got)
+	}
+	if got := periods(d.evidenceRows(system, 0)); len(got) != 2 {
+		t.Errorf("the model lost a period: %v", got)
+	}
+	if got := periods(d.evidenceRows(checkScope{rows: all}, 2)); len(got) != 2 {
+		t.Errorf("a rule check, whose arms don't depend on the holdout, lost a period: %v", got)
+	}
+	add(3, 0.5, 50, 50)
+	d.s.Model.TargetPeriod = 4
+	for i := len(all); i < len(d.outcomes); i++ {
+		all = append(all, i)
+	}
+	if got := periods(d.evidenceRows(checkScope{rows: all, system: true}, 2)); !reflect.DeepEqual(got, map[int]int{2: 100, 3: 100}) {
+		t.Errorf("two periods at one probability: %v", got)
 	}
 }

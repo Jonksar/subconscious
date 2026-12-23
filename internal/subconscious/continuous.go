@@ -412,7 +412,6 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 	net := costTrial{sequence: &scoreSequence{}}
 	var policy policyEvidence
 	var typical typicalEvidence
-	unanswered := unansweredOutcomes(rows)
 	var work [5]costTrial
 	observed := map[string]deliveryObservation{}
 	seen := map[string]bool{}
@@ -443,9 +442,7 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 		}
 		net.add(off, r.HoldoutP, v.main+v.spend, v.priced && v.billed)
 		policy.add(off, r.HoldoutP, v.main, v.priced, v.spend, v.billed)
-		if !unanswered[outcomeKey("system_cost", r.Cluster, "", "")] {
-			typical.add(off, r.HoldoutP, v)
-		}
+		typical.add(off, r.HoldoutP, v)
 		acceptance.add(r, quality[r.Cluster], x.in.set.Horizon)
 		var w workBill
 		labelled := false
