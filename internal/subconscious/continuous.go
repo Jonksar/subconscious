@@ -281,6 +281,7 @@ type continuousReport struct {
 	Delivery   *deliveryReport         `json:"delivery,omitempty"`
 	Acceptance *acceptanceContrast     `json:"acceptance"`
 	Policy     *policyResult           `json:"policy"`
+	Typical    *typicalResult          `json:"typical,omitempty"`
 	Watch      map[string]float64      `json:"watch,omitempty"`
 	Attention  attentionEstimate       `json:"attention"`
 	Limit      float64                 `json:"limit"`
@@ -410,6 +411,7 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 	}
 	net := costTrial{sequence: &scoreSequence{}}
 	var policy policyEvidence
+	var typical typicalEvidence
 	var work [5]costTrial
 	observed := map[string]deliveryObservation{}
 	seen := map[string]bool{}
@@ -440,6 +442,7 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 		}
 		net.add(off, r.HoldoutP, v.main+v.spend, v.priced && v.billed)
 		policy.add(off, r.HoldoutP, v.main, v.priced, v.spend, v.billed)
+		typical.add(off, r.HoldoutP, v)
 		acceptance.add(r, quality[r.Cluster], x.in.set.Horizon)
 		var w workBill
 		labelled := false
@@ -470,6 +473,7 @@ func continuousEstimate(rows []settleRow, x *settleIndex, from float64, legacy m
 		rep.Delivery = deliveryEstimate(rows, observed, quality, x.in.now, x.in.set.Horizon)
 		rep.Net = net.result()
 		rep.Policy = policy.result()
+		rep.Typical = typical.result()
 		if rep.Net != nil {
 			rep.Acceptance = acceptance.result(float64(net.on + net.off))
 		}

@@ -259,6 +259,9 @@
     const quality = trial?.acceptance, ci = quality?.anytime_95;
     const points = x => (x > 0 ? "+" : "") + round1.format(100*x);
     detail("trial-quality", valid(ci) ? `Task acceptance, enabled minus off: ${points(ci.low)} to ${points(ci.high)} percentage points (separate 95% interval for repeated looks${conflict(ci)}; ${count(quality.gaps)} incomplete cohorts).` : "");
+    const typical = trial?.typical, change = typical?.change_anytime_95;
+    const percent = x => (x > 0 ? "+" : "") + Math.round(100*x) + "%";
+    detail("trial-typical", valid(change) ? `Typical session cost, enabled against off: ${percent(change.low)} to ${percent(change.high)}, ${typical.reading} (95% interval for repeated looks${conflict(change)}; ${count(typical.off)} off, ${count(typical.on)} enabled, ${count(typical.gaps)} incomplete; no main-agent cost: ${count(typical.off_free)} off, ${count(typical.on_free)} enabled). Distrust it if those shares differ much. Every session counts the same, so this is not a dollar saving.` : "");
     const assumptions = repeated ? "Repeated looks assume a fixed start and horizon, randomized assignments with known probabilities, and no effects across clusters. Each interval covers one outcome, not all outcomes together." : "The single-look calculation assumes independent clusters and fixed probabilities.";
     detail("trial-coverage", available ? `${count(net.off)} off and ${count(net.on)} enabled across completed observation windows; ${count(trial.pending)} still open. ${count(net.gaps)} incomplete bills, ${count(net.clipped)} at the cap. The estimate weights each group by its assignment probability. ${assumptions} Lower spending alone does not establish equal quality.` : "");
     const policy = trial?.policy;

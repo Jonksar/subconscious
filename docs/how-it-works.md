@@ -78,7 +78,7 @@ and segment coverage, and returns an error if replayed clusters differ from the 
 A randomised experiment measures what notes are worth ([design](design/goal.md#assignment)).
 `experiment.json` in the state directory holds the assignment period in force: its number, start,
 seed (32 random bytes), evidence series, whether learning is on, per-rule `watch` probabilities
-when allocated, and the settings `holdout_p` 0.10, `withhold_p` 0.30, `admission_hours` 24,
+when allocated, and the settings `holdout_p` (0.10 until changed), `withhold_p` 0.30, `admission_hours` 24,
 `horizon_days` 7 and `period_days` 7. The first hook with a
 working directory creates period 1 and logs `period_started`. When a hook finds the period over, it
 starts the detached `subconscious period` command without waiting; that command writes the next period
@@ -87,7 +87,13 @@ factor, read as a number in [0, 1), so the ledger reproduces every assignment.
 
 - **Holdout.** A cluster that starts while learning is on is a holdout with probability `holdout_p`
   (`cluster_started` records `holdout`, `holdout_p`, `draw` and `period`). In a holdout the hooks
-  evaluate no stimulus, start no research and deliver nothing.
+  evaluate no stimulus, start no research and deliver nothing. `subconscious experiment holdout P`
+  starts a new period with another probability, from 0.01 to 0.5; clusters already started keep theirs.
+  It cuts the current period short, so run it shortly before a period is due to end. The watch shares
+  below then carry over; if the period is already over, they are updated as at any rollover. A past period with only
+  a few paid enabled clusters keeps N at "not shown". If a new period has just started, wait until it has well over 15. Checks that compare the arms
+  use only the latest periods that share one probability. Observed arm totals on the dashboard are not adjusted for it.
+  Clusters assigned at 0.5 also answer the [typical-session question](design/goal.md#typical-session).
 - **Arms.** In an enabled cluster, a watched rule (a sub-mind under one stimulus) draws its arm
   the first time its stimulus occurs on an admitted task inside the admission period: withheld with probability
   `withhold_p`. `rule_eligible` records the arm, draw, period and cohort, and the cluster state keeps

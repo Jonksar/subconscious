@@ -362,11 +362,27 @@ func (d *checkData) evidenceRows(sc checkScope, recent int) []int {
 	if predict && recent > 0 && len(periods) > recent {
 		periods = periods[len(periods)-recent:]
 	}
+	if sc.system && recent > 0 && len(periods) > 1 {
+		// Pooled over two holdout probabilities, the arms would hold different
+		// shares of each period, and a change over time would look like an effect.
+		last := d.holdoutIn(periods[len(periods)-1])
+		periods = slices.DeleteFunc(periods, func(rows []int) bool { return d.holdoutIn(rows) != last })
+	}
 	var selected []int
 	for _, rows := range periods {
 		selected = append(selected, rows...)
 	}
 	return selected
+}
+
+// holdoutIn is the holdout probability of the period of these outcome rows, 0 when unrecorded.
+func (d *checkData) holdoutIn(rows []int) float64 {
+	for _, c := range d.clusters {
+		if len(rows) > 0 && c.period == d.outcomes[rows[0]].Period && c.p != nil {
+			return *c.p
+		}
+	}
+	return 0
 }
 
 func (d *checkData) unsupportedCost(sc checkScope) bool {
