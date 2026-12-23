@@ -41,6 +41,7 @@ type settleExtra struct {
 	CoveredFrom  *float64        `json:"covered_from"`
 	CoveredTo    *float64        `json:"covered_to"`
 	Status       string          `json:"status"`
+	Reason       string          `json:"reason"`
 	Window       []float64       `json:"window"`
 	USD          *float64        `json:"usd"`
 	SpendUSD     *float64        `json:"spend_usd"`
@@ -48,8 +49,9 @@ type settleExtra struct {
 	LearningUSD  *float64        `json:"learning_usd"`
 	WatchingUSD  *float64        `json:"watching_usd"`
 	MissingTasks int             `json:"missing_tasks"`
-	Logic        int             `json:"logic"` // outcome_settled: the settleLogic that wrote it
-	Step         string          `json:"step"`  // task_started, task_seen: the tool_use id of the sighting's step
+	WindowSteps  *int            `json:"window_steps"` // a cost row: the steps it was built from
+	Logic        int             `json:"logic"`        // outcome_settled: the settleLogic that wrote it
+	Step         string          `json:"step"`         // task_started, task_seen: the tool_use id of the sighting's step
 	Features     json.RawMessage `json:"features"`
 }
 
@@ -154,6 +156,7 @@ type settleIndex struct {
 	stepTask       []stepTask // parallel to in.steps
 	written        map[string]bool
 	free           map[string]float64     // window end of each zero-cost outcome not proven unanswered
+	unpriced       map[string]unpricedRow // the cost outcomes a missing price left missing
 	accepts        map[string][]settleRow // acceptance_checked per task
 	switches       []settleRow
 	bindings       []settleBinding
@@ -174,7 +177,7 @@ type settleBinding struct {
 func newSettleIndex(in settleInput) *settleIndex {
 	in.book = in.book.withProofs(in.state)
 	x := &settleIndex{in: in, byID: map[string]*settleCluster{}, segStarts: map[string][]settleRow{},
-		started: map[string]settleRow{}, jobs: map[string]*settleJob{}, written: map[string]bool{}, free: map[string]float64{},
+		started: map[string]settleRow{}, jobs: map[string]*settleJob{}, written: map[string]bool{}, free: map[string]float64{}, unpriced: map[string]unpricedRow{},
 		accepts: map[string][]settleRow{}, seen: map[string][]settleRow{}}
 	ledger := make([]ledgerRow, len(in.rows))
 	for i, row := range in.rows {
@@ -242,6 +245,10 @@ func newSettleIndex(in settleInput) *settleIndex {
 			// An outcome that does not stand under the current logic is settled again.
 			key := outcomeKey(row.Kind, row.Cluster, row.Agent, row.Stimulus)
 			x.written[key] = row.extra.stands(row.Kind)
+			delete(x.unpriced, key)
+			if step, ok := strings.CutPrefix(row.extra.Reason, unpricedStep+" "); ok && row.extra.Status == statusMissing {
+				x.unpriced[key] = unpricedRow{step, row.extra.WindowSteps}
+			}
 			if row.free() {
 				x.free[key] = row.end()
 			}
@@ -739,7 +746,7 @@ func (x *settleIndex) coverageGap(c *settleCluster, from, to float64) string {
 }
 
 func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []string) windowCost {
-	w := windowCost{total: sumCosts(), cohort: sumCosts(), byTask: map[string]bool{}, reason: x.coverageGap(c, from, to)}
+	w := windowCost{total: sumCosts(), cohort: sumCosts(), steps: []string{}, byTask: map[string]bool{}, reason: x.coverageGap(c, from, to)}
 	for i, st := range x.in.steps {
 		at := seconds(st.at)
 		if st.boundary || at < from || at >= to || x.clusterAt(st.session, at) != c.ID {
@@ -748,7 +755,7 @@ func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []st
 		w.steps = append(w.steps, fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%v", st.session, st.agentID, st.id, st.cost.known, st.cost.usd))
 		task := x.stepTask[i].task
 		if !st.cost.known && w.reason == "" {
-			w.reason = "unpriced step " + st.id
+			w.reason = unpricedStep + " " + st.id
 		}
 		if task == "" && w.unassigned == "" {
 			w.unassigned = "unattributed step " + st.id
@@ -771,8 +778,18 @@ func (x *settleIndex) windowCost(c *settleCluster, from, to float64, cohort []st
 	return w
 }
 
+// unpricedStep starts the reason of a cost outcome that a step without a price
+// left missing. It is settled again once every step has a price.
+const unpricedStep = "unpriced step"
+
+// unpricedRow is the step such an outcome names and how many it was built from.
+type unpricedRow struct {
+	step  string
+	steps *int
+}
+
 func taskCoverageKnown(reason string) bool {
-	return reason == "" || strings.HasPrefix(reason, "unpriced step")
+	return reason == "" || strings.HasPrefix(reason, unpricedStep)
 }
 
 // laterTasks counts the cluster's tasks outside cohort whose start falls in [from, to).
@@ -1120,7 +1137,8 @@ func (x *settleIndex) acceptanceRow(kind string, c *settleCluster, agent, stimul
 }
 
 // finish drops unknown amounts, so unknown is never written as zero, and
-// records the inputs hash over the ledger lines and steps the row rests on.
+// records the inputs hash over the ledger lines and steps the row rests on,
+// and for a cost row how many steps those are.
 func (x *settleIndex) finish(row map[string]any, lines []int, steps []string) map[string]any {
 	for key, value := range row {
 		if p, ok := value.(*float64); ok {
@@ -1134,6 +1152,9 @@ func (x *settleIndex) finish(row map[string]any, lines []int, steps []string) ma
 	if row["status"] == statusMissing {
 		delete(row, "usd")
 		delete(row, "cohort_usd")
+	}
+	if steps != nil {
+		row["window_steps"] = len(steps)
 	}
 	h := sha256.New()
 	slices.Sort(lines)

@@ -62,6 +62,10 @@ matching stored model, and no rejected or differing identity evidence. Retained 
 Codex logs must scan completely without a differing model or unverified identity. A missing log counts
 as unreported and is covered by the opt-in; an unreadable log leaves the cost unknown.
 
+`subconscious estimate` warns first when the card cannot be read or a model in recent transcripts has
+no rate. Add the rate to the card in use, which is the one `SUBCONSCIOUS_PRICE_CARD` names if it is
+set, with an effective date no later than the model's first use. Earlier calls stay unpriced otherwise.
+
 Rate selection uses the stored `priced_at` call start, or the research job or attempt start for older
 calls. An older attempt without its own start uses its job's start. Already priced calls keep their
 recorded cost and rate, and measurement does not rewrite the ledger. Unfinished calls and calls
@@ -73,8 +77,8 @@ unless a [binding proof](#recovering-historical-price-evidence) shows the call n
 `subconscious utility recover-prices` is a local dry run. Add `--apply` to save a private
 `billing-proofs.json` beside the ledger, then run `subconscious estimate --refresh`. This does
 not send a prompt, retry research, edit the ledger or reopen settled outcomes. It affects
-reconciliation, newly settled bills and dashboard spending. A previously settled missing bill
-remains missing for the original experiment. Raw ledger exports do not include these proofs.
+reconciliation, newly settled bills and dashboard spending. A previously settled missing sub-mind bill
+remains missing for the original experiment, unless its main bill is settled again. Raw ledger exports do not include these proofs.
 
 The former 256 KiB line limit rejected complete Codex tool results. The reader now inspects
 structured `item.completed` lines up to an 8 MiB scanner limit, including nested model names.
@@ -233,7 +237,10 @@ The uncapped experimental score applies the same assignment weights without clip
 zero contributes zero and counts in the denominator. A missing enabled charge opens the lower
 endpoint; a missing off charge opens the upper endpoint. With complete bills, both endpoints give
 the same score. Both the capped and uncapped scores use main and background spend recorded in the
-settled rows. Later price recovery does not change those amounts or fill in missing charges. The
+settled rows. Later price recovery does not change those amounts or fill in missing charges. The one
+exception is a main bill missing only for want of a model's rate: adding the rate settles the whole
+outcome again, background spend included, if its
+[transcript steps are still there](plans/tasks/s5-settlement.md#outcomes-outcome_settled-idempotent-per-logic-version). The
 endpoints describe the realized score before sampling uncertainty, not bounds on the population
 effect. Neither comparison overrides quality checks or the predictive model's trust requirements.
 

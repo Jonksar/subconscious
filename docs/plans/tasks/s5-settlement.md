@@ -29,7 +29,10 @@ may be gone. Settlement never rewrites the ledger. Readers keep the last row for
 kind, cluster, agent and stimulus, marking earlier rows `outcome_superseded` in memory. The assignment requirement in
 [Cluster](../../design/goal.md#cluster) also applies to previously written outcomes.
 An ended outcome waiting for an active job's spend keeps its previous row until settlement can
-append the replacement.
+append the replacement. A cost row whose reason is `unpriced step` is replaced at the next settlement
+run after every step in its window has a price. Until then, or once the named step or a session's
+main transcript is gone, or fewer steps are left than its `window_steps`, it stands. Rows written
+before `window_steps` skip that last check.
 
 For every measured cluster that has closed or was cut by a collision or `learning_switched`:
 
@@ -66,7 +69,8 @@ end. Synthetic host messages are not calls. Without that proof it writes nothing
 blocking the fit. The outcome itself stays as written; the model and its checks leave it out, as
 [Missing Data](../../design/goal.md#missing-data) defines.
 
-`inputs` = SHA-256 over the ledger rows and step ids used, so a rerun on the same logs is
+`window_steps`, on cost rows only = the number of steps the row was built from; for `rule_cost` this
+includes the steps before eligibility. `inputs` = SHA-256 over the ledger rows and step ids used, so a rerun on the same logs is
 byte-identical and a changed input is detectable.
 
 ## Acceptance
@@ -120,7 +124,8 @@ Prints and returns as JSON:
 - A complete system window and a complete rule window, costs to the cent.
 - A task started late in the window counts in cost and `later_tasks`, not in the cohort.
 - Steps after the merge still count in cost; acceptance counts the task accepted.
-- One unpriced step in the window makes that outcome missing with a reason, and no `usd`.
+- One unpriced step in the window makes that outcome missing with a reason, and no `usd`. Adding the
+  rate settles the cost again, once, without a second acceptance row.
 - A collision censors both clusters' open outcomes at the collision time.
 - Binder cost splits over the rules it handled; withheld-arm research is learning, not operating.
 - A subagent step in another worktree branch counts in the parent session's cluster under its own
