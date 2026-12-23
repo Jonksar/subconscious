@@ -62,8 +62,9 @@ matching stored model, and no rejected or differing identity evidence. Retained 
 Codex logs must scan completely without a differing model or unverified identity. A missing log counts
 as unreported and is covered by the opt-in; an unreadable log leaves the cost unknown.
 
-`subconscious estimate` warns first when a model in recent transcripts has no rate. Add the rate to
-the card that `SUBCONSCIOUS_PRICE_CARD` names, if it is set.
+`subconscious estimate` warns first when the card cannot be read or a model in recent transcripts has
+no rate. Add the rate to the card in use, which is the one `SUBCONSCIOUS_PRICE_CARD` names if it is
+set, with an effective date no later than the model's first use. Earlier calls stay unpriced otherwise.
 
 Rate selection uses the stored `priced_at` call start, or the research job or attempt start for older
 calls. An older attempt without its own start uses its job's start. Already priced calls keep their
@@ -238,7 +239,8 @@ endpoint; a missing off charge opens the upper endpoint. With complete bills, bo
 the same score. Both the capped and uncapped scores use main and background spend recorded in the
 settled rows. Later price recovery does not change those amounts or fill in missing charges. The one
 exception is a main bill missing only for want of a model's rate: adding the rate settles the whole
-outcome again, background spend included. The
+outcome again, background spend included, if its
+[transcript steps are still there](plans/tasks/s5-settlement.md#outcomes-outcome_settled-idempotent-per-logic-version). The
 endpoints describe the realized score before sampling uncertainty, not bounds on the population
 effect. Neither comparison overrides quality checks or the predictive model's trust requirements.
 
