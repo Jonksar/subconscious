@@ -1,6 +1,6 @@
 # What the repeated-look comparison measures
 
-The `continuous` report separates the uncapped experimental **score** from confidence sequences for capped cost and cohort acceptance. It includes both the policy comparison and permission to deliver. These diagnostics do not replace the predictive model or its trust checks.
+The `continuous` report separates the uncapped experimental **score** from confidence sequences for capped cost and cohort acceptance. It includes the policy comparison, permission to deliver and the [typical-session comparison](design/goal.md#typical-session), which has its own limits and is defined there. These diagnostics do not replace the predictive model or its trust checks.
 
 ## Zero is a bill, not a missing value
 

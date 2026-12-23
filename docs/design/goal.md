@@ -697,8 +697,8 @@ system at all, follows from them only under the leakage assumption in [[#System]
 - How much do channels outside the context (memory between contexts, shared files, summaries) leak
   delivered facts into withheld and holdout clusters? How could that spillover be measured, so the
   value of the whole system can be known and not only $N$?
-- How large should the holdout share be, given its cost against the value of knowing $N$? Since
-  2026-12-23 it is 0.5, for the [[#Typical session]] question.
+- How large should the holdout share be, given its cost against the value of knowing $N$? On
+  2026-12-23 the owner chose 0.5, for the [[#Typical session]] question.
 - How should $H$ trade earlier decisions against catching late rework, and what acceptance margin is
   acceptable?
 - How long should an assignment period be?
