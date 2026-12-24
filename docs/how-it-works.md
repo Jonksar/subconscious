@@ -347,8 +347,8 @@ it stops counting toward that limit.
   buckets for main-agent steps and sub-mind spend over that many days, with unknown costs counted
   separately, without writing outcomes. Hooks start settlement in the background at most every three
   hours, since each run rereads all transcripts. It uses at most two threads and refreshes the estimate
-  at low priority. To update sooner, run `subconscious settle`, then `subconscious estimate --refresh`. On Linux the low priority may not
-  reach every thread. See [acceptance lookup and fork limitations](plans/tasks/s5-settlement.md#acceptance).
+  at low priority. On Linux the low priority may not reach every thread. To update sooner, run
+  `subconscious settle`, then `subconscious estimate --refresh`. See [acceptance lookup and fork limitations](plans/tasks/s5-settlement.md#acceptance).
 
 ### Utility and invention
 
