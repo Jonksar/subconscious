@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -119,5 +120,36 @@ func TestSamplerDrawsDoNotDependOnThreads(t *testing.T) {
 	}
 	if !reflect.DeepEqual(draws(2), draws(8)) {
 		t.Fatal("the draws differ between 2 and 8 threads")
+	}
+}
+
+func TestHooksStartSettlementAtMostEveryThreeHours(t *testing.T) {
+	h := newHookHarness(t)
+	spawned := 0
+	previous := spawnSettle
+	spawnSettle = func(app, string) (int, error) {
+		spawned++
+		return os.Getpid(), nil
+	}
+	t.Cleanup(func() { spawnSettle = previous })
+	if err := h.a.writeState(h.a.clusterPath("done"), cluster{ID: "done", Closed: "complete"}); err != nil {
+		t.Fatal(err)
+	}
+	running := filepath.Join(h.a.state, "running")
+	for _, tc := range []struct {
+		since time.Duration // since hooks last looked; 0 for never
+		want  int
+	}{{0, 1}, {179 * time.Minute, 1}, {181 * time.Minute, 2}} {
+		_ = os.Remove(filepath.Join(running, settleLock)) // the previous run has ended
+		if tc.since > 0 {
+			at := time.Now().Add(-tc.since)
+			if err := os.Chtimes(filepath.Join(running, ".settle-scan"), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hookRun(t, h.a, []string{"hook", "prompt"}, hookTestEvent("s1"))
+		if spawned != tc.want {
+			t.Fatalf("%v after the last look: %d settlements, want %d", tc.since, spawned, tc.want)
+		}
 	}
 }
