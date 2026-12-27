@@ -312,15 +312,17 @@ it stops counting toward that limit.
   A session is quiet after more than a day without prompt or tool activity. Older session files
   without an activity timestamp use their modification time. A resumed prompt or tool hook checks
   for expiry before recording new activity. Manual review checks before judging a queued note.
-  While learning is enabled, a queued follow-up can hold settlement until it resolves or the
-  session is known to be quiet. Missing or unreadable activity leaves that wait in place.
+  If the activity file is gone, the session counts as last active at the newest delivery still in its
+  queue, because every main-agent prompt or tool hook writes the file again. While learning is
+  enabled, a queued follow-up can hold settlement until it resolves or the session is known to be
+  quiet. An unreadable activity file leaves that wait in place.
 
   Worker cleanup checks the follow-up queue before removing a session activity file older than
   three days. If readable activity confirms the session is quiet, cleanup uses the state journal
   to publish `followup_expired` and the queue update for eligible entries. It removes the activity
   file only after the queue is empty and any drained queue file has been removed. Cleanup keeps
   the activity file if a follow-up is reserved or running, the queue is unreadable, or expiry
-  cannot be published.
+  cannot be published. A queue whose activity file is already gone is expired by the same rules.
 - `subconscious review` manually judges up to 20 delivered notes from the past seven days against what
   the main agent did next. Both judges record a verdict and reason. A used verdict needs a quote from
   the transcript with matching case, allowing whitespace differences. An ignored verdict has a cause.

@@ -60,7 +60,7 @@ func (a app) expireFollowups(session string, pending *[]followup, lastStep float
 		return false, nil
 	}
 	now := roundSeconds(a.clock())
-	if (sessionState{LastStep: lastStep}).quiet(now) && len(*pending) > 0 {
+	if (sessionState{LastStep: lastStep}).quiet(now, *pending) && len(*pending) > 0 {
 		var rows []map[string]any
 		var keep []followup
 		for _, f := range *pending {

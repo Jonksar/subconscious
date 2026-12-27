@@ -284,7 +284,9 @@ not a confidence test, a monetary spending guarantee or a substitute for the sys
 ### Refreshing estimates
 
 `subconscious estimate --refresh` writes the result to `estimate.json` in the state directory; the
-detached settle run does the same after it writes an outcome or a proof that one was unanswered. `subconscious estimate --json` prints
+detached settle run does the same after it writes an outcome or a proof that one was unanswered. The
+estimate also counts, for each arm, the clusters past their window that have no cost row yet, because
+the averages leave them out. `subconscious estimate --json` prints
 the payload without writing it, and `--checks` prints the checks alone.
 
 Retirement state and retained manual commands follow [Persistence](how-it-works.md#persistence).

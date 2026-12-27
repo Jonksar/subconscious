@@ -348,11 +348,20 @@ func TestSettleIdleFollowupCannotJudgeAfterSessionResumes(t *testing.T) {
 func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 	t.Setenv("SUBCONSCIOUS_LEARNING", "")
 	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
-	for _, state := range []string{"missing", "unreadable", "recent legacy"} {
+	for _, state := range []string{"missing, delivered within a day", "missing, one delivered within a day", "missing, no delivery time", "unreadable", "recent legacy"} {
 		t.Run(state, func(t *testing.T) {
 			f, _ := ruleFixtureWith(t, false)
 			f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
-			if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130}}); err != nil {
+			queue := []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130}}
+			switch state {
+			case "missing, delivered within a day":
+				queue[0].Delivered = f.clock - 3600
+			case "missing, one delivered within a day":
+				queue = append(queue, followup{Job: "j2", Agent: "other", Delivered: f.clock - 3600})
+			case "missing, no delivery time":
+				queue[0].Delivered = 0
+			}
+			if err := f.a.writeFollowups("s1", queue); err != nil {
 				t.Fatal(err)
 			}
 			if state == "unreadable" {
@@ -370,6 +379,47 @@ func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 				if got := outcomesBy(settlementCLI(t, f, dry)); got["system_cost "] != nil || got["rule_cost research"] != nil {
 					t.Fatalf("unknown activity permitted settlement: %v", got)
 				}
+			}
+		})
+	}
+}
+
+// Cleanup once deleted a session's activity file while a follow-up was still
+// queued. Nothing could then show the session quiet, and its cluster never got
+// a cost. A session without the file has not run since the note was delivered.
+func TestSettleLostSessionActivityReleasesFollowup(t *testing.T) {
+	testAgentsDir(t)
+	t.Setenv(childEnv, "")
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	t.Setenv("SUBCONSCIOUS", "off")
+	t.Setenv("SUBCONSCIOUS_ROUTES", "")
+	t.Setenv("SUBCONSCIOUS_TIMEOUT", "300")
+	for _, first := range []string{"settle", "cleanup"} {
+		t.Run(first, func(t *testing.T) {
+			f, _ := ruleFixtureWith(t, false)
+			f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": settleT + 130})
+			if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: settleT + 130, TurnsLeft: 3}}); err != nil {
+				t.Fatal(err)
+			}
+			cleanup := func() {
+				for range 2 {
+					hookRun(t, f.a, []string{"worker", filepath.Join(f.a.state, "runs", "cleanup")}, nil)
+				}
+			}
+			if first == "cleanup" {
+				cleanup()
+			}
+			got := outcomesBy(settlementCLI(t, f, false))
+			settleNear(t, "spend with lost activity", got["system_cost "]["spend_usd"], .37)
+			if first == "settle" {
+				cleanup()
+			}
+			if rows := hookEvents(t, f.a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" || rows[0]["session"] != "s1" {
+				t.Fatalf("lost follow-up expiry = %v", rows)
+			}
+			if _, err := os.Stat(filepath.Join(f.a.state, "followups", "s1.json")); !os.IsNotExist(err) {
+				t.Fatalf("cleanup kept the drained queue: %v", err)
 			}
 		})
 	}

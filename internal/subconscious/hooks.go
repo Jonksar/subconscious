@@ -159,7 +159,7 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	state, stateErr := a.readSession(session)
 	live := sync.OnceValue(a.liveLocks)
 	if stateErr != nil {
-		state = sessionState{}
+		state = sessionState{LastStep: roundSeconds(a.clock())} // unreadable is not quiet
 	}
 	enabled := stateErr == nil && !a.disabled() && !gateWorktree(event)
 	tool := via == "tool"
@@ -190,7 +190,10 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		if queueErr == nil && recoveryErr == nil && expErr == nil {
 			state.LastStep = roundSeconds(a.clock())
 		}
-		_ = a.writeSession(session, state)
+		// A failed hook must not create the file: its age would read as activity.
+		if contractErr == nil || state.LastStep > 0 {
+			_ = a.writeSession(session, state)
+		}
 	}
 	return text, errors.Join(contractErr, queueErr, err)
 }

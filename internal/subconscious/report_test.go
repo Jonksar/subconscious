@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -742,6 +743,63 @@ func TestEstimatePayloadEmptyStates(t *testing.T) {
 				if i.Status == itemOK && strings.HasPrefix(i.Name, "A4") {
 					t.Errorf("%s ok with nothing closed", i.Name)
 				}
+			}
+		})
+	}
+}
+
+// Averages leave out a cluster past its window without a cost row, so the
+// report must say how many there are in each arm.
+func TestEstimateShowsOverdueClustersPerArm(t *testing.T) {
+	start := 1.7e9
+	row := func(fields map[string]any) settleRow {
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := parseSettleRow(0, raw)
+		return r
+	}
+	started := func(id string, holdout bool, at float64) settleRow {
+		return row(map[string]any{"event": "cluster_started", "cluster": id, "session": "s-" + id, "segment": 1,
+			"period": 1, "holdout": holdout, "holdout_p": 0.1, "tasks": []string{"t-" + id}, "workspace": "w", "at": at})
+	}
+	paused := row(map[string]any{"event": "cluster_started", "cluster": "paused", "session": "s-paused", "segment": 1, "period": 1,
+		"holdout": false, "learning": false, "tasks": []string{"t-paused"}, "workspace": "w", "at": start})
+	missing := func(id string) settleRow {
+		return row(map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": id, "workspace": "w", "period": 1,
+			"holdout": false, "status": statusMissing, "reason": "missing session transcript", "window": []float64{start, start + week},
+			"logic": settleLogic, "at": start + 8*day})
+	}
+	for _, tc := range []struct {
+		name string
+		rows []settleRow
+		want map[string]int
+		line string
+	}{
+		{"overdue in both arms", []settleRow{started("late1", false, start), started("late2", false, start), started("lateoff", true, start),
+			started("open", false, start+5*day), started("counted", false, start), missing("counted")},
+			map[string]int{"holdout": 1, "non-holdout": 2},
+			"Past their window without a cost: 1 off, 2 enabled. Averages leave them out. If one arm holds many, distrust the comparisons."},
+		{"none overdue", []settleRow{paused, started("open", false, start+5*day), started("counted", false, start), missing("counted")},
+			map[string]int{"holdout": 0, "non-holdout": 0}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep, err := reportState(t, tc.rows, start+8*day).buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(rep.System.OverduePerArm, tc.want) {
+				t.Errorf("overdue %v, want %v", rep.System.OverduePerArm, tc.want)
+			}
+			var out bytes.Buffer
+			if err := printEstimate(&out, rep); err != nil {
+				t.Fatal(err)
+			}
+			if tc.line == "" && strings.Contains(out.String(), "Past their window without a cost") {
+				t.Errorf("printed an empty overdue count:\n%s", out.String())
+			} else if tc.line != "" && !slices.Contains(strings.Split(out.String(), "\n"), tc.line) {
+				t.Errorf("missing line %q in:\n%s", tc.line, out.String())
 			}
 		})
 	}

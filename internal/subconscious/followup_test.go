@@ -918,6 +918,75 @@ func TestPruneKeepsActivityUntilFollowupQueueDrains(t *testing.T) {
 	}
 }
 
+// Without an activity file, cleanup may only expire a queue it can read, whose
+// newest delivery is over a day old and whose reviews are not running. A hook
+// that cannot read the file must not take the session for a quiet one.
+func TestLostSessionActivityKeepsUncertainFollowups(t *testing.T) {
+	old, fresh := nowSeconds()-(48*time.Hour).Seconds(), nowSeconds()-3600
+	for _, tc := range []struct {
+		name  string
+		queue string
+		setup func(t *testing.T, a app)
+		hook  bool
+	}{
+		{name: "recent delivery", queue: fmt.Sprintf(`[{"job":"j1","agent":"research","delivered":%f},{"job":"j2","agent":"other","delivered":%f}]`, old, fresh)},
+		{name: "unreadable queue", queue: `[{"job":"j1","agent":"research","delivered":"invalid"}]`},
+		{name: "running follow-up", queue: fmt.Sprintf(`[{"job":"j1","agent":"research","delivered":%f}]`, old), setup: func(t *testing.T, a app) {
+			reserveFollowup(t, a, "s", "research", "j1")
+		}},
+		{name: "unreadable activity", queue: fmt.Sprintf(`[{"job":"j1","agent":"research","delivered":%f}]`, old), hook: true, setup: func(t *testing.T, a app) {
+			contractFile(t, a.sessionPath("s"), "{")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newHookHarness(t).a
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "0")
+			queue := filepath.Join(a.state, "followups", "s.json")
+			contractFile(t, queue, tc.queue)
+			if tc.setup != nil {
+				tc.setup(t, a)
+			}
+			if tc.hook {
+				_ = a.run([]string{"hook", "prompt"}, strings.NewReader(`{"session_id":"s","prompt":"go on"}`), io.Discard, io.Discard)
+			}
+			hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "worker")}, nil)
+			if got := workerRead(t, queue); got != tc.queue {
+				t.Fatalf("queue changed: %q", got)
+			}
+			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 0 {
+				t.Fatalf("expired a follow-up that may still run: %v", rows)
+			}
+		})
+	}
+}
+
+// A resumed session's hook that cannot read the experiment expires nothing. If
+// it created the activity file, the session would look active and the note could
+// be judged after its cluster settled without that cost.
+func TestFailedHookDoesNotReviveLostFollowup(t *testing.T) {
+	a := newHookHarness(t).a
+	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+	a.spawnFollowup = func(string) (int, error) {
+		t.Error("launched a follow-up given up on")
+		return os.Getpid(), nil
+	}
+	if err := a.writeFollowups("s", []followup{{Job: "j1", Agent: "research", Delivered: nowSeconds() - (48 * time.Hour).Seconds(), TurnsLeft: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	exp := filepath.Join(a.state, experimentFile)
+	contractFile(t, exp, "{")
+	_ = a.run([]string{"hook", "prompt"}, strings.NewReader(`{"session_id":"s","prompt":"go on"}`), io.Discard, io.Discard)
+	if err := os.Remove(exp); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
+	}
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
+		t.Fatalf("resumed session's expiry = %v", rows)
+	}
+}
+
 func TestWorkerKeepsUnreadableFollowupState(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
