@@ -313,7 +313,8 @@ it stops counting toward that limit.
   without an activity timestamp use their modification time. A resumed prompt or tool hook checks
   for expiry before recording new activity. Manual review checks before judging a queued note.
   If the activity file is gone, the session counts as last active at the newest delivery still in its
-  queue, because every main-agent prompt or tool hook writes the file again. While learning is
+  queue, because every main-agent prompt or tool hook writes the file again. The same applies when a
+  hook wrote the file again without being able to read or update the queue. While learning is
   enabled, a queued follow-up can hold settlement until it resolves or the session is known to be
   quiet. An unreadable activity file leaves that wait in place.
 

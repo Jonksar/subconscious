@@ -987,6 +987,53 @@ func TestFailedHookDoesNotReviveLostFollowup(t *testing.T) {
 	}
 }
 
+// A hook that cannot read the queue still counts turns, but it must not make a
+// lost session look active: the note would be judged after its cluster settled.
+// A note delivered within the day is still reviewed.
+func TestUnreadableQueueDoesNotReviveLostFollowup(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		age               time.Duration
+		expired, launches int
+	}{
+		{"old delivery", 48 * time.Hour, 1, 0},
+		{"recent delivery", time.Hour, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newHookHarness(t).a
+			t.Setenv("SUBCONSCIOUS_LEARNING", "")
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+			launches := 0
+			a.spawnFollowup = func(string) (int, error) {
+				launches++
+				return os.Getpid(), nil
+			}
+			pending := []followup{{Job: "j1", Agent: "research", Delivered: nowSeconds() - tc.age.Seconds(), TurnsLeft: 1}}
+			contractFile(t, filepath.Join(a.state, "followups", "s.json"), "{")
+			for range 2 {
+				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
+			}
+			state, err := a.readSession("s")
+			if err != nil || state.Turns["premise"] != 2 {
+				t.Fatalf("turns were not kept: %+v, %v", state, err)
+			}
+			if state.quiet(nowSeconds(), pending) != (tc.expired == 1) {
+				t.Fatalf("settlement and expiry disagree on activity: %+v", state)
+			}
+			if err := a.writeFollowups("s", pending); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
+			}
+			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != tc.expired || launches != tc.launches {
+				t.Fatalf("expired %v, launched %d", rows, launches)
+			}
+		})
+	}
+}
+
 func TestWorkerKeepsUnreadableFollowupState(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

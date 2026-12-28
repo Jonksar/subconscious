@@ -16,12 +16,17 @@ type sessionState struct {
 	LastStep float64         `json:"last_step,omitempty"`
 }
 
+// unknownStep is stored when a hook keeps its counters without checking the queue
+// for expiry, so the file's modification time is not read as activity.
+const unknownStep = -1
+
 // quiet reports whether the session has been idle long enough to give up on the
 // follow-ups queued in it. Every prompt or tool hook of the main agent writes the
-// activity file, so a session without one was last active at its newest delivery.
+// activity file, so a session without one, or whose last step is unknown, was last
+// active at its newest delivery.
 func (s sessionState) quiet(now float64, queued []followup) bool {
 	last := s.LastStep
-	if last == 0 {
+	if last <= 0 {
 		for _, f := range queued {
 			last = max(last, f.Delivered)
 		}
