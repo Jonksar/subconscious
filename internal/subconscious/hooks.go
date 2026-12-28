@@ -180,7 +180,14 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		text = a.deliver(session, via, queue, exp)
+		if unread {
+			queue = nil
+		}
+		var assignErr error
+		text, assignErr = a.deliver(session, via, queue, exp)
+		if contractErr == nil {
+			contractErr = assignErr
+		}
 	}
 	if changed || len(pending) != before {
 		queueErr = a.writeFollowups(session, pending)
@@ -609,15 +616,15 @@ func formatNote(note noteRecord, age float64) string {
 	return text
 }
 
-func (a app) deliver(session, via string, pending *[]followup, exp experiment) string {
+func (a app) deliver(session, via string, pending *[]followup, exp experiment) (string, error) {
 	assignment := a.contextAssignment(exp, session, "", a.clock())
 	if assignment.store.err != nil || assignment.holdout() {
-		return ""
+		return "", assignment.store.err
 	}
 	a.pruneBindings()
 	notes := filepath.Join(a.state, "notes", session)
 	if _, err := os.Stat(notes); err != nil && (via == "tool" || !errors.Is(err, os.ErrNotExist)) {
-		return ""
+		return "", nil
 	}
 	a.pruneNotes(nil)
 
@@ -689,7 +696,7 @@ func (a app) deliver(session, via string, pending *[]followup, exp experiment) s
 		}
 	}
 
-	return strings.Join(texts, "\n\n")
+	return strings.Join(texts, "\n\n"), nil
 }
 
 func (a app) expireNote(note noteRecord) error {

@@ -990,9 +990,13 @@ func TestFailedHookDoesNotReviveLostFollowup(t *testing.T) {
 // A hook that cannot read the session's context records activity only in a file
 // that already exists.
 func TestFailedSightingDoesNotCreateActivity(t *testing.T) {
-	for _, exists := range []bool{false, true} {
-		t.Run(fmt.Sprintf("exists=%t", exists), func(t *testing.T) {
+	for _, tc := range []struct{ exists, off bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		exists := tc.exists
+		t.Run(fmt.Sprintf("exists=%t/off=%t", exists, tc.off), func(t *testing.T) {
 			a := newHookHarness(t).a
+			if tc.off {
+				hookRun(t, a, []string{"off"}, nil)
+			}
 			old := nowSeconds() - 3600
 			if exists {
 				if err := a.writeSession("s", sessionState{LastStep: old}); err != nil {
@@ -1085,7 +1089,12 @@ func TestActivityReadFailureDefersFollowupLaunch(t *testing.T) {
 			} else if err := os.MkdirAll(path, 0700); err != nil { // reading a directory fails
 				t.Fatal(err)
 			}
-			_ = a.run([]string{"hook", "tool"}, strings.NewReader(`{"session_id":"s","tool_name":"Bash"}`), io.Discard, io.Discard)
+			hookPlant(t, a.state, "s", "j2", 0)
+			var shown strings.Builder
+			_ = a.run([]string{"hook", "tool"}, strings.NewReader(`{"session_id":"s","tool_name":"Bash"}`), &shown, io.Discard)
+			if !strings.Contains(shown.String(), hookNote) {
+				t.Fatalf("the new note was not shown: %q", shown.String())
+			}
 			if corrupt {
 				if launches != 1 {
 					t.Fatalf("corrupt activity: launched %d reviews, want 1", launches)
