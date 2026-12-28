@@ -541,6 +541,7 @@ func TestHookPromptEligibility(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHookHarness(t)
+			t.Setenv("SUBCONSCIOUS_LEARNING", "0") // no holdout draw
 			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 			event := hookTestEvent("s1")
 			event["prompt"], event["cwd"] = tc.prompt, tc.cwd
@@ -597,6 +598,7 @@ func TestHookSkipsGateSessions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHookHarness(t)
 			t.Setenv("NM_HOME", tc.nmHome)
+			t.Setenv("SUBCONSCIOUS_LEARNING", "0") // no holdout draw
 			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
 			event := hookTestEvent("s1")
 			event["cwd"] = tc.cwd
