@@ -295,8 +295,9 @@ These are the independent wake rules, subject to [watch assignments](#assignment
 Word jobs started by a prompt hook get that prompt as the request and retain the transcript as recent
 conversation. Tool-hook word and turns jobs get the most recent 15 main-agent assistant messages as
 the request, up to 6,000 characters.
-Gate worktrees and the researcher's own thread are skipped. Each session can run one job per sub-mind
-at a time. Research and follow-ups share the parallel limit in [Settings](#settings). An aged
+Gate worktrees and the researcher's own thread are skipped. Gate worktrees are those under
+`~/.no-mistakes/worktrees`, `~/.asw-worker/nm/worktrees` and, if `NM_HOME` is set,
+`$NM_HOME/worktrees`. Each session can run one job per sub-mind at a time. Research and follow-ups share the parallel limit in [Settings](#settings). An aged
 follow-up reservation can still block another follow-up for the same session and sub-mind after
 it stops counting toward that limit.
 

@@ -574,6 +574,44 @@ func TestHookPromptEligibility(t *testing.T) {
 	}
 }
 
+func TestHookSkipsGateSessions(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom := filepath.Join(t.TempDir(), "gates")
+	for _, tc := range []struct {
+		name, nmHome, cwd string
+		skipped           bool
+	}{
+		{"default home", "", filepath.Join(home, ".no-mistakes", "worktrees", "repo", "run"), true},
+		{"worker home", "", filepath.Join(home, ".asw-worker", "nm", "worktrees", "repo", "run", "apps", "server"), true},
+		{"NM_HOME", custom, filepath.Join(custom, "worktrees", "repo", "run"), true},
+		{"default home with NM_HOME set", custom, filepath.Join(home, ".no-mistakes", "worktrees", "repo", "run"), true},
+		{"NM_HOME unset", "", filepath.Join(custom, "worktrees", "repo", "run"), false},
+		{"beside the worker's gates", "", filepath.Join(home, ".asw-worker", "writer"), false},
+		{"same first letters", custom, filepath.Join(custom, "worktrees-old", "repo"), false},
+		{"project worktree", custom, filepath.Join(home, "project", ".worktrees", "feature"), false},
+		{"root worktrees with empty NM_HOME", "", filepath.Join(string(os.PathSeparator), "worktrees", "repo"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHookHarness(t)
+			t.Setenv("NM_HOME", tc.nmHome)
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+			event := hookTestEvent("s1")
+			event["cwd"] = tc.cwd
+			hookRun(t, h.a, []string{"hook", "prompt"}, event)
+			want := 1
+			if tc.skipped {
+				want = 0
+			}
+			if len(h.calls) != want {
+				t.Fatalf("spawned %d workers in %s, want %d", len(h.calls), tc.cwd, want)
+			}
+		})
+	}
+}
+
 func TestHookStartsOnlyOneWorkerPerSessionAndAgent(t *testing.T) {
 	h := newHookHarness(t)
 	dir := os.Getenv("SUBCONSCIOUS_AGENTS")
