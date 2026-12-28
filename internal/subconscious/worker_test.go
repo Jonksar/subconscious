@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -174,6 +175,29 @@ func TestConversationFiltersAndKeepsLastSixTurns(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	if conversation(&missing) != "" {
 		t.Fatal("missing transcript produced conversation")
+	}
+}
+
+// Transcripts reach 800 MB. Quoting the last turns must not load the rest.
+func TestConversationReadsOnlyTheEndOfALargeTranscript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	old := `{"type":"user","message":{"content":"` + strings.Repeat("old ", 5000) + `"}}` + "\n"
+	recent := ""
+	for i := range 6 {
+		recent += fmt.Sprintf(`{"type":"user","message":{"content":"turn %d"}}`, i) + "\n"
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat(old, 500)+recent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := conversation(&path)
+	runtime.ReadMemStats(&after)
+	if want := "user: turn 0\n\nuser: turn 1\n\nuser: turn 2\n\nuser: turn 3\n\nuser: turn 4\n\nuser: turn 5"; got != want {
+		t.Fatalf("conversation = %q, want %q", got, want)
+	}
+	if used, size := after.TotalAlloc-before.TotalAlloc, uint64(500*len(old)); used > size/10 {
+		t.Fatalf("read %d bytes into memory for the end of a %d-byte transcript", used, size)
 	}
 }
 

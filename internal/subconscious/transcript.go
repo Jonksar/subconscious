@@ -61,20 +61,10 @@ func recentWork(path *string) string {
 	if path == nil || *path == "" {
 		return ""
 	}
-	file, err := os.OpenFile(*path, readOnlyFlags, 0)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-
 	seen := map[string]bool{}
 	var parts []string
 	remaining, messages := 6000, 0
-	reverseLines(file, info.Size(), func(line []byte) bool {
+	reverseLines(*path, func(line []byte) bool {
 		var row transcriptAssistant
 		if json.Unmarshal(line, &row) != nil || !row.mainAssistant() {
 			return true
@@ -100,11 +90,21 @@ func recentWork(path *string) string {
 	return strings.Join(parts, "\n")
 }
 
-// Read back from the end so a wake need not scan the full transcript.
-func reverseLines(file *os.File, end int64, yield func([]byte) bool) {
+// reverseLines reads a regular file back from its end, so quoting the latest
+// messages need not scan or hold the full transcript. Others yield nothing.
+func reverseLines(path string, yield func([]byte) bool) {
+	file, err := os.OpenFile(path, readOnlyFlags, 0)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
 	buf := make([]byte, 32*1024)
 	var fragments [][]byte
-	for end > 0 {
+	for end := info.Size(); end > 0; {
 		start := max(0, end-int64(len(buf)))
 		chunk := buf[:end-start]
 		if _, err := file.ReadAt(chunk, start); err != nil {

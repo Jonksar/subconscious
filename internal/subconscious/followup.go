@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -210,6 +211,7 @@ func (a app) runFollowup(runDir string) error {
 	}
 	answer := verdict{Verdict: "unclear", Reason: "The transcript after delivery is unavailable."}
 	if excerptErr == nil {
+		debug.FreeOSMemory() // what the ledger and transcript took: the model needs minutes
 		answer, err = a.judgeNote(start, note, message, excerpt)
 		if err != nil {
 			if work.Tries == 0 {

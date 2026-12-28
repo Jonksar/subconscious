@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -112,12 +114,8 @@ func conversation(path *string) string {
 	if path == nil || *path == "" {
 		return ""
 	}
-	data, err := os.ReadFile(*path)
-	if err != nil {
-		return ""
-	}
-	var turns []string
-	for _, line := range strings.Split(strings.ToValidUTF8(string(data), "�"), "\n") {
+	var turns []string // newest first
+	reverseLines(*path, func(line []byte) bool {
 		var record struct {
 			Type        string `json:"type"`
 			IsSidechain any    `json:"isSidechain"`
@@ -126,12 +124,12 @@ func conversation(path *string) string {
 				Content any `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal([]byte(line), &record) != nil {
-			continue
+		if json.Unmarshal(bytes.ToValidUTF8(line, []byte("�")), &record) != nil {
+			return true
 		}
 		role := record.Type
 		if (role != "user" && role != "assistant") || jsonTruthy(record.IsSidechain) || jsonTruthy(record.IsMeta) {
-			continue
+			return true
 		}
 		var texts []string
 		switch content := record.Message.Content.(type) {
@@ -152,10 +150,9 @@ func conversation(path *string) string {
 		if text != "" {
 			turns = append(turns, role+": "+cut(text, 600))
 		}
-	}
-	if len(turns) > 6 {
-		turns = turns[len(turns)-6:]
-	}
+		return len(turns) < 6
+	})
+	slices.Reverse(turns)
 	return strings.Join(turns, "\n\n")
 }
 
@@ -458,6 +455,7 @@ func research(j job, runDir string) (result outcome) {
 	if j.When != "" {
 		schema = triggerAnswerSchema
 	}
+	debug.FreeOSMemory() // what the ledger and transcript took: the model needs minutes
 	answer, call, err := runModel(j.state, runDir, task, schema, true, cwd, codexOptions{})
 	result.call, result.Model, result.Fallback = call, call.Model, call.Fallback
 	switch exit := err.(type) {
