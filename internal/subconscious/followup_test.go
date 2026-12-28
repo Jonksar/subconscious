@@ -987,6 +987,36 @@ func TestFailedHookDoesNotReviveLostFollowup(t *testing.T) {
 	}
 }
 
+// A hook that cannot read the session's context records activity only in a file
+// that already exists.
+func TestFailedSightingDoesNotCreateActivity(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exists=%t", exists), func(t *testing.T) {
+			a := newHookHarness(t).a
+			old := nowSeconds() - 3600
+			if exists {
+				if err := a.writeSession("s", sessionState{LastStep: old}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			contractFile(t, filepath.Join(a.state, "contexts", "s.json"), "{")
+			event, err := json.Marshal(contractEvent("s", t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr strings.Builder
+			_ = a.run([]string{"hook", "tool"}, strings.NewReader(string(event)), io.Discard, &stderr)
+			if stderr.Len() == 0 {
+				t.Fatal("the hook read a corrupt context")
+			}
+			state, err := a.readSession("s")
+			if err != nil || (state.LastStep > old) != exists {
+				t.Fatalf("activity after a failed sighting: %+v, %v", state, err)
+			}
+		})
+	}
+}
+
 // A hook that cannot read the queue still counts turns, but it must not make a
 // lost session look active: the note would be judged after its cluster settled.
 // A note delivered within the day is still reviewed.

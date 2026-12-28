@@ -189,13 +189,14 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		if contractErr == nil && (tool || enabled) {
 			err = a.start(event, tool, enabled, &state, live, exp, taskID)
 		}
+		exists := state.LastStep != 0
 		if queueErr == nil && recoveryErr == nil && expErr == nil {
 			state.LastStep = roundSeconds(a.clock())
 		} else if state.LastStep == 0 {
 			state.LastStep = unknownStep
 		}
 		// A failed hook must not create the file: its age would read as activity.
-		if contractErr == nil || state.LastStep > 0 {
+		if contractErr == nil || exists {
 			_ = a.writeSession(session, state)
 		}
 	}

@@ -807,6 +807,20 @@ func TestEstimateShowsOverdueClustersPerArm(t *testing.T) {
 			if !maps.Equal(rep.System.OverduePerArm, tc.want) {
 				t.Errorf("overdue %v, want %v", rep.System.OverduePerArm, tc.want)
 			}
+			raw, err := json.Marshal(rep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var published struct {
+				System map[string]json.RawMessage `json:"system"`
+			}
+			if err := json.Unmarshal(raw, &published); err != nil {
+				t.Fatal(err)
+			}
+			var overdue map[string]int
+			if err := json.Unmarshal(published.System["overdue_per_arm"], &overdue); err != nil || !maps.Equal(overdue, tc.want) {
+				t.Errorf("system.overdue_per_arm %v, %v, want %v", overdue, err, tc.want)
+			}
 			var out bytes.Buffer
 			if err := printEstimate(&out, rep); err != nil {
 				t.Fatal(err)
