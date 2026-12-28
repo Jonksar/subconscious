@@ -3,5 +3,6 @@
 # no_ci lets the CI step finish when no PR checks register instead of waiting for checks that never arrive.
 no_ci: true
 commands:
-  test: "make test"
+  # Low priority: these tests hold several cores for minutes and made other repositories' timed tests fail beside them.
+  test: "/usr/sbin/taskpolicy -c utility make test"
   lint: "go vet ./..."

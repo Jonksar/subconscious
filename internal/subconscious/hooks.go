@@ -56,15 +56,24 @@ func safeSession(session string) string {
 
 func pythonSpace(r rune) bool { return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f) }
 
+// gateWorktree reports whether a release gate runs the session. Its reviewer
+// should see the change, not notes from other sessions.
 func gateWorktree(event hookEvent) bool {
-	if event.Cwd != nil && *event.Cwd != "" {
-		home, _ := os.UserHomeDir()
-		gate := filepath.Join(home, ".no-mistakes", "worktrees") + string(os.PathSeparator)
-		if cwd, err := filepath.Abs(*event.Cwd); err == nil && strings.HasPrefix(cwd, gate) {
-			return true
-		}
+	if event.Cwd == nil || *event.Cwd == "" {
+		return false
 	}
-	return false
+	cwd, err := filepath.Abs(*event.Cwd)
+	if err != nil {
+		return false
+	}
+	home, _ := os.UserHomeDir()
+	roots := []string{filepath.Join(home, ".no-mistakes"), filepath.Join(home, ".asw-worker", "nm")}
+	if custom := os.Getenv("NM_HOME"); custom != "" {
+		roots = append(roots, custom)
+	}
+	return slices.ContainsFunc(roots, func(root string) bool {
+		return strings.HasPrefix(cwd, filepath.Join(root, "worktrees")+string(os.PathSeparator))
+	})
 }
 
 // A short prompt can still match a sub-mind's words.
