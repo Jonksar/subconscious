@@ -180,13 +180,12 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if unread {
-			queue = nil
-		}
-		var assignErr error
-		text, assignErr = a.deliver(session, via, queue, exp)
-		if contractErr == nil {
-			contractErr = assignErr
+		if !unread {
+			var assignErr error
+			text, assignErr = a.deliver(session, via, queue, exp)
+			if contractErr == nil {
+				contractErr = assignErr
+			}
 		}
 	}
 	if changed || len(pending) != before {
@@ -203,7 +202,7 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 			state.LastStep = unknownStep
 		}
 		// A failed hook must not create the file: its age would read as activity.
-		if contractErr == nil || exists {
+		if contractErr == nil && err == nil || exists {
 			_ = a.writeSession(session, state)
 		}
 	}

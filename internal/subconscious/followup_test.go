@@ -1021,6 +1021,42 @@ func TestFailedSightingDoesNotCreateActivity(t *testing.T) {
 	}
 }
 
+// The first stimulus of a rule reads the cluster's other tasks. A hook that
+// cannot read one fails, so it must not create the activity file.
+func TestFailedEligibilityDoesNotCreateActivity(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("corrupt=%t", corrupt), func(t *testing.T) {
+			h, _, cwd := assignmentHarness(t, assignSettings(0, 0))
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+			assignPrompt(t, h, "s", cwd)
+			assignPrompt(t, h, "s", clusterWorktree(t, contractRepo(t, "main"), "y", "feat/y"))
+			var ctx contextState
+			if err := readJSON(h.a.contextPath("s"), &ctx); err != nil || len(ctx.Tasks) != 2 {
+				t.Fatalf("context %+v, %v", ctx, err)
+			}
+			writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "second.md", "Find another fact.")
+			if corrupt {
+				contractFile(t, h.a.taskPath(ctx.Tasks[1]), "{")
+			}
+			if err := os.Remove(h.a.sessionPath("s")); err != nil {
+				t.Fatal(err)
+			}
+			event, err := json.Marshal(contractEvent("s", cwd))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr strings.Builder
+			_ = h.a.run([]string{"hook", "prompt"}, strings.NewReader(string(event)), io.Discard, &stderr)
+			if (stderr.Len() > 0) != corrupt {
+				t.Fatalf("hook errors: %q", stderr.String())
+			}
+			if _, err := os.Stat(h.a.sessionPath("s")); os.IsNotExist(err) != corrupt {
+				t.Fatalf("activity file: %v", err)
+			}
+		})
+	}
+}
+
 // A hook that cannot read the queue still counts turns, but it must not make a
 // lost session look active: the note would be judged after its cluster settled.
 // A note delivered within the day is still reviewed.
@@ -1066,8 +1102,9 @@ func TestUnreadableQueueDoesNotReviveLostFollowup(t *testing.T) {
 }
 
 // A hook that cannot read the activity file cannot tell whether the note was
-// given up on, so it must not launch the review. A corrupt file stays corrupt,
-// so there the review must still run.
+// given up on, so it must not launch the review. It keeps a new note for a later
+// hook, which can also queue its review. A corrupt file stays corrupt, so there
+// the review must still run and the note is shown.
 func TestActivityReadFailureDefersFollowupLaunch(t *testing.T) {
 	for _, corrupt := range []bool{false, true} {
 		t.Run(fmt.Sprintf("corrupt=%t", corrupt), func(t *testing.T) {
@@ -1089,11 +1126,11 @@ func TestActivityReadFailureDefersFollowupLaunch(t *testing.T) {
 			} else if err := os.MkdirAll(path, 0700); err != nil { // reading a directory fails
 				t.Fatal(err)
 			}
-			hookPlant(t, a.state, "s", "j2", 0)
+			note := hookPlant(t, a.state, "s", "j2", 0)
 			var shown strings.Builder
 			_ = a.run([]string{"hook", "tool"}, strings.NewReader(`{"session_id":"s","tool_name":"Bash"}`), &shown, io.Discard)
-			if !strings.Contains(shown.String(), hookNote) {
-				t.Fatalf("the new note was not shown: %q", shown.String())
+			if strings.Contains(shown.String(), hookNote) != corrupt {
+				t.Fatalf("corrupt=%t: hook showed %q", corrupt, shown.String())
 			}
 			if corrupt {
 				if launches != 1 {
@@ -1101,12 +1138,20 @@ func TestActivityReadFailureDefersFollowupLaunch(t *testing.T) {
 				}
 				return
 			}
+			if _, err := os.Stat(note); err != nil || len(hookEvents(t, a.state, "delivered")) != 0 {
+				t.Fatalf("the note was not kept for a later hook: %v", err)
+			}
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
-			hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
+			if output := hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s")); !strings.Contains(output, hookNote) {
+				t.Fatalf("the kept note was not shown: %q", output)
+			}
 			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || launches != 0 {
 				t.Fatalf("expired %v, launched %d", rows, launches)
+			}
+			if pending, err := a.readFollowups("s"); err != nil || len(pending) != 1 || pending[0].Job != "j2" {
+				t.Fatalf("queue after recovery: %+v, %v", pending, err)
 			}
 		})
 	}

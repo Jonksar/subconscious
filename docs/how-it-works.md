@@ -313,13 +313,12 @@ it stops counting toward that limit.
   without an activity timestamp use their modification time. A resumed prompt or tool hook checks
   for expiry before recording new activity. Manual review checks before judging a queued note.
   If the activity file is gone, the session counts as last active at the newest delivery still in its
-  queue, because every main-agent prompt or tool hook writes the file again, unless it failed to
-  read or record the experiment, session or task state. The same applies when a hook wrote the file
-  again without being able to read or update the queue. While learning is enabled, a queued follow-up
-  can hold settlement until it resolves or the session is known to be quiet. An unreadable activity
-  file leaves that wait in place. A hook that cannot open or read the file neither starts nor queues
-  a follow-up on that call; a note it shows gets no automatic review. Corrupt content does not stop
-  a follow-up.
+  queue, because every main-agent prompt or tool hook writes the file again, unless it failed for
+  a reason other than the queue. The same applies when a hook wrote the file again without being able
+  to read or update the queue. While learning is enabled, a queued follow-up can hold settlement
+  until it resolves or the session is known to be quiet. An unreadable activity file leaves that wait
+  in place. A hook that cannot open or read the file starts no follow-up and shows no note on that
+  call; the note waits for a later hook until it expires. Corrupt content stops neither.
 
   Worker cleanup checks the follow-up queue before removing a session activity file older than
   three days. If readable activity confirms the session is quiet, cleanup uses the state journal
