@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -742,6 +743,92 @@ func TestEstimatePayloadEmptyStates(t *testing.T) {
 				if i.Status == itemOK && strings.HasPrefix(i.Name, "A4") {
 					t.Errorf("%s ok with nothing closed", i.Name)
 				}
+			}
+		})
+	}
+}
+
+// The report must say how many clusters in each arm are past their window
+// without a cost row.
+func TestEstimateShowsOverdueClustersPerArm(t *testing.T) {
+	start := 1.7e9
+	row := func(fields map[string]any) settleRow {
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := parseSettleRow(0, raw)
+		return r
+	}
+	started := func(id string, holdout bool, at float64) settleRow {
+		return row(map[string]any{"event": "cluster_started", "cluster": id, "session": "s-" + id, "segment": 1,
+			"period": 1, "holdout": holdout, "holdout_p": 0.1, "tasks": []string{"t-" + id}, "workspace": "w", "at": at})
+	}
+	paused := row(map[string]any{"event": "cluster_started", "cluster": "paused", "session": "s-paused", "segment": 1, "period": 1,
+		"holdout": false, "learning": false, "tasks": []string{"t-paused"}, "workspace": "w", "at": start})
+	missing := func(id string) settleRow {
+		return row(map[string]any{"event": "outcome_settled", "kind": "system_cost", "cluster": id, "workspace": "w", "period": 1,
+			"holdout": false, "status": statusMissing, "reason": "missing session transcript", "window": []float64{start, start + week},
+			"logic": settleLogic, "at": start + 8*day})
+	}
+	// Session b meets the task of a's cluster a day in, which ends both windows.
+	a, b := clusterID("a", 1, start+10), clusterID("b", 1, start+20)
+	var collided []settleRow
+	for _, fields := range []map[string]any{
+		segmentStarted("a", 1, start), taskStarted(taskA, "feat/a", start+10, "a"), taskSeen(taskA, "a", 1, start+10),
+		segmentStarted("b", 1, start), taskStarted(taskB, "feat/b", start+20, "b"), taskSeen(taskB, "b", 1, start+20),
+		taskSeen(taskA, "b", 1, start+day),
+	} {
+		collided = append(collided, row(fields))
+	}
+	collided = append(collided, started(a, false, start+10), started(b, true, start+20))
+	for _, tc := range []struct {
+		name string
+		rows []settleRow
+		want map[string]int
+		line string
+		at   float64
+	}{
+		{"collided before the horizon", collided, map[string]int{"holdout": 1, "non-holdout": 1},
+			"Past their window without a cost row: 1 off, 1 enabled.", start + 2*day},
+		{"not collided yet", slices.Delete(slices.Clone(collided), 6, 7), map[string]int{"holdout": 0, "non-holdout": 0}, "", start + 2*day},
+		{"overdue in both arms", []settleRow{started("late1", false, start), started("late2", false, start), started("lateoff", true, start),
+			started("open", false, start+5*day), started("counted", false, start), missing("counted")},
+			map[string]int{"holdout": 1, "non-holdout": 2},
+			"Past their window without a cost row: 1 off, 2 enabled.", start + 8*day},
+		{"none overdue", []settleRow{paused, started("open", false, start+5*day), started("counted", false, start), missing("counted")},
+			map[string]int{"holdout": 0, "non-holdout": 0}, "", start + 8*day},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep, err := reportState(t, tc.rows, tc.at).buildEstimate(quickReportOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(rep.System.OverduePerArm, tc.want) {
+				t.Errorf("overdue %v, want %v", rep.System.OverduePerArm, tc.want)
+			}
+			raw, err := json.Marshal(rep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var published struct {
+				System map[string]json.RawMessage `json:"system"`
+			}
+			if err := json.Unmarshal(raw, &published); err != nil {
+				t.Fatal(err)
+			}
+			var overdue map[string]int
+			if err := json.Unmarshal(published.System["overdue_per_arm"], &overdue); err != nil || !maps.Equal(overdue, tc.want) {
+				t.Errorf("system.overdue_per_arm %v, %v, want %v", overdue, err, tc.want)
+			}
+			var out bytes.Buffer
+			if err := printEstimate(&out, rep); err != nil {
+				t.Fatal(err)
+			}
+			if tc.line == "" && strings.Contains(out.String(), "Past their window without a cost row") {
+				t.Errorf("printed an empty overdue count:\n%s", out.String())
+			} else if tc.line != "" && !slices.Contains(strings.Split(out.String(), "\n"), tc.line) {
+				t.Errorf("missing line %q in:\n%s", tc.line, out.String())
 			}
 		})
 	}

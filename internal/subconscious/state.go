@@ -772,38 +772,47 @@ func (a app) pruneRuns() {
 			}
 		}
 	}
-	root = filepath.Join(a.state, "sessions")
-	entries, _ := os.ReadDir(root)
-	for _, entry := range entries {
-		id, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) || protectedSessions[id] {
-			continue
+	// drain expires the follow-ups of a quiet session and reports whether none is left.
+	drain := func(id string) bool {
+		pending, err := a.readFollowups(id)
+		if err != nil {
+			return false
 		}
-		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > runTTL {
-			pending, err := a.readFollowups(id)
-			if err != nil {
-				continue
+		if len(pending) > 0 {
+			if recoveryBlocked || slices.ContainsFunc(pending, func(f followup) bool { return a.reviewInProgress(f.Job) }) {
+				return false
+			}
+			state, err := a.readSession(id)
+			if err != nil || !state.quiet(roundSeconds(a.clock()), pending) || !a.canReplaceFollowupQueue() {
+				return false
+			}
+			if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil {
+				recoveryBlocked = true
+				return false
 			}
 			if len(pending) > 0 {
-				if recoveryBlocked || slices.ContainsFunc(pending, func(f followup) bool { return a.reviewInProgress(f.Job) }) {
-					continue
-				}
-				state, err := a.readSession(id)
-				if err != nil || !state.quiet(roundSeconds(a.clock())) || !a.canReplaceFollowupQueue() {
-					continue
-				}
-				if _, err := a.expireFollowups(id, &pending, state.LastStep); err != nil {
-					recoveryBlocked = true
-					continue
-				}
-				if len(pending) > 0 {
-					continue
-				}
+				return false
 			}
-			if err := a.writeFollowups(id, nil); err != nil {
+		}
+		return a.writeFollowups(id, nil) == nil
+	}
+	for _, folder := range []string{"sessions", "followups"} {
+		entries, _ := os.ReadDir(filepath.Join(a.state, folder))
+		for _, entry := range entries {
+			id, ok := strings.CutSuffix(entry.Name(), ".json")
+			if !ok || !entry.Type().IsRegular() || id == "" || id != safeSession(id) || protectedSessions[id] {
 				continue
 			}
-			_ = os.Remove(filepath.Join(root, entry.Name()))
+			if folder == "followups" {
+				// A queue whose activity file is gone is not reached through sessions.
+				if _, err := os.Lstat(a.sessionPath(id)); errors.Is(err, os.ErrNotExist) {
+					drain(id)
+				}
+				continue
+			}
+			if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > runTTL && drain(id) {
+				_ = os.Remove(a.sessionPath(id))
+			}
 		}
 	}
 }

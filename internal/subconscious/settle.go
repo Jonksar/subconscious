@@ -444,7 +444,7 @@ func (a app) pendingSpend(x *settleIndex) map[string]string {
 			}
 			queues[s] = queue
 			if state, err := a.readSession(s); err == nil {
-				quiet[s] = state.quiet(x.in.now)
+				quiet[s] = state.quiet(x.in.now, queue)
 			}
 		}
 		if slices.ContainsFunc(queue, func(f followup) bool { return f.Job == job }) {

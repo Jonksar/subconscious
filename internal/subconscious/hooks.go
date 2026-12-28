@@ -159,10 +159,12 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	state, stateErr := a.readSession(session)
 	live := sync.OnceValue(a.liveLocks)
 	if stateErr != nil {
-		state = sessionState{}
+		state = sessionState{LastStep: roundSeconds(a.clock())} // unreadable is not quiet
 	}
 	enabled := stateErr == nil && !a.disabled() && !gateWorktree(event)
 	tool := via == "tool"
+	var readErr *os.PathError
+	unread := errors.As(stateErr, &readErr)
 
 	// Schedule existing follow-ups before delivering any new notes on this call.
 	pending, queueErr := a.readFollowups(session)
@@ -174,11 +176,13 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	var text string
 	var changed bool
 	if recoveryErr == nil && expErr == nil {
-		changed, err = a.scheduleFollowups(session, queue, state.LastStep, via == "tool", live)
+		changed, err = a.scheduleFollowups(session, queue, state.LastStep, tool && !unread, live)
 		if err != nil {
 			return "", err
 		}
-		text = a.deliver(session, via, queue, exp)
+		if !(unread && followupTurns() > 0 && a.learningEnabled()) {
+			text = a.deliver(session, via, queue, exp)
+		}
 	}
 	if changed || len(pending) != before {
 		queueErr = a.writeFollowups(session, pending)
@@ -187,10 +191,16 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		if contractErr == nil && (tool || enabled) {
 			err = a.start(event, tool, enabled, &state, live, exp, taskID)
 		}
+		exists := state.LastStep != 0
 		if queueErr == nil && recoveryErr == nil && expErr == nil {
 			state.LastStep = roundSeconds(a.clock())
+		} else if state.LastStep == 0 {
+			state.LastStep = unknownStep
 		}
-		_ = a.writeSession(session, state)
+		// A failed contract or experiment read must not create the file: its age would read as activity.
+		if contractErr == nil || exists {
+			_ = a.writeSession(session, state)
+		}
 	}
 	return text, errors.Join(contractErr, queueErr, err)
 }

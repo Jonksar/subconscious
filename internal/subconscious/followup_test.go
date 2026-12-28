@@ -2,6 +2,7 @@ package subconscious
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -915,6 +916,275 @@ func TestPruneKeepsActivityUntilFollowupQueueDrains(t *testing.T) {
 	hookRun(t, a, worker, nil)
 	if _, err := os.Stat(a.sessionPath("s")); !os.IsNotExist(err) {
 		t.Fatalf("stale session not pruned after drain: %v", err)
+	}
+}
+
+// Without an activity file, cleanup may only expire a queue it can read, whose
+// newest delivery is over a day old and whose reviews are not running. A hook
+// that cannot read the file must not take the session for a quiet one.
+func TestLostSessionActivityKeepsUncertainFollowups(t *testing.T) {
+	old, fresh := nowSeconds()-(48*time.Hour).Seconds(), nowSeconds()-3600
+	for _, tc := range []struct {
+		name  string
+		queue string
+		setup func(t *testing.T, a app)
+		hook  bool
+	}{
+		{name: "recent delivery", queue: fmt.Sprintf(`[{"job":"j1","agent":"research","delivered":%f},{"job":"j2","agent":"other","delivered":%f}]`, old, fresh)},
+		{name: "unreadable queue", queue: `[{"job":"j1","agent":"research","delivered":"invalid"}]`},
+		{name: "running follow-up", queue: fmt.Sprintf(`[{"job":"j1","agent":"research","delivered":%f}]`, old), setup: func(t *testing.T, a app) {
+			reserveFollowup(t, a, "s", "research", "j1")
+		}},
+		{name: "unreadable activity", queue: fmt.Sprintf(`[{"job":"j1","agent":"research","delivered":%f}]`, old), hook: true, setup: func(t *testing.T, a app) {
+			contractFile(t, a.sessionPath("s"), "{")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newHookHarness(t).a
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "0")
+			queue := filepath.Join(a.state, "followups", "s.json")
+			contractFile(t, queue, tc.queue)
+			if tc.setup != nil {
+				tc.setup(t, a)
+			}
+			if tc.hook {
+				_ = a.run([]string{"hook", "prompt"}, strings.NewReader(`{"session_id":"s","prompt":"go on"}`), io.Discard, io.Discard)
+			}
+			hookRun(t, a, []string{"worker", filepath.Join(a.state, "runs", "worker")}, nil)
+			if got := workerRead(t, queue); got != tc.queue {
+				t.Fatalf("queue changed: %q", got)
+			}
+			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 0 {
+				t.Fatalf("expired a follow-up that may still run: %v", rows)
+			}
+		})
+	}
+}
+
+// A resumed session's hook that cannot read the experiment expires nothing. If
+// it created the activity file, the session would look active and the note could
+// be judged after its cluster settled without that cost.
+func TestFailedHookDoesNotReviveLostFollowup(t *testing.T) {
+	a := newHookHarness(t).a
+	t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+	a.spawnFollowup = func(string) (int, error) {
+		t.Error("launched a follow-up given up on")
+		return os.Getpid(), nil
+	}
+	if err := a.writeFollowups("s", []followup{{Job: "j1", Agent: "research", Delivered: nowSeconds() - (48 * time.Hour).Seconds(), TurnsLeft: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	exp := filepath.Join(a.state, experimentFile)
+	contractFile(t, exp, "{")
+	_ = a.run([]string{"hook", "prompt"}, strings.NewReader(`{"session_id":"s","prompt":"go on"}`), io.Discard, io.Discard)
+	if err := os.Remove(exp); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
+	}
+	if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || rows[0]["job"] != "j1" {
+		t.Fatalf("resumed session's expiry = %v", rows)
+	}
+}
+
+// A hook that cannot read the session's context records activity only in a file
+// that already exists.
+func TestFailedSightingDoesNotCreateActivity(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exists=%t", exists), func(t *testing.T) {
+			a := newHookHarness(t).a
+			old := nowSeconds() - 3600
+			if exists {
+				if err := a.writeSession("s", sessionState{LastStep: old}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			contractFile(t, filepath.Join(a.state, "contexts", "s.json"), "{")
+			event, err := json.Marshal(contractEvent("s", t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr strings.Builder
+			_ = a.run([]string{"hook", "tool"}, strings.NewReader(string(event)), io.Discard, &stderr)
+			if stderr.Len() == 0 {
+				t.Fatal("the hook read a corrupt context")
+			}
+			if !exists {
+				if _, err := os.Stat(a.sessionPath("s")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("activity file after a failed sighting: %v", err)
+				}
+				return
+			}
+			state, err := a.readSession("s")
+			if err != nil || state.LastStep <= old {
+				t.Fatalf("activity after a failed sighting: %+v, %v", state, err)
+			}
+		})
+	}
+}
+
+// The first stimulus of a rule reads the cluster's other tasks. A hook that
+// cannot read one starts no research, but it has checked the queue for expiry,
+// so it keeps its counters and records activity.
+func TestFailedStartKeepsActivity(t *testing.T) {
+	h, clock, cwd := assignmentHarness(t, assignSettings(0, 0))
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "research.md", "Find a fact.")
+	assignPrompt(t, h, "s", cwd)
+	assignPrompt(t, h, "s", clusterWorktree(t, contractRepo(t, "main"), "y", "feat/y"))
+	var ctx contextState
+	if err := readJSON(h.a.contextPath("s"), &ctx); err != nil || len(ctx.Tasks) != 2 {
+		t.Fatalf("context %+v, %v", ctx, err)
+	}
+	writeAgentFile(t, os.Getenv("SUBCONSCIOUS_AGENTS"), "second.md", "---\nwords: deadlock\n---\nFind another fact.")
+	contractFile(t, h.a.taskPath(ctx.Tasks[1]), "{")
+	if err := os.Remove(h.a.sessionPath("s")); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(time.Minute)
+	event := contractEvent("s", cwd)
+	event["tool_name"], event["tool_input"] = "Bash", map[string]any{"command": "echo deadlock"}
+	input, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts := len(h.calls)
+	var stderr strings.Builder
+	_ = h.a.run([]string{"hook", "tool"}, strings.NewReader(string(input)), io.Discard, &stderr)
+	if stderr.Len() == 0 || len(h.calls) != starts {
+		t.Fatalf("start did not fail: %q, %d starts", stderr.String(), len(h.calls)-starts)
+	}
+	if _, err := os.Stat(h.a.sessionPath("s")); err != nil {
+		t.Fatal(err)
+	}
+	state, err := h.a.readSession("s")
+	if err != nil || state.LastStep != clock.at || state.Turns["research"] != 1 || state.Turns["second"] != 1 {
+		t.Fatalf("activity after a failed start: %+v, %v", state, err)
+	}
+}
+
+// A hook that cannot read the queue still counts turns, but it must not make a
+// lost session look active: the note would be judged after its cluster settled.
+// A note delivered within the day is still reviewed.
+func TestUnreadableQueueDoesNotReviveLostFollowup(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		age               time.Duration
+		expired, launches int
+	}{
+		{"old delivery", 48 * time.Hour, 1, 0},
+		{"recent delivery", time.Hour, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newHookHarness(t).a
+			t.Setenv("SUBCONSCIOUS_LEARNING", "")
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+			launches := 0
+			a.spawnFollowup = func(string) (int, error) {
+				launches++
+				return os.Getpid(), nil
+			}
+			pending := []followup{{Job: "j1", Agent: "research", Delivered: nowSeconds() - tc.age.Seconds(), TurnsLeft: 1}}
+			contractFile(t, filepath.Join(a.state, "followups", "s.json"), "{")
+			for range 2 {
+				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
+			}
+			state, err := a.readSession("s")
+			if err != nil || state.Turns["premise"] != 2 {
+				t.Fatalf("turns were not kept: %+v, %v", state, err)
+			}
+			if err := a.writeFollowups("s", pending); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
+			}
+			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != tc.expired || launches != tc.launches {
+				t.Fatalf("expired %v, launched %d", rows, launches)
+			}
+		})
+	}
+}
+
+// A hook that cannot read the activity file cannot tell whether the note was
+// given up on, so it must not launch the review. It keeps a new note for a later
+// hook, which can also queue its review. A corrupt file stays corrupt, so there
+// the review must still run and the note is shown.
+func TestActivityReadFailureDefersFollowupLaunch(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("corrupt=%t", corrupt), func(t *testing.T) {
+			a := newHookHarness(t).a
+			t.Setenv("SUBCONSCIOUS_LEARNING", "")
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+			launches := 0
+			a.spawnFollowup = func(string) (int, error) {
+				launches++
+				return os.Getpid(), nil
+			}
+			if err := a.writeFollowups("s", []followup{{Job: "j1", Agent: "research", Delivered: nowSeconds() - (48 * time.Hour).Seconds(), TurnsLeft: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			path := a.sessionPath("s")
+			if corrupt {
+				contractFile(t, path, "{")
+			} else if err := os.MkdirAll(path, 0700); err != nil { // reading a directory fails
+				t.Fatal(err)
+			}
+			note := hookPlant(t, a.state, "s", "j2", 0)
+			var shown strings.Builder
+			_ = a.run([]string{"hook", "tool"}, strings.NewReader(`{"session_id":"s","tool_name":"Bash"}`), &shown, io.Discard)
+			if strings.Contains(shown.String(), hookNote) != corrupt {
+				t.Fatalf("corrupt=%t: hook showed %q", corrupt, shown.String())
+			}
+			if corrupt {
+				if launches != 1 {
+					t.Fatalf("corrupt activity: launched %d reviews, want 1", launches)
+				}
+				return
+			}
+			if _, err := os.Stat(note); err != nil || len(hookEvents(t, a.state, "delivered")) != 0 {
+				t.Fatalf("the note was not kept for a later hook: %v", err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if output := hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s")); !strings.Contains(output, hookNote) {
+				t.Fatalf("the kept note was not shown: %q", output)
+			}
+			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || launches != 0 {
+				t.Fatalf("expired %v, launched %d", rows, launches)
+			}
+			if pending, err := a.readFollowups("s"); err != nil || len(pending) != 1 || pending[0].Job != "j2" {
+				t.Fatalf("queue after recovery: %+v, %v", pending, err)
+			}
+		})
+	}
+}
+
+// With learning or follow-ups off no review can be queued, so an unreadable
+// activity file does not hold the note back.
+func TestActivityReadFailureShowsNoteWithoutReviews(t *testing.T) {
+	for _, tc := range []struct{ name, learning, followup string }{
+		{"learning off", "0", "1"},
+		{"follow-ups off", "", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newHookHarness(t).a
+			t.Setenv("SUBCONSCIOUS_LEARNING", tc.learning)
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", tc.followup)
+			if err := os.MkdirAll(a.sessionPath("s"), 0700); err != nil { // reading a directory fails
+				t.Fatal(err)
+			}
+			hookPlant(t, a.state, "s", "j1", 0)
+			var shown strings.Builder
+			_ = a.run([]string{"hook", "tool"}, strings.NewReader(`{"session_id":"s","tool_name":"Bash"}`), &shown, io.Discard)
+			if !strings.Contains(shown.String(), hookNote) {
+				t.Fatalf("hook showed %q", shown.String())
+			}
+		})
 	}
 }
 
