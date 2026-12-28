@@ -790,12 +790,12 @@ func TestEstimateShowsOverdueClustersPerArm(t *testing.T) {
 		at   float64
 	}{
 		{"collided before the horizon", collided, map[string]int{"holdout": 1, "non-holdout": 1},
-			"Past their window without a cost: 1 off, 1 enabled.", start + 2*day},
+			"Past their window without a cost row: 1 off, 1 enabled.", start + 2*day},
 		{"not collided yet", slices.Delete(slices.Clone(collided), 6, 7), map[string]int{"holdout": 0, "non-holdout": 0}, "", start + 2*day},
 		{"overdue in both arms", []settleRow{started("late1", false, start), started("late2", false, start), started("lateoff", true, start),
 			started("open", false, start+5*day), started("counted", false, start), missing("counted")},
 			map[string]int{"holdout": 1, "non-holdout": 2},
-			"Past their window without a cost: 1 off, 2 enabled.", start + 8*day},
+			"Past their window without a cost row: 1 off, 2 enabled.", start + 8*day},
 		{"none overdue", []settleRow{paused, started("open", false, start+5*day), started("counted", false, start), missing("counted")},
 			map[string]int{"holdout": 0, "non-holdout": 0}, "", start + 8*day},
 	} {
@@ -825,7 +825,7 @@ func TestEstimateShowsOverdueClustersPerArm(t *testing.T) {
 			if err := printEstimate(&out, rep); err != nil {
 				t.Fatal(err)
 			}
-			if tc.line == "" && strings.Contains(out.String(), "Past their window without a cost") {
+			if tc.line == "" && strings.Contains(out.String(), "Past their window without a cost row") {
 				t.Errorf("printed an empty overdue count:\n%s", out.String())
 			} else if tc.line != "" && !slices.Contains(strings.Split(out.String(), "\n"), tc.line) {
 				t.Errorf("missing line %q in:\n%s", tc.line, out.String())

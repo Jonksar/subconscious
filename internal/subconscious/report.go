@@ -1004,7 +1004,7 @@ func printEstimate(w io.Writer, rep estimateReport) error {
 		fmt.Fprintf(tw, "waiting: %s (%d clusters started, %d closed)\n", rep.Waiting.Reason, rep.Waiting.ClustersStarted, rep.Waiting.ClustersClosed)
 	}
 	if off, on := rep.System.OverduePerArm[armName(true)], rep.System.OverduePerArm[armName(false)]; off+on > 0 {
-		fmt.Fprintf(tw, "Past their window without a cost: %d off, %d enabled.\n", off, on)
+		fmt.Fprintf(tw, "Past their window without a cost row: %d off, %d enabled.\n", off, on)
 	}
 	if n := rep.Continuous.Net; n != nil {
 		if q := rep.Continuous.Acceptance; q != nil && n.Sequence != nil {
