@@ -384,6 +384,30 @@ func TestSettleUnknownSessionActivityKeepsFollowupPending(t *testing.T) {
 	}
 }
 
+// A hook that could not check the queue leaves an unknown last step. The newest
+// delivery then decides, by the one-day limit, whether the cost still waits.
+func TestSettleUnknownLastStepUsesNewestDelivery(t *testing.T) {
+	t.Setenv("SUBCONSCIOUS_LEARNING", "")
+	t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+	for _, tc := range []struct {
+		name    string
+		age     float64
+		settled bool
+	}{{"over a day ago", 2 * day, true}, {"an hour ago", 3600, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := ruleFixtureWith(t, false)
+			f.rows(map[string]any{"event": "delivered", "job": "j1", "agent": "research", "at": f.clock - tc.age})
+			if err := f.a.writeFollowups("s1", []followup{{Job: "j1", Agent: "research", Delivered: f.clock - tc.age}}); err != nil {
+				t.Fatal(err)
+			}
+			contractFile(t, f.a.sessionPath("s1"), `{"last_step":-1}`)
+			if got := outcomesBy(settlementCLI(t, f, false)); (got["system_cost "] != nil) != tc.settled {
+				t.Fatalf("settled = %t, want %t: %v", !tc.settled, tc.settled, got)
+			}
+		})
+	}
+}
+
 // Cleanup once deleted a session's activity file while a follow-up was still
 // queued. Nothing could then show the session quiet, and its cluster never got
 // a cost. A session without the file has not run since the note was delivered.

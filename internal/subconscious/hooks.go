@@ -163,6 +163,8 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	}
 	enabled := stateErr == nil && !a.disabled() && !gateWorktree(event)
 	tool := via == "tool"
+	var readErr *os.PathError
+	unread := errors.As(stateErr, &readErr)
 
 	// Schedule existing follow-ups before delivering any new notes on this call.
 	pending, queueErr := a.readFollowups(session)
@@ -174,7 +176,7 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 	var text string
 	var changed bool
 	if recoveryErr == nil && expErr == nil {
-		changed, err = a.scheduleFollowups(session, queue, state.LastStep, via == "tool", live)
+		changed, err = a.scheduleFollowups(session, queue, state.LastStep, tool && !unread, live)
 		if err != nil {
 			return "", err
 		}

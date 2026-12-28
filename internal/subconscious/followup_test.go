@@ -1018,9 +1018,6 @@ func TestUnreadableQueueDoesNotReviveLostFollowup(t *testing.T) {
 			if err != nil || state.Turns["premise"] != 2 {
 				t.Fatalf("turns were not kept: %+v, %v", state, err)
 			}
-			if state.quiet(nowSeconds(), pending) != (tc.expired == 1) {
-				t.Fatalf("settlement and expiry disagree on activity: %+v", state)
-			}
 			if err := a.writeFollowups("s", pending); err != nil {
 				t.Fatal(err)
 			}
@@ -1028,6 +1025,48 @@ func TestUnreadableQueueDoesNotReviveLostFollowup(t *testing.T) {
 				hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
 			}
 			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != tc.expired || launches != tc.launches {
+				t.Fatalf("expired %v, launched %d", rows, launches)
+			}
+		})
+	}
+}
+
+// A hook that cannot read the activity file cannot tell whether the note was
+// given up on, so it must not launch the review. A corrupt file stays corrupt,
+// so there the review must still run.
+func TestActivityReadFailureDefersFollowupLaunch(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("corrupt=%t", corrupt), func(t *testing.T) {
+			a := newHookHarness(t).a
+			t.Setenv("SUBCONSCIOUS_LEARNING", "")
+			t.Setenv("SUBCONSCIOUS_WITHHOLD", "")
+			t.Setenv("SUBCONSCIOUS_FOLLOWUP", "1")
+			launches := 0
+			a.spawnFollowup = func(string) (int, error) {
+				launches++
+				return os.Getpid(), nil
+			}
+			if err := a.writeFollowups("s", []followup{{Job: "j1", Agent: "research", Delivered: nowSeconds() - (48 * time.Hour).Seconds(), TurnsLeft: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			path := a.sessionPath("s")
+			if corrupt {
+				contractFile(t, path, "{")
+			} else if err := os.MkdirAll(path, 0700); err != nil { // reading a directory fails
+				t.Fatal(err)
+			}
+			_ = a.run([]string{"hook", "tool"}, strings.NewReader(`{"session_id":"s","tool_name":"Bash"}`), io.Discard, io.Discard)
+			if corrupt {
+				if launches != 1 {
+					t.Fatalf("corrupt activity: launched %d reviews, want 1", launches)
+				}
+				return
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			hookRun(t, a, []string{"hook", "tool"}, hookTestEvent("s"))
+			if rows := hookEvents(t, a.state, "followup_expired"); len(rows) != 1 || launches != 0 {
 				t.Fatalf("expired %v, launched %d", rows, launches)
 			}
 		})

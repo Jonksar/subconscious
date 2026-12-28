@@ -251,7 +251,7 @@ func (a app) buildEstimate(opts reportOptions) (estimateReport, error) {
 		rep.Checks = runChecks(outcomes, rows, cs)
 	}
 	rep.System = reportSystemOf(outcomes, fit, rep.Checks, rep.Model.Error, exp.Settings.HoldoutP)
-	rep.System.OverduePerArm = overduePerArm(rows, in.set.Horizon, now)
+	rep.System.OverduePerArm = overduePerArm(x)
 	rep.Rules = reportRulesOf(outcomes, rows, x, fit, rep.Checks, rep.Model.Error, mo.Seed)
 	if len(outcomes) == 0 {
 		rep.Waiting = waitingFor(rows, in.set)
@@ -369,20 +369,26 @@ func armName(holdout bool) string {
 
 func armCounts() map[string]int { return map[string]int{armName(true): 0, armName(false): 0} }
 
-// overduePerArm counts the clusters whose window has ended and that have no
-// cost row, not even a missing one. It reads the assignments themselves, so a
+// overduePerArm counts the clusters whose window has ended, at the horizon or at
+// an earlier censoring, and that have no cost row, not even a missing one. It reads the assignments themselves, so a
 // cluster settlement never reaches still counts. One started while learning
 // was off is measured in neither arm.
-func overduePerArm(rows []settleRow, horizon, now float64) map[string]int {
+func overduePerArm(x *settleIndex) map[string]int {
 	counts, done := armCounts(), map[string]bool{} // done: has a cost row or is counted
-	for _, row := range rows {
+	for _, row := range x.in.rows {
 		if row.Event == "outcome_settled" && row.Kind == "system_cost" {
 			done[row.Cluster] = true
 		}
 	}
-	for _, row := range rows {
-		unmeasured := row.Learning != nil && !*row.Learning
-		if row.Event == "cluster_started" && !unmeasured && row.At+horizon <= now && !done[row.Cluster] {
+	for _, row := range x.in.rows {
+		if row.Event != "cluster_started" || done[row.Cluster] || row.Learning != nil && !*row.Learning {
+			continue
+		}
+		end := row.At + x.in.set.Horizon
+		if c := x.byID[row.Cluster]; c != nil {
+			end, _ = x.window(c, c.Started)
+		}
+		if end <= x.in.now {
 			done[row.Cluster] = true
 			counts[armName(row.Holdout != nil && *row.Holdout)]++
 		}
@@ -998,7 +1004,7 @@ func printEstimate(w io.Writer, rep estimateReport) error {
 		fmt.Fprintf(tw, "waiting: %s (%d clusters started, %d closed)\n", rep.Waiting.Reason, rep.Waiting.ClustersStarted, rep.Waiting.ClustersClosed)
 	}
 	if off, on := rep.System.OverduePerArm[armName(true)], rep.System.OverduePerArm[armName(false)]; off+on > 0 {
-		fmt.Fprintf(tw, "Past their window without a cost: %d off, %d enabled. Averages leave them out. If one arm holds many, distrust the comparisons.\n", off, on)
+		fmt.Fprintf(tw, "Past their window without a cost: %d off, %d enabled. Averages leave them out.\n", off, on)
 	}
 	if n := rep.Continuous.Net; n != nil {
 		if q := rep.Continuous.Acceptance; q != nil && n.Sequence != nil {

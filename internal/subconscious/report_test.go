@@ -771,21 +771,36 @@ func TestEstimateShowsOverdueClustersPerArm(t *testing.T) {
 			"holdout": false, "status": statusMissing, "reason": "missing session transcript", "window": []float64{start, start + week},
 			"logic": settleLogic, "at": start + 8*day})
 	}
+	// Session b meets the task of a's cluster a day in, which ends both windows.
+	a, b := clusterID("a", 1, start+10), clusterID("b", 1, start+20)
+	var collided []settleRow
+	for _, fields := range []map[string]any{
+		segmentStarted("a", 1, start), taskStarted(taskA, "feat/a", start+10, "a"), taskSeen(taskA, "a", 1, start+10),
+		segmentStarted("b", 1, start), taskStarted(taskB, "feat/b", start+20, "b"), taskSeen(taskB, "b", 1, start+20),
+		taskSeen(taskA, "b", 1, start+day),
+	} {
+		collided = append(collided, row(fields))
+	}
+	collided = append(collided, started(a, false, start+10), started(b, true, start+20))
 	for _, tc := range []struct {
 		name string
 		rows []settleRow
 		want map[string]int
 		line string
+		at   float64
 	}{
+		{"collided before the horizon", collided, map[string]int{"holdout": 1, "non-holdout": 1},
+			"Past their window without a cost: 1 off, 1 enabled. Averages leave them out.", start + 2*day},
+		{"not collided yet", slices.Delete(slices.Clone(collided), 6, 7), map[string]int{"holdout": 0, "non-holdout": 0}, "", start + 2*day},
 		{"overdue in both arms", []settleRow{started("late1", false, start), started("late2", false, start), started("lateoff", true, start),
 			started("open", false, start+5*day), started("counted", false, start), missing("counted")},
 			map[string]int{"holdout": 1, "non-holdout": 2},
-			"Past their window without a cost: 1 off, 2 enabled. Averages leave them out. If one arm holds many, distrust the comparisons."},
+			"Past their window without a cost: 1 off, 2 enabled. Averages leave them out.", start + 8*day},
 		{"none overdue", []settleRow{paused, started("open", false, start+5*day), started("counted", false, start), missing("counted")},
-			map[string]int{"holdout": 0, "non-holdout": 0}, ""},
+			map[string]int{"holdout": 0, "non-holdout": 0}, "", start + 8*day},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rep, err := reportState(t, tc.rows, start+8*day).buildEstimate(quickReportOptions())
+			rep, err := reportState(t, tc.rows, tc.at).buildEstimate(quickReportOptions())
 			if err != nil {
 				t.Fatal(err)
 			}

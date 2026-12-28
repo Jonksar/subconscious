@@ -316,7 +316,8 @@ it stops counting toward that limit.
   queue, because every main-agent prompt or tool hook writes the file again. The same applies when a
   hook wrote the file again without being able to read or update the queue. While learning is
   enabled, a queued follow-up can hold settlement until it resolves or the session is known to be
-  quiet. An unreadable activity file leaves that wait in place.
+  quiet. An unreadable activity file leaves that wait in place. A hook that cannot open or read the
+  file starts no follow-up on that call. Corrupt content does not stop a follow-up.
 
   Worker cleanup checks the follow-up queue before removing a session activity file older than
   three days. If readable activity confirms the session is quiet, cleanup uses the state journal
