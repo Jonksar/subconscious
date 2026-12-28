@@ -74,7 +74,7 @@ func TestLearningOffStopsDetachedAndManualJudging(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if output, err := h.a.deliver("session", "tool", &pending, exp); err != nil || !strings.Contains(output, hookNote) || len(pending) != 1 {
+				if output := h.a.deliver("session", "tool", &pending, exp); !strings.Contains(output, hookNote) || len(pending) != 1 {
 					t.Fatalf("persisted learning-off delivery = %q, queue %+v", output, pending)
 				}
 			}

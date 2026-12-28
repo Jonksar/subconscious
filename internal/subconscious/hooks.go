@@ -180,12 +180,8 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !unread {
-			var assignErr error
-			text, assignErr = a.deliver(session, via, queue, exp)
-			if contractErr == nil {
-				contractErr = assignErr
-			}
+		if !(unread && followupTurns() > 0 && a.learningEnabled()) {
+			text = a.deliver(session, via, queue, exp)
 		}
 	}
 	if changed || len(pending) != before {
@@ -201,8 +197,8 @@ func (a app) processHook(event hookEvent, via string) (string, error) {
 		} else if state.LastStep == 0 {
 			state.LastStep = unknownStep
 		}
-		// A failed hook must not create the file: its age would read as activity.
-		if contractErr == nil && err == nil || exists {
+		// A failed contract or experiment read must not create the file: its age would read as activity.
+		if contractErr == nil || exists {
 			_ = a.writeSession(session, state)
 		}
 	}
@@ -615,15 +611,15 @@ func formatNote(note noteRecord, age float64) string {
 	return text
 }
 
-func (a app) deliver(session, via string, pending *[]followup, exp experiment) (string, error) {
+func (a app) deliver(session, via string, pending *[]followup, exp experiment) string {
 	assignment := a.contextAssignment(exp, session, "", a.clock())
 	if assignment.store.err != nil || assignment.holdout() {
-		return "", assignment.store.err
+		return ""
 	}
 	a.pruneBindings()
 	notes := filepath.Join(a.state, "notes", session)
 	if _, err := os.Stat(notes); err != nil && (via == "tool" || !errors.Is(err, os.ErrNotExist)) {
-		return "", nil
+		return ""
 	}
 	a.pruneNotes(nil)
 
@@ -695,7 +691,7 @@ func (a app) deliver(session, via string, pending *[]followup, exp experiment) (
 		}
 	}
 
-	return strings.Join(texts, "\n\n"), nil
+	return strings.Join(texts, "\n\n")
 }
 
 func (a app) expireNote(note noteRecord) error {
