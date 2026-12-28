@@ -21,9 +21,9 @@ type sessionState struct {
 const unknownStep = -1
 
 // quiet reports whether the session has been idle long enough to give up on the
-// follow-ups queued in it. Every prompt or tool hook of the main agent writes the
-// activity file, so a session without one, or whose last step is unknown, was last
-// active at its newest delivery.
+// follow-ups queued in it. Prompt and tool hooks of the main agent write the
+// activity file unless a read fails, so a session without one, or whose last step
+// is unknown, counts as last active at its newest delivery.
 func (s sessionState) quiet(now float64, queued []followup) bool {
 	last := s.LastStep
 	if last <= 0 {
